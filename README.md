@@ -2,15 +2,64 @@
 
 **简体中文** | [English](README_EN.md)
 
-> **纯原生桌面 + 移动端多角色 AI Agent 工作台** · `.NET 8 WPF` 纯原生星空客户端 × 零框架 Python 引擎 × 强模型并发 `deepseek-v4.1-flash` 子代理池 × 完整 6 大 Agent OS 核心引擎
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-7c3aed.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-.NET%208%20WPF%20Native-3b82f6.svg)](windows_native/)
 [![Backend](https://img.shields.io/badge/Engine-Python%203.11+%20Stdlib-10b981.svg)](app.py)
 [![Android](https://img.shields.io/badge/Android-100%25%20Native%20Java%20Views-f59e0b.svg)](android/)
+[![Latest release](https://img.shields.io/github/v/release/nanf4679-NAV/StarBot-V0.2)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest)
 
-**StarBot（星穹小伴）** 是一款开源、本地优先（Local-First）的多模型 AI Agent 操作系统级工作台。  
-它摒弃臃肿的 Electron / WebView 壳，采用 **`.NET 8 WPF` 自绘星空粒子原生桌面端** 与 **100% 原生 Android 客户端**，并在后端以极简 Python 标准库完整实现了 **高并发子代理池、外部 Stdio MCP 挂载、Skills SOP 技能系统、本地 SQLite FTS5 知识库 RAG、真实浏览器 CDP 操控、文件写前快照 Diff 与一键回滚、分级权限白名单审计、后台定时/文件夹值守自动化、以及电脑关机云端离线接力**。
+在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
+
+[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+
+![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
+
+## 快速开始
+
+### 1. 下载安装包
+
+[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+
+Windows 10/11 x64 用户下载独立版 EXE，双击打开，在设置里选择模型即可开始聊天。包内含 Python 和 .NET 8 桌面运行时，语音功能另需 Microsoft Edge WebView2 Runtime。Android 8 及以上用户安装 APK 后，与电脑配对即可使用。可用 `Get-FileHash` 计算下载文件的 SHA-256，与校验清单逐项比对。
+
+### 2. 从源码启动浏览器界面
+
+在 Windows 安装 Python 3.11 或更高版本后，运行以下命令。
+
+```powershell
+git clone https://github.com/nanf4679-NAV/StarBot-V0.2.git starbot
+cd starbot
+.\START.cmd
+```
+
+### 3. 自行编译原生客户端
+
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本每次重新构建 Python 引擎，生成 `dist/StarBot-v0.2.0-win-x64-standalone.exe`。
+
+```powershell
+python -m pip install pyinstaller cryptography
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
+```
+
+Android 构建需要 JDK 17+、Android SDK Build-Tools 和平台的 `android.jar`。准备自己的签名库，将密钥别名填入 `AGY_KEY_ALIAS`，密码放入环境变量 `AGY_ANDROID_SIGNING_PASSWORD`。
+
+```powershell
+python -B .\android\build.py --build-tools "$env:AGY_BUILD_TOOLS" --android-jar "$env:AGY_ANDROID_JAR" --keystore "$env:AGY_KEYSTORE" --alias "$env:AGY_KEY_ALIAS" --output .\dist\StarBot-Android.apk
+```
+
+### 可选配置
+
+使用内置本地模型时，在源码目录运行下面的命令，下载 CPU 运行时和 GGUF 模型。如需同时安装 Vulkan 和 CPU，将参数改为 `-Backend both`。当前 Vulkan 探测选择 NVIDIA 设备。使用自定义桌面数据目录时，可为脚本和桌面端设置相同的 `AGY_LOCAL_ENGINE_DIR`。
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Backend cpu
+```
+
+希望电脑关机后继续聊天，需要先配置[自托管接力服务](relay_server.py)、HTTPS、模型凭据和设备配对。需要电脑文件的任务等待电脑重新上线。
+
+运行测试可用 `python -B -m unittest discover -s tests`。
+
+本版快照受文件大小限制，回滚可能覆盖后续编辑。请为重要文件另存备份。批处理和知识库导入建议先用纯文本试用。
 
 ---
 
@@ -30,7 +79,7 @@
 | **Skills 标准化技能 SOP** | [`agent_extensions.py`](agent_extensions.py) | 内置 5 套高频工程 SOP（`/code-review`、`/bug-hunt`、`/research-brief`、`/doc-extract`、`/daily-digest`），支持中文 `/技能名` 快捷调用、常驻注入与工作区 `.agent/skills/*/SKILL.md` 自动发现。 |
 | **零依赖本地知识库 (RAG)** | [`agent_extensions.py`](agent_extensions.py) | 基于内置 **SQLite FTS5 + 中英文混合分词 + BM25 检索**，无需外部向量数据库即可导入本地代码库与文档目录，支持 `@引用` 与 Agent 自动检索。 |
 | **真实浏览器操控 (CDP)** | [`browser_agent.py`](browser_agent.py) | 零第三方依赖的纯原生 **RFC 6455 WebSocket + Edge/Chrome CDP** 引擎；支持可视化/无头切换、DOM 元素编号快照交互（点击/填表/滚动/JS 求值）、持久化登录态与手动关窗自愈。 |
-| **写前快照 Diff 与分级安全** | [`checkpoints.py`](checkpoints.py) / [`permissions.py`](permissions.py) | `严格审批 / 平衡模式 / 工作区自治` 三档权限策略；安全只读/测试命令白名单；破坏性高危命令硬拦截；每次文件改写自动留存快照、生成 Unified Diff 并支持**一键撤销整轮改动**；全链路写入 `audit.jsonl`。 |
+| **写前快照 Diff 与分级安全** | [`checkpoints.py`](checkpoints.py) / [`permissions.py`](permissions.py) | `严格审批 / 平衡模式 / 工作区自治` 三档权限策略；安全只读/测试命令白名单；破坏性高危命令硬拦截；每次文件改写自动留存快照、生成 Unified Diff 并支持撤销受支持的改动；全链路写入 `audit.jsonl`。 |
 | **后台自动化与目录值守** | [`automations.py`](automations.py) | 支持**每日定时 / 固定间隔 / 5 段 Cron 表达式 / 本机文件夹新增变更监听**；内置任务槽位忙自动重试与桌面完成弹窗提醒。 |
 
 ### 3. 纯原生多端体验与离线接力
@@ -112,67 +161,10 @@ flowchart TD
 
 ---
 
-## 快速开始
-
-### 环境要求
-- **Python 3.11+**（运行核心引擎与全套单元测试零强制第三方依赖）
-- **Windows 10 / 11 + .NET 8.0 SDK**（编译纯原生 WPF 桌面端时必需）
-- 可选：`PyInstaller` + `cryptography`（打包单文件桌面 EXE 与局域网 TLS 证书）
-- 可选：JDK 17 + Android SDK Build-Tools（编译 Android 原生 APK）
-
-### 方式一：源码直接启动（最快体验）
-
-```powershell
-# 1. 克隆仓库
-git clone <你的仓库地址> starbot
-cd starbot
-
-# 2. 使用独立数据目录启动本地引擎并在浏览器预览
-python -B app.py --open --data-dir "$env:TEMP\starbot-data"
-
-# 或直接双击根目录 START.cmd
-```
-
-### 方式二：编译 Windows 纯原生单文件桌面端（推荐）
-
-```powershell
-# 准备打包依赖（仅编译 EXE 时需要）
-python -m pip install pyinstaller cryptography
-
-# 一键编译嵌入 Python 引擎的 .NET 8 WPF 单文件应用
-.\build-desktop.ps1
-
-# 产物位置：.\dist\StarBot.exe（同步提供中文名副本 .\dist\星穹小伴.exe）
-.\dist\StarBot.exe
-```
-
-### 方式三：运行全量自动化测试（124 项单测）
-
-```powershell
-python -B -m unittest discover -s tests -v
-```
-
-### 方式四：可选部署云端离线接力服务 & 编译 Android 原生端
-
-```powershell
-# 1. 启动云端离线接力服务（建议配合 HTTPS 反向代理）
-python -B relay_server.py --host 127.0.0.1 --port 8787 --data-dir ./relay-data
-
-# 2. 编译 Android 纯原生 APK（需配置 Android SDK 与本地签名库环境变量）
-python -B .\android\build.py `
-  --build-tools "$env:AGY_BUILD_TOOLS" `
-  --android-jar "$env:AGY_ANDROID_JAR" `
-  --keystore "$env:AGY_KEYSTORE" `
-  --alias starbot `
-  --output .\dist\StarBot-Android.apk
-```
-
----
-
 ## 首次使用配置与隐私安全保证
 
 1. **零内置账号与零硬编码密钥**：本源码仓库不包含任何个人 API Key、OAuth 登录态、服务器地址或历史对话。首次运行后，请在界面右上角「**成员与模型配置**」或「**更多 → 设置**」中按需填入您自己的模型 API Key（或连接本机已登录的 Antigravity ACP / Codex / Ollama）。
-2. **本地加密隔离存储**：Windows 上所有敏感 API Key 与语音密钥均通过系统级 **Windows DPAPI**（绑定当前登录用户）加密存储于 `%LOCALAPPDATA%\Agy Workbench\credentials\`，绝不写入源码目录或日志。
+2. **本地加密隔离存储**：Windows 上所有敏感 API Key 与语音密钥均通过系统级 **Windows DPAPI**（绑定当前登录用户）加密存储于当前桌面数据目录的 credentials 子目录中。
 3. **更多安全细节**：请参阅 [SECURITY.md](SECURITY.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
 
 ---

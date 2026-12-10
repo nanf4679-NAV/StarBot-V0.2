@@ -2,15 +2,64 @@
 
 [简体中文](README.md) | **English**
 
-> **Pure-Native Desktop + Mobile Multi-Agent AI Workbench** · `.NET 8 WPF` Starry Native Client × Zero-Framework Python Stdlib Engine × High-Concurrency `deepseek-v4.1-flash` Subagent Pool × Complete 6-Pillar Agent OS
-
 [![License: MIT](https://img.shields.io/badge/License-MIT-7c3aed.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-.NET%208%20WPF%20Native-3b82f6.svg)](windows_native/)
 [![Backend](https://img.shields.io/badge/Engine-Python%203.11+%20Stdlib-10b981.svg)](app.py)
 [![Android](https://img.shields.io/badge/Android-100%25%20Native%20Java%20Views-f59e0b.svg)](android/)
+[![Latest release](https://img.shields.io/github/v/release/nanf4679-NAV/StarBot-V0.2)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest)
 
-**StarBot** is an open-source, local-first multi-model AI Agent OS workbench.  
-Instead of shipping a heavy Electron shell, StarBot delivers a **pure `.NET 8 WPF` starry-canvas desktop client** and a **100% native Android Java Views client**, powered by a lightweight Python standard-library engine featuring **high-concurrency subagent fan-out, external Stdio MCP servers, Skills SOPs, local SQLite FTS5 RAG, real Edge/Chrome CDP browser automation, pre-edit file Diff checkpoints with 1-click rollback, 3-tier permission & audit controls, background Cron/folder automations, and offline cloud relay continuity**.
+Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
+
+[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+
+![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
+
+## Quick start
+
+### 1. Download v0.2.0
+
+[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+
+On Windows 10/11 x64, run the standalone EXE. It includes Python and the .NET 8 desktop runtime. Configure a model in Settings to start chatting. Voice features use Microsoft Edge WebView2 Runtime. On Android 8 or later, install the APK and pair it with your PC. To verify either download, compare its SHA-256 with the checksum file using `Get-FileHash`.
+
+### 2. Run the browser interface from source
+
+Install Python 3.11 or later, then run the following on Windows.
+
+```powershell
+git clone https://github.com/nanf4679-NAV/StarBot-V0.2.git starbot
+cd starbot
+.\START.cmd
+```
+
+### 3. Build the native clients
+
+For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script rebuilds the Python engine on each run and produces `dist/StarBot-v0.2.0-win-x64-standalone.exe`.
+
+```powershell
+python -m pip install pyinstaller cryptography
+powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
+```
+
+For Android, install JDK 17+ and Android SDK Build-Tools. Set the paths to the build tools, platform `android.jar`, and your own keystore. Supply the key alias in `AGY_KEY_ALIAS` and the password in `AGY_ANDROID_SIGNING_PASSWORD`.
+
+```powershell
+python -B .\android\build.py --build-tools "$env:AGY_BUILD_TOOLS" --android-jar "$env:AGY_ANDROID_JAR" --keystore "$env:AGY_KEYSTORE" --alias "$env:AGY_KEY_ALIAS" --output .\dist\StarBot-Android.apk
+```
+
+### Optional local model and relay
+
+From the source checkout, install the CPU runtime and GGUF model with the command below. Use `-Backend both` to add Vulkan with CPU fallback. The Vulkan path currently selects NVIDIA devices. A custom desktop profile can share a model directory by setting `AGY_LOCAL_ENGINE_DIR` for both the installer and the desktop app.
+
+```powershell
+powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Backend cpu
+```
+
+To keep chatting when the PC is offline, configure the [self-hosted relay](relay_server.py), an HTTPS endpoint, model credentials and device pairing. Tasks that need files on the PC can resume when it reconnects.
+
+Run the Python tests with `python -B -m unittest discover -s tests`.
+
+Checkpoint rollback has size limits and may overwrite newer edits. Back up important files separately. Batch processing and knowledge indexing are most reliable with plain text in this version.
 
 ---
 
@@ -30,7 +79,7 @@ Instead of shipping a heavy Electron shell, StarBot delivers a **pure `.NET 8 WP
 | **Skills SOP Library** | [`agent_extensions.py`](agent_extensions.py) | Ships 5 built-in engineering SOPs (`/code-review`, `/bug-hunt`, `/research-brief`, `/doc-extract`, `/daily-digest`), supports `/skill-id` triggers, always-on pinning, and workspace `.agent/skills/*/SKILL.md` auto-discovery. |
 | **Zero-Dep Local RAG** | [`agent_extensions.py`](agent_extensions.py) | Built on **SQLite FTS5 + CJK/EN tokenizer + BM25** ranking — index local codebases and document folders with zero external vector databases. |
 | **Real Browser Engine (CDP)** | [`browser_agent.py`](browser_agent.py) | Zero-dependency native **RFC 6455 WebSocket + Edge/Chrome CDP** driver; supports headless-to-visible switching, indexed DOM snapshots (click, type, scroll, JS eval), persistent login profiles, and auto-recovery if the window is closed manually. |
-| **Diff Checkpoints & Safety** | [`checkpoints.py`](checkpoints.py) / [`permissions.py`](permissions.py) | Three permission presets (`Strict`, `Balanced`, `Workspace Auto`), safe read-only/test command whitelist, hard blocker for destructive system commands, automatic pre-edit snapshots with Unified Diff viewer & **1-click full-run rollback**, and `audit.jsonl` audit trail. |
+| **Diff Checkpoints & Safety** | [`checkpoints.py`](checkpoints.py) / [`permissions.py`](permissions.py) | Three permission presets (`Strict`, `Balanced`, `Workspace Auto`), safe read-only/test command whitelist, hard blocker for destructive system commands, automatic pre-edit snapshots with Unified Diff viewer & rollback for supported edits, and `audit.jsonl` audit trail. |
 | **Background Automations** | [`automations.py`](automations.py) | Persistent **daily schedule, fixed interval, 5-field Cron, and local folder-watch** triggers with slot-busy retry safety and desktop completion notifications. |
 
 ### 3. Pure-Native Multi-Device UX & Offline Cloud Relay
@@ -112,61 +161,10 @@ flowchart TD
 
 ---
 
-## Quick Start
-
-### Prerequisites
-- **Python 3.11+** (core engine & full 124-test suite run with zero mandatory third-party packages)
-- **Windows 10/11 + .NET 8.0 SDK** (for building the pure-native WPF desktop client)
-- Optional: `PyInstaller` + `cryptography` (single-file EXE bundling & LAN TLS certificates)
-- Optional: JDK 17 + Android SDK Build-Tools (building the native Android APK)
-
-### Option 1: Run Engine from Source
-
-```powershell
-git clone <your-repo-url> starbot
-cd starbot
-
-# Launch local engine + browser preview with an isolated data directory
-python -B app.py --open --data-dir "$env:TEMP\starbot-data"
-```
-
-### Option 2: Build the Pure-Native Windows Single-File Client
-
-```powershell
-python -m pip install pyinstaller cryptography
-.\build-desktop.ps1
-
-# Output: .\dist\StarBot.exe (plus localized alias .\dist\星穹小伴.exe)
-.\dist\StarBot.exe
-```
-
-### Option 3: Run the Full 124-Test Verification Suite
-
-```powershell
-python -B -m unittest discover -s tests -v
-```
-
-### Option 4: Self-Host Offline Cloud Relay & Build Native Android APK
-
-```powershell
-# 1. Start optional cloud relay (recommended behind an HTTPS reverse proxy)
-python -B relay_server.py --host 127.0.0.1 --port 8787 --data-dir ./relay-data
-
-# 2. Build 100% native Android APK
-python -B .\android\build.py `
-  --build-tools "$env:AGY_BUILD_TOOLS" `
-  --android-jar "$env:AGY_ANDROID_JAR" `
-  --keystore "$env:AGY_KEYSTORE" `
-  --alias starbot `
-  --output .\dist\StarBot-Android.apk
-```
-
----
-
 ## Privacy & Security Guarantee
 
 1. **Zero Embedded Credentials**: This repository contains zero API keys, OAuth tokens, personal URLs, or chat histories. Configure your own model keys or local CLIs (Antigravity ACP / Codex / Ollama) inside the UI on first launch.
-2. **Local OS-Level Encryption**: On Windows, sensitive API keys and voice credentials are encrypted per current Windows user via **Windows DPAPI** under `%LOCALAPPDATA%\Agy Workbench\credentials\` and never written into source files or logs.
+2. **Local OS-Level Encryption**: On Windows, sensitive API keys and voice credentials are encrypted per current Windows user via **Windows DPAPI** in the credentials folder of the active desktop profile.
 3. **Full Security & Architecture Docs**: See [SECURITY.md](SECURITY.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ---
