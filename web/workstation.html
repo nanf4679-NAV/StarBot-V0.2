@@ -1,0 +1,264 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="color-scheme" content="dark">
+  <title>StarBot · 7×24 云电脑工作站</title>
+  <link rel="stylesheet" href="/workstation.css">
+</head>
+<body>
+  <!-- 令牌登录遮罩 -->
+  <div id="auth-gate" class="auth-gate" hidden>
+    <div class="auth-card">
+      <div class="auth-brand">
+        <div class="brand-orb" aria-hidden="true">✦</div>
+        <div>
+          <h1>StarBot 云电脑工作站</h1>
+          <p>7×24 托管云桌面 · 实时接管 · 自主 Agent</p>
+        </div>
+      </div>
+      <label class="field-label" for="auth-token-input">访问令牌（Device Token）</label>
+      <input id="auth-token-input" type="password" autocomplete="off" placeholder="粘贴你的配对访问令牌…">
+      <p id="auth-error" class="auth-error" hidden></p>
+      <button id="auth-submit" class="btn-primary full" type="button">连接云电脑工作站</button>
+      <p class="auth-hint">令牌仅保存在当前浏览器本地，全程 HTTPS 加密传输，且服务端已开启防暴力破解锁 IP 保护。</p>
+    </div>
+  </div>
+
+  <!-- 主三栏工作台 -->
+  <div id="app" class="app-shell">
+    <div id="mobile-backdrop" class="mobile-backdrop" hidden></div>
+
+    <!-- 左栏：Bot 团队与会话 -->
+    <aside id="sidebar" class="sidebar" aria-label="Bot 与会话列表">
+      <div class="sidebar-top">
+        <div class="brand-row">
+          <div class="brand-orb sm" aria-hidden="true">✦</div>
+          <div class="brand-meta">
+            <strong>StarBot</strong>
+            <span id="host-pill" class="host-pill"><i class="dot"></i><em id="host-text">连接中…</em></span>
+          </div>
+          <button id="btn-close-sidebar" class="icon-btn mobile-only" type="button" aria-label="关闭侧边栏">✕</button>
+        </div>
+        <button id="btn-new-session" class="btn-subtle full" type="button">＋ 新建对话</button>
+      </div>
+
+      <div class="sidebar-section">
+        <div class="section-title">云端 Bot 团队</div>
+        <nav id="bot-list" class="bot-list"></nav>
+      </div>
+
+      <div class="sidebar-section flex-grow">
+        <div class="section-title">当前 Bot 会话</div>
+        <nav id="session-list" class="session-list"></nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <button id="btn-open-routines" class="nav-pill" type="button">
+          <span>⏰ 定时巡检 (Routines)</span>
+          <span id="routines-badge" class="badge">0</span>
+        </button>
+        <div class="footer-links">
+          <button id="btn-logout" class="link-btn" type="button">切换令牌</button>
+          <a id="link-classic" class="link-btn" href="./classic">经典视图</a>
+        </div>
+      </div>
+    </aside>
+
+    <!-- 中栏：对话与自主执行流 -->
+    <main class="chat-pane">
+      <header class="chat-header">
+        <div class="chat-header-left">
+          <button id="btn-open-sidebar" class="icon-btn mobile-only" type="button" aria-label="菜单">☰</button>
+          <div id="active-bot-avatar" class="avatar-chip">总</div>
+          <div class="chat-title-wrap">
+            <h2 id="active-bot-name">总管</h2>
+            <p id="active-bot-desc">7×24 云电脑 · OpenCode 自主工作站</p>
+          </div>
+        </div>
+        <div class="chat-header-right">
+          <button id="btn-toggle-routines-top" class="chip-btn mobile-only" type="button">⏰ 定时</button>
+          <button id="btn-toggle-screen" class="chip-btn primary-tint" type="button" aria-pressed="true">
+            <span class="live-dot-mini"></span><span>云电脑</span>
+          </button>
+        </div>
+      </header>
+
+      <!-- Bot 请求接管紧急提示条 -->
+      <div id="takeover-banner" class="takeover-banner" hidden>
+        <div class="takeover-banner-text">
+          <strong>✋ Bot 暂停等待你接管云电脑</strong>
+          <span id="takeover-banner-reason">请完成登录或验证后交还控制权</span>
+        </div>
+        <div class="takeover-banner-actions">
+          <button id="btn-banner-take" class="btn-amber" type="button">立即接管</button>
+          <button id="btn-banner-release" class="btn-emerald" type="button">✅ 弄好了，交还 Bot</button>
+        </div>
+      </div>
+
+      <!-- 消息流 -->
+      <section id="chat-scroll" class="chat-scroll" aria-label="对话消息">
+        <div id="empty-state" class="empty-state">
+          <div class="empty-orb">✦</div>
+          <h3>直接说人话，让云电脑替你 7×24 干活</h3>
+          <p>家里电脑关机也不影响。打开网页、查资料、操作软件、每日定时巡检，全程可在右侧实时观看并随时一键接管。</p>
+          <div class="quick-prompts">
+            <button class="prompt-card" type="button" data-prompt="帮我看看云电脑桌面上现在都开着什么窗口，并截个图给我看看">
+              <strong>🖥 查看云电脑现状</strong>
+              <span>截屏并盘点当前桌面窗口</span>
+            </button>
+            <button class="prompt-card" type="button" data-prompt="用云电脑里的 Chrome 打开 https://news.ycombinator.com 帮我总结今天最值得看的 5 条技术热点">
+              <strong>🌐 自主操作云端 Chrome</strong>
+              <span>真实浏览器打开网页并汇总</span>
+            </button>
+            <button class="prompt-card" type="button" data-prompt="帮我建一个每天早上 08:30 自动运行的定时任务，名称叫「早间巡检」，指令是检查云电脑状态并给我写一句早安简报">
+              <strong>⏰ 一句话建定时巡检</strong>
+              <span>7×24 自动运行并同步结果</span>
+            </button>
+          </div>
+        </div>
+        <div id="message-list" class="message-list"></div>
+      </section>
+
+      <!-- 底部输入区 -->
+      <footer class="composer-wrap">
+        <div id="toast-bar" class="toast-bar" hidden></div>
+        <form id="composer-form" class="composer-box">
+          <textarea id="prompt-input" rows="1" maxlength="6000" placeholder="给你的云端 Bot 派活（无需记任何斜杠命令，Enter 发送）…"></textarea>
+          <div class="composer-actions">
+            <div class="composer-hints">
+              <button class="mini-chip" type="button" data-quick="open-screen">🖥 实时画面</button>
+              <button class="mini-chip" type="button" data-quick="open-routines">⏰ 定时任务</button>
+            </div>
+            <button id="btn-send" class="btn-send" type="submit" disabled>发送 ↑</button>
+          </div>
+        </form>
+      </footer>
+    </main>
+
+    <!-- 右栏：Grok Bot 实时云电脑工作站 & Take Over 接管画布 -->
+    <aside id="screen-pane" class="screen-pane" aria-label="实时云电脑画面">
+      <header class="screen-header">
+        <div class="screen-title-group">
+          <span id="stream-badge" class="stream-badge"><i class="pulse"></i><span>LIVE</span></span>
+          <div class="screen-meta">
+            <strong>云电脑实时桌面</strong>
+            <small id="active-window-label">等待连接实时画面…</small>
+          </div>
+        </div>
+        <div class="screen-controls">
+          <button id="btn-takeover-toggle" class="btn-takeover" type="button">✋ 接管控制</button>
+          <button id="btn-screen-refresh" class="icon-btn" type="button" title="强制刷新画面">↻</button>
+          <button id="btn-screen-fullscreen" class="icon-btn" type="button" title="全屏放大">⛶</button>
+          <button id="btn-screen-close" class="icon-btn" type="button" title="收起云电脑面板">✕</button>
+        </div>
+      </header>
+
+      <!-- 快速云端 Chrome 地址栏 -->
+      <form id="url-bar-form" class="url-bar">
+        <span class="url-icon" aria-hidden="true">🌐</span>
+        <input id="cloud-url-input" type="text" placeholder="输入网址，直接在云电脑 Chrome 中打开…" autocomplete="off">
+        <button class="btn-subtle sm" type="submit">打开</button>
+      </form>
+
+      <!-- 实时交互画布 -->
+      <div id="viewport-wrap" class="viewport-wrap">
+        <div id="viewport-placeholder" class="viewport-placeholder">
+          <div class="spinner"></div>
+          <p id="viewport-status-text">正在拉取云电脑实时桌面画面…</p>
+        </div>
+        <img id="live-screen-img" class="live-screen-img" alt="云电脑实时画面" hidden draggable="false">
+        <div id="click-ripple" class="click-ripple" hidden></div>
+        <div id="takeover-overlay-bar" class="takeover-overlay-bar" hidden>
+          <span>✋ 接管模式已开启 · 点击/滚轮/键盘均直达云电脑</span>
+          <button id="btn-overlay-release" class="btn-emerald sm" type="button">✅ 交还 Bot</button>
+        </div>
+        <div id="watch-overlay-hint" class="watch-overlay-hint" hidden>
+          正在实时观看 · 点击画面或「接管控制」可立即上手操作
+        </div>
+      </div>
+
+      <!-- 窗口快捷切换条 -->
+      <div id="window-strip" class="window-strip" hidden></div>
+
+      <!-- 接管交互键盘与手势工具栏 -->
+      <div id="control-dock" class="control-dock">
+        <div class="type-row">
+          <input id="remote-type-input" type="text" placeholder="输入文字发送到云电脑（支持中文）…" autocomplete="off">
+          <button id="btn-type-send" class="btn-subtle sm" type="button">输入</button>
+          <button id="btn-type-enter" class="btn-primary sm" type="button">输入+回车</button>
+        </div>
+        <div class="key-row">
+          <button class="key-btn" type="button" data-click-mode="left" aria-pressed="true">单点</button>
+          <button class="key-btn" type="button" data-click-mode="double" aria-pressed="false">双击</button>
+          <button class="key-btn" type="button" data-click-mode="right" aria-pressed="false">右键</button>
+          <span class="key-sep"></span>
+          <button class="key-btn" type="button" data-scroll="420">↑ 上滚</button>
+          <button class="key-btn" type="button" data-scroll="-420">↓ 下滚</button>
+          <span class="key-sep"></span>
+          <button class="key-btn" type="button" data-hotkey="enter">回车</button>
+          <button class="key-btn" type="button" data-hotkey="backspace">退格</button>
+          <button class="key-btn" type="button" data-hotkey="escape">Esc</button>
+          <button class="key-btn" type="button" data-hotkey="ctrl+v">粘贴</button>
+          <button class="key-btn" type="button" data-hotkey="alt+tab">切窗</button>
+        </div>
+      </div>
+    </aside>
+  </div>
+
+  <!-- Routines 定时巡检弹窗 -->
+  <div id="routines-modal" class="modal-backdrop" hidden>
+    <div class="modal-card">
+      <header class="modal-header">
+        <div>
+          <h3>⏰ 7×24 云端定时巡检（Routines）</h3>
+          <p>即使家里电脑关机，云电脑主机也会按计划自动执行并同步结果到所有设备</p>
+        </div>
+        <button id="btn-close-routines" class="icon-btn" type="button">✕</button>
+      </header>
+      <div class="modal-body">
+        <div id="routines-list" class="routines-list"></div>
+        <form id="routine-form" class="routine-form">
+          <h4>＋ 新建定时任务</h4>
+          <div class="form-grid">
+            <label>任务名称
+              <input id="rt-name" type="text" maxlength="60" placeholder="例如：每日机票/价格盯盘" required>
+            </label>
+            <label>触发方式
+              <select id="rt-trigger">
+                <option value="daily">每日定时（HH:MM）</option>
+                <option value="interval">每隔 N 分钟</option>
+                <option value="cron">Cron 表达式（5段）</option>
+              </select>
+            </label>
+            <label id="rt-time-wrap">执行时间（HH:MM）
+              <input id="rt-time" type="text" value="08:30" placeholder="08:30">
+            </label>
+            <label id="rt-interval-wrap" hidden>间隔分钟数
+              <input id="rt-interval" type="number" min="5" max="10080" value="60">
+            </label>
+            <label id="rt-cron-wrap" hidden>Cron（分 时 日 月 周）
+              <input id="rt-cron" type="text" value="30 8 * * *" placeholder="30 8 * * 1-5">
+            </label>
+          </div>
+          <label class="full-label">定时执行指令
+            <textarea id="rt-prompt" rows="3" maxlength="2000" placeholder="告诉 Bot 到点后要做什么（如：打开某网页查询最新动态并总结给我）…" required></textarea>
+          </label>
+          <div class="form-actions">
+            <button id="btn-create-routine" class="btn-primary" type="submit">创建并启用</button>
+          </div>
+        </form>
+      </div>
+    </div>
+  </div>
+
+  <!-- 截图全屏放大灯箱 -->
+  <div id="lightbox" class="lightbox" hidden>
+    <button id="lightbox-close" class="lightbox-close" type="button">✕ 关闭</button>
+    <img id="lightbox-img" alt="大图预览">
+  </div>
+
+  <script defer src="/workstation.js"></script>
+</body>
+</html>

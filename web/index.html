@@ -1,0 +1,342 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light">
+  <title>Agy Workbench</title>
+  <link rel="stylesheet" href="/styles.css">
+  <script src="/preload.js"></script>
+  <script defer src="/avatars.js"></script>
+  <script defer src="/inspector.js"></script>
+  <script defer src="/voice.js"></script>
+  <script defer src="/app.js"></script>
+  <script defer src="/shell.js"></script>
+</head>
+<body>
+  <div class="workspace">
+    <aside class="left" aria-label="联系人和群组">
+      <nav id="app-dock" aria-label="工作台导航" hidden>
+        <span class="dock-brand" aria-label="Agy Workbench"><i></i><i></i><i></i><i></i></span>
+        <button id="dock-chat" class="dock-item" type="button"><i class="shell-icon i-chat" aria-hidden="true"></i>对话</button>
+        <div id="dock-work"></div><div id="dock-settings"></div>
+      </nav>
+      <header class="rail-brand">
+        <span class="brand-mark" aria-hidden="true"><i></i><i></i><i></i></span>
+        <strong>会话</strong>
+        <button id="create-toggle" class="icon-button" type="button" aria-label="新建" aria-expanded="false" title="新建">＋</button>
+        <div id="create-menu" class="create-menu" hidden>
+          <button id="create-role" type="button">新建专员</button>
+          <button id="create-group" type="button">新建群组</button>
+          <button id="new-run" type="button">新建当前会话</button>
+        </div>
+      </header>
+      <div class="search-field"><span aria-hidden="true">⌕</span><input id="conversation-search" type="search" placeholder="找人或找群" aria-label="找人或找群"></div>
+      <div class="directory-tabs" aria-label="通讯录">
+        <button type="button" id="show-people" aria-pressed="true">私聊</button>
+        <button type="button" id="show-groups" aria-pressed="false">群聊</button>
+        <button type="button" id="quick-group">＋ 建群</button>
+      </div>
+      <nav id="contacts" class="contacts" aria-label="联系人和群组"></nav>
+      <nav id="recent-threads" aria-label="最近会话" hidden><h2>最近会话</h2><div></div></nav>
+      <div class="rail-tools">
+        <button id="tablet-pair" class="rail-action" type="button" hidden><span aria-hidden="true">▣</span><span>连接平板</span></button>
+        <button id="open-machine" class="rail-action" type="button" hidden>
+          <span class="terminal-icon" aria-hidden="true">›_</span><span>本机操作</span>
+        </button>
+        <button id="open-inbox" class="rail-action" type="button" aria-expanded="false" aria-controls="run-inbox">
+          <span class="tray-icon" aria-hidden="true"></span><span>任务看板</span><span id="inbox-count" class="inbox-count" hidden></span>
+        </button>
+      </div>
+      <footer class="rail-footer">
+        <div class="environment"><span id="live-dot" class="live-dot"></span><span id="connection">连接本机服务</span></div>
+        <button id="open-server-model" class="quiet-button" type="button" hidden>接力模型</button>
+        <button id="edit-roles" class="quiet-button" type="button" aria-label="连接与 Skills" hidden>设置</button>
+      </footer>
+    </aside>
+
+    <main class="center">
+      <div id="float-bar" class="pywebview-drag-region" hidden>
+        <span class="float-presence" aria-hidden="true"></span><strong class="pywebview-drag-region">桌面小伴</strong>
+        <button type="button" data-shell="main" title="返回主窗口">主窗口 ↗</button>
+        <button type="button" data-shell="pet" title="收起为桌面小伴" aria-label="收起为桌面小伴">收起</button>
+      </div>
+      <header class="main-head">
+        <div class="profile-bar">
+          <button id="open-contacts" class="icon-button" type="button" aria-label="展开联系人" aria-expanded="false">☰</button>
+          <button id="return-to-conversation" class="sample" type="button" hidden>← 返回</button>
+          <div id="profile-avatar" class="avatar" data-tone="0" aria-hidden="true">总</div>
+          <div class="profile">
+            <h1 id="profile-name">总管</h1>
+            <div id="profile-route" class="profile-route"></div>
+          </div>
+          <div class="profile-actions">
+            <button id="talk-to-pal" class="shell-action" type="button" hidden><i class="shell-icon i-voice" aria-hidden="true"></i>小伴语音</button>
+            <button id="summon-pal" class="shell-action" type="button" data-shell="pet" hidden><i class="shell-icon i-pal" aria-hidden="true"></i>桌面小伴</button>
+            <span id="run-status" class="status" hidden></span>
+            <button id="header-inbox" class="sample" type="button" aria-expanded="false" aria-controls="run-inbox">任务</button>
+            <button id="toggle-details" class="sample" type="button" aria-expanded="false" aria-controls="details">聊天详情</button>
+          </div>
+        </div>
+        <nav id="session-bar" aria-label="当前聊天的会话">
+          <button type="button" id="session-new">＋ 新会话</button>
+          <label class="session-switch"><span>会话记录</span><select id="session-list" aria-label="切换会话记录"></select></label>
+          <button type="button" id="ask-lead-team" hidden>请总管组队</button>
+          <button type="button" id="edit-group" hidden>管理群聊</button>
+          <button type="button" id="context-reset" title="保留聊天记录，从下一条重新开始">清空上下文</button>
+        </nav>
+      </header>
+
+      <div class="conversation-body">
+        <section id="board" class="board" aria-label="会话消息" tabindex="0">
+          <button id="older-turns" class="sample" type="button" hidden>查看更早的消息</button>
+          <div id="empty" class="empty">
+            <div id="welcome-avatar" aria-hidden="true"></div>
+            <h2 id="empty-title">总管</h2>
+            <p id="empty-copy"></p>
+            <div id="starters" class="starters"></div>
+            <button id="try-demo" class="sample" type="button" hidden>试跑一次</button>
+          </div>
+          <div id="messages" class="messages" hidden></div>
+        </section>
+        <button id="jump-latest" class="sample" type="button" hidden>↓ 回到最新</button>
+      </div>
+
+      <section id="live-panel" class="live-panel" aria-labelledby="live-title" hidden>
+        <header class="live-heading">
+          <span class="work-indicator" aria-hidden="true"></span>
+          <strong id="live-title" role="status">正在执行</strong>
+          <time id="live-time"></time>
+          <button id="toggle-live" class="quiet-button" type="button" aria-expanded="true" aria-controls="live-body">收起</button>
+        </header>
+        <div id="live-body">
+          <div id="live-roles" class="live-roles"></div>
+          <div id="live-output"></div>
+        </div>
+      </section>
+
+      <form id="compose" class="compose">
+        <p id="notice" role="alert" class="notice" hidden></p>
+        <section id="approval" class="approval" aria-labelledby="approval-title" hidden>
+          <strong id="approval-title"></strong>
+          <p id="approval-target"></p>
+          <p id="approval-explain"></p>
+          <pre id="approval-details"></pre>
+          <div><button id="deny" class="sample" type="button">拒绝</button><button id="approve" class="send" type="button">批准一次</button></div>
+        </section>
+        <div class="composer-shell">
+          <div id="machine-fields" class="machine-fields" hidden>
+            <label>工具 <select id="machine-tool">
+              <option value="list">查看目录</option><option value="read">读取文本</option>
+              <option value="write">写入文本</option><option value="open">打开文件或目录</option>
+              <option value="powershell">执行 PowerShell</option>
+            </select></label>
+            <label id="path-label">相对路径 <input id="machine-path" type="text" maxlength="450" autocomplete="off" value="."></label>
+            <label id="overwrite-label" class="privacy" hidden><input id="overwrite" type="checkbox">允许覆盖</label>
+          </div>
+          <textarea id="prompt" aria-label="消息" maxlength="6000" rows="1" placeholder="给总管发消息…" required></textarea>
+          <div class="compose-tools">
+            <div class="options">
+              <details id="mode-menu" class="composer-menu" hidden>
+                <summary id="mode-summary">聊天</summary>
+                <div class="composer-popover mode-options">
+                  <button type="button" data-mode="chat" aria-pressed="true"><strong>由总管理解我的话</strong><small>聊天，也可以直接叫人帮忙</small></button>
+                  <button type="button" data-mode="dispatch" aria-pressed="false"><strong>指定一个人</strong><small>交给指定专员处理</small></button>
+                  <button type="button" data-mode="swarm" aria-pressed="false"><strong>让全队一起做</strong><small>多位专员并行，最后验收</small></button>
+                </div>
+              </details>
+              <details id="mention-menu" class="composer-menu" hidden>
+                <summary>@ 成员</summary>
+                <div id="mentions" class="composer-popover mention-row" aria-label="点名成员"></div>
+              </details>
+              <label id="role-label" class="option" hidden>派给 <select id="role"></select></label>
+              <label id="runtime-label" class="option" hidden><span class="sr-only">运行模式</span><select id="runtime"><option value="demo">演示模式</option><option value="configured">让 Agent 执行</option><option value="manual" hidden>直接执行</option></select></label>
+              <div id="machine-scope" hidden><button id="choose-workspace" class="sample workspace-button" type="button">选择工作目录</button></div>
+              <details id="access-menu" class="composer-menu">
+                <summary id="access-summary">聊天设置</summary>
+                <div class="composer-popover access-popover">
+                  <label id="session-local-label" class="privacy" hidden><input id="session-local" type="checkbox"> 仅本地会话（不同步到服务器）</label>
+                  <label id="privacy-label" class="privacy"><input id="privacy" type="checkbox" checked> 仅使用本地模型</label>
+                  <label id="cloud-tools-label" class="privacy" hidden><input id="cloud-tools" type="checkbox"> 允许回传本机工具结果</label>
+                  <label id="workspace-edits" class="privacy" hidden><input id="allow-edits" type="checkbox"> 允许申请文件改动或命令</label>
+                  <button id="access-workspace" class="sample" type="button" hidden>切换工作目录</button>
+                </div>
+              </details>
+            </div>
+            <button id="send" class="send" type="submit" disabled>发送 <span aria-hidden="true">↑</span></button>
+          </div>
+        </div>
+        <section id="meter-strip" aria-label="用量与模型">
+          <button id="meter-handle" type="button" aria-label="查看本轮用量、模型与思考强度" aria-expanded="false" aria-controls="meter-panel"><span aria-hidden="true"></span></button>
+          <div id="meter-panel" hidden>
+            <div class="meter-tabs">
+              <button type="button" id="meter-usage-tab" aria-pressed="true">本轮用量</button>
+              <button type="button" id="meter-model-tab" aria-pressed="false">模型与思考</button>
+            </div>
+            <div id="meter-usage"><dl id="meter-stats"></dl><small id="meter-usage-note"></small></div>
+            <div id="meter-settings" hidden>
+              <div id="meter-fields">
+                <div><small>成员</small><button type="button" id="meter-role"></button></div>
+                <div><small>模型</small><button type="button" id="meter-model"></button></div>
+                <div><small>思考强度</small><button type="button" id="meter-level"></button></div>
+              </div>
+              <div id="meter-options" aria-label="选择选项" hidden></div>
+              <div class="meter-feedback"><small id="meter-actual"></small><small id="meter-note" role="status"></small></div>
+            </div>
+          </div>
+        </section>
+        <div class="compose-foot"><span id="scope"></span><span id="composer-shortcut">Enter 发送 · Shift+Enter 换行</span></div>
+      </form>
+    </main>
+
+    <button id="drawer-scrim" type="button" tabindex="-1" aria-label="关闭侧栏" hidden></button>
+    <aside id="run-inbox" class="right run-inbox" aria-label="工作动态" hidden>
+      <div class="detail-head"><div><strong>任务看板</strong><p id="inbox-summary" class="muted"></p></div><button id="close-inbox" class="icon-button" type="button" aria-label="关闭工作动态">×</button></div>
+      <nav id="history" class="history" aria-label="工作动态列表"></nav>
+    </aside>
+
+    <aside id="details" class="right" aria-label="会话详情" hidden>
+      <div class="detail-head"><strong>会话详情</strong><button id="dismiss-details" class="icon-button" type="button" aria-label="关闭详情">×</button></div>
+      <div class="detail-tabs" aria-label="侧栏视图">
+        <button id="tab-members" type="button" aria-pressed="true">成员</button>
+        <button id="tab-result" type="button" aria-pressed="false">交付 <span id="result-dot" hidden></span></button>
+      </div>
+      <section id="members-pane">
+        <button id="profile-edit" class="sample" type="button" hidden>编辑角色与模型</button>
+        <div id="roster" class="roster"></div>
+      </section>
+      <section id="result-pane" class="artifact" hidden>
+        <div id="artifact-files" class="artifact-files" hidden></div>
+        <div id="file-preview" class="file-preview" hidden>
+          <div class="preview-actions">
+            <button id="close-file" class="sample" type="button">返回</button>
+            <button id="download-file" class="sample" type="button">下载文件</button>
+          </div>
+          <h3 id="file-name"></h3>
+          <img id="file-image" alt="" hidden>
+          <pre id="file-text"></pre>
+        </div>
+        <p id="no-result" class="muted">这条消息还没有交付。</p>
+        <div id="result-tools" class="result-tools" hidden>
+          <button id="copy" type="button">复制</button>
+          <button id="download" type="button">下载 .md</button>
+        </div>
+        <div id="result-text" class="result-text"></div>
+      </section>
+    </aside>
+  </div>
+
+  <div id="pal-capsule" hidden>
+    <button id="pal-wake" type="button" data-shell="compact" aria-label="展开桌面小伴，继续对话">
+      <span class="pal-character" aria-hidden="true"><i class="pal-ear e-left"></i><i class="pal-ear e-right"></i><i class="pal-face"><b></b><b></b></i></span>
+      <span class="pal-caption"><strong>小伴</strong><small id="pal-status">接着聊</small></span>
+    </button>
+    <span class="pal-grip pywebview-drag-region" title="拖动小伴" aria-label="拖动小伴">⠿</span>
+  </div>
+  <dialog id="connection-dialog" class="connection-dialog">
+    <form id="connection-form">
+      <div class="dialog-head"><h2 id="connection-title">角色与连接</h2><button id="close-connections" class="icon-button" type="button" aria-label="关闭角色与连接">×</button></div>
+      <div class="connection-grid">
+        <label id="connection-select">角色 <select id="connection-role"></select></label>
+        <label id="connection-id-field" hidden>角色 ID <input id="connection-id" maxlength="24" pattern="[a-z][a-z0-9_\-]{0,23}" placeholder="例如 designer"></label>
+        <label>角色名 <input id="connection-name" maxlength="28" required></label>
+        <label>头像 <select id="connection-avatar"></select></label>
+        <label>职责 <input id="connection-description" maxlength="200" required></label>
+        <label>后端 <select id="connection-provider"></select></label>
+        <label>模型 ID <input id="connection-model" list="connection-models" maxlength="140" placeholder="选择或输入模型 ID"><datalist id="connection-models"></datalist></label>
+        <label>思考强度 <select id="connection-thinking"><option value="">默认</option><option>low</option><option>medium</option><option>high</option><option>xhigh</option><option>max</option><option>ultra</option></select></label>
+        <label class="connection-wide">系统提示词<textarea id="connection-system" maxlength="5000" rows="4" required></textarea></label>
+        <label class="connection-wide">本机工具权限 <select id="connection-permissions"><option value="custom">保留现有</option><option value="none">无</option><option value="read">读取与计算</option><option value="edit">读取、交付文件及申请改动</option></select></label>
+        <label id="endpoint-entry" class="connection-wide" hidden>API 基础地址 <input id="connection-endpoint" maxlength="350" placeholder="https://provider.example/v1"></label>
+        <label id="key-entry" class="connection-wide" hidden>API Key <input id="connection-key" type="password" autocomplete="off" placeholder="输入新密钥时替换"><small id="key-state"></small></label>
+      </div>
+      <section id="native-skills" class="native-skills" hidden>
+        <div class="dialog-head"><h3>Codex 原生 Skills</h3><button id="load-skills" class="sample" type="button">加载可用 Skills</button></div>
+        <div id="skill-list"></div>
+      </section>
+      <p id="config-notice" class="notice" role="alert" hidden></p>
+      <div class="dialog-footer"><button id="save-connection" class="send" type="submit">保存角色</button></div>
+    </form>
+  </dialog>
+  <dialog id="voice-dialog" class="connection-dialog" aria-labelledby="voice-title">
+    <div class="dialog-head"><h2 id="voice-title">和小伴聊聊</h2><div id="voice-layout-actions" hidden><button type="button" data-shell="main">主窗口 ↗</button><button type="button" data-shell="pet">收为小伴</button></div><button id="voice-close" type="button" class="icon-button" aria-label="关闭语音通话">×</button></div>
+    <div class="voice-profile"><span aria-hidden="true">✦</span><div><strong>小伴</strong><small>星穹小伴 · 贴身实时语音伙伴</small></div></div>
+    <p id="voice-state" role="status">正在读取语音配置…</p>
+    <div id="voice-lines" role="log" aria-label="本次通话字幕"></div>
+    <div id="voice-jobs" aria-label="语音派出的任务" aria-live="polite"></div>
+    <audio id="voice-player" autoplay playsinline></audio>
+    <button id="voice-play" class="sample" type="button" hidden>播放对方声音</button>
+    <small id="voice-usage" hidden></small>
+    <details id="voice-config" hidden><summary>百炼连接设置</summary><form id="voice-settings-form">
+      <label>API Host 或业务空间 ID<input id="voice-host" required autocomplete="off" placeholder="从百炼业务空间管理复制 API Host"></label>
+      <label>地域<select id="voice-region"><option value="cn-beijing">北京</option><option value="ap-southeast-1">新加坡</option></select></label>
+      <label>API Key<input id="voice-key" type="password" autocomplete="new-password" placeholder="输入新密钥"></label>
+      <button type="submit" class="sample">保存连接</button>
+    </form></details>
+    <p class="voice-privacy">通话音频发送给百炼。派单时，接单成员会收到任务内容。</p>
+    <div class="dialog-footer"><button id="voice-start" class="send" type="button" disabled>开始通话</button><button id="voice-end" class="sample" type="button" hidden>挂断</button></div>
+  </dialog>
+  <dialog id="group-dialog" class="connection-dialog">
+    <form id="group-form">
+      <div class="dialog-head"><h2 id="group-title">新建群聊</h2><button id="close-group" class="icon-button" type="button" aria-label="关闭新建群组">×</button></div>
+      <label>群名 <input id="group-name" maxlength="28" required></label>
+      <fieldset><legend>邀请成员（可多选）</legend><div id="group-members"></div></fieldset>
+      <p id="group-notice" class="notice" role="alert" hidden></p>
+      <div class="dialog-footer"><button type="button" id="group-ask-lead" class="sample">让总管帮我组队</button><button id="save-group" class="send" type="submit">创建群聊</button></div>
+    </form>
+  </dialog>
+  <dialog id="tablet-dialog" class="connection-dialog">
+    <div class="dialog-head"><h2>连接平板与关机接力</h2><button id="tablet-close" class="icon-button" aria-label="关闭">×</button></div>
+    <section class="relay-card">
+      <h3>1 · 同一 Wi-Fi 局域网直连平板</h3>
+      <p>让电脑与平板连上同一个 Wi-Fi，打开平板上的「Agy 聊天」完成配对。电脑在线时使用电脑上的主力模型与登录账号。</p>
+      <p id="tablet-status" role="status"></p><div id="tablet-requests"></div><div id="tablet-devices"></div>
+      <div class="dialog-footer"><button id="tablet-switch" class="send" type="button">开启平板连接</button></div>
+    </section>
+    <section id="relay-section" class="relay-card">
+      <h3>2 · 电脑关机后继续用 · 云端接力服务器</h3>
+      <p>连接你已有的国内服务器。非「仅本地」会话会自动增量同步；电脑关机或休眠后，平板自动切换至服务器，通过国内直连大模型继续聊天与派活。</p>
+      <form id="relay-form" class="connection-grid">
+        <label class="connection-wide">服务器地址 <input id="relay-url" maxlength="320" autocomplete="off" placeholder="例如 https://agy.example.com:17935"></label>
+        <label class="connection-wide">服务器同步密钥 (Sync Token) <input id="relay-token" type="password" autocomplete="new-password" placeholder="粘贴 relay_server.py 启动输出的 Sync Token（已保存可留空）"></label>
+        <details class="connection-wide relay-advanced"><summary>使用自签名 IP 证书时填写 SHA-256 指纹（正规 HTTPS 域名留空）</summary>
+          <label>证书指纹 <input id="relay-pin" maxlength="96" autocomplete="off" placeholder="可选 64 位十六进制指纹"></label>
+        </details>
+        <div class="connection-wide relay-actions">
+          <button id="relay-disable" class="sample" type="button" hidden>断开接力</button>
+          <button id="relay-connect" class="send" type="submit">连接并同步服务器</button>
+        </div>
+      </form>
+      <p id="relay-state" class="relay-status" role="status" hidden></p>
+      <div id="relay-tablet-hint" class="relay-token-row" hidden>
+        <small>平板直连令牌（已配对平板会自动下发，也可手动填入平板）：<code id="relay-tablet-code"></code></small>
+        <button id="copy-tablet-token" class="sample" type="button">复制令牌</button>
+      </div>
+      <form id="relay-model-form" class="relay-model-box" hidden>
+        <h4>服务器端国产模型 API（Key 仅保存在服务器端）</h4>
+        <div class="connection-grid">
+          <label>国产模型服务商 <select id="relay-provider"></select></label>
+          <label>模型名称 <input id="relay-model" maxlength="140" required placeholder="例如 deepseek-chat / qwen-plus"></label>
+          <label class="connection-wide">API 基础地址 <input id="relay-endpoint" maxlength="350" required placeholder="https://api.deepseek.com/v1"></label>
+          <label class="connection-wide">服务器 API Key <input id="relay-key" type="password" autocomplete="new-password" placeholder="输入新密钥发往服务器保存（已配置时留空沿用）"><small id="relay-key-state"></small></label>
+        </div>
+        <div class="dialog-footer"><button id="relay-save-model" class="sample" type="submit">保存到服务器</button></div>
+      </form>
+    </section>
+  </dialog>
+  <dialog id="server-model-dialog" class="connection-dialog">
+    <form id="server-direct-form">
+      <div class="dialog-head"><h2>云端服务器 · 国产模型设置</h2><button id="close-server-model" class="icon-button" type="button" aria-label="关闭">×</button></div>
+      <p class="muted">当前连接至你的云端接力服务器。API Key 保存在服务器端，无需挂 VPN 或登录海外账号。</p>
+      <div class="connection-grid" style="margin-top:10px">
+        <label>服务商 <select id="srv-provider"></select></label>
+        <label>模型名称 <input id="srv-model" maxlength="140" required placeholder="deepseek-chat"></label>
+        <label class="connection-wide">API 基础地址 <input id="srv-endpoint" maxlength="350" required></label>
+        <label class="connection-wide">API Key <input id="srv-key" type="password" autocomplete="new-password" placeholder="留空保留服务器现有密钥"><small id="srv-key-state"></small></label>
+      </div>
+      <p id="srv-notice" class="notice" role="alert" hidden></p>
+      <div class="dialog-footer"><button id="srv-save" class="send" type="submit">保存服务器配置</button></div>
+    </form>
+  </dialog>
+</body>
+</html>
