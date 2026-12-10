@@ -106,15 +106,35 @@ class Handler(BaseHTTPRequestHandler):
                                    'host_state': self._host_state()})
         if url.path == '/api/relay' and getattr(self.server, 'relay', None):
             return self.json(200, self.server.relay.status())
-        if url.path == '/api/voice/status' and self.server.voice:
+        if url.path == '/api/voice/status':
             try:
-                return self.json(200,{**self.server.voice.settings(), 'memory_prompt': app.store.memory_prompt_block(), 'members':[
-                    {'id':role.id,'name':role.name,'description':role.description} for role in app.roles.values()
-                    if role.provider!='demo']})
+                svc = self.server.voice or VoiceService(app.store.database.parent)
+                return self.json(200, {
+                    **svc.settings(connections=self.server.connections),
+                    'memory_prompt': app.store.memory_prompt_block(),
+                    'members': [
+                        {'id': role.id, 'name': role.name, 'description': role.description} for role in app.roles.values()
+                        if role.provider != 'demo'
+                    ],
+                })
             except VoiceError as exc:
-                return self.json(400,{'error':str(exc)})
+                return self.json(400, {'error': str(exc)})
         if url.path == '/api/memories':
-            return self.json(200, {'memories': app.store.list_memories(), 'categories': list(app.store.MEMORY_CATEGORIES)})
+            params = parse_qs(url.query)
+            room = params.get('room', [''])[0]
+            session = params.get('session', ['main'])[0]
+            scope = params.get('scope', [''])[0] or None
+            return self.json(200, {
+                'memories': app.store.list_memories(scope=scope, room=room or None, session=session if room else None),
+                'long_term': app.store.list_memories(limit=120, scope='long_term'),
+                'short_term': app.store.list_memories(limit=24, scope='short_term', room=room or None, session=session if room else None),
+                'categories': list(app.store.MEMORY_CATEGORIES),
+            })
+        if url.path == '/api/predict-next':
+            params = parse_qs(url.query)
+            room = params.get('room', [''])[0]
+            session = params.get('session', ['main'])[0]
+            return self.json(200, app.predict_next_prompt(room, session, connections=self.server.connections))
         if url.path == '/api/models' and self.server.connections:
             try:
                 return self.json(200,self.server.connections.model_choices(app,parse_qs(url.query).get('role',[''])[0]))
@@ -261,6 +281,8 @@ class Handler(BaseHTTPRequestHandler):
                 run['live'] = app.output(run_id)
             if run and app.toolbox:
                 run['artifacts'] = app.artifacts(run_id).names()
+            if run and run.get('room'):
+                run['session_usage'] = app.store.session_usage(run['room'], run.get('session') or 'main', run.get('epoch'))
             return self.json(200, run) if run else self.json(404, {'error': '找不到该任务。'})
         if url.path == '/api/attachment':
             params = parse_qs(url.query)
@@ -330,8 +352,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.json(403, {'error': '请从本地工作台的页面发起请求。'})
         app = self.server.workbench
         if (self.path not in (
-                '/api/runs', '/api/groups', '/api/sessions', '/api/attachments', '/api/memories',
-                '/api/voice/summary', '/api/voice/transcribe', '/api/subagents/config', '/api/subagents/run',
+                '/api/runs', '/api/groups', '/api/sessions', '/api/attachments', '/api/memories', '/api/predict-next',
+                '/api/voice/summary', '/api/voice/transcribe', '/api/voice/tts', '/api/subagents/config', '/api/subagents/run',
                 '/api/cloud-pc/config', '/api/cloud-pc/tool',
                 '/api/image-gen/config', '/api/extensions/import', '/api/agent-rules',
                 '/api/mcp', '/api/agent-skills', '/api/knowledge', '/api/automations',
@@ -447,12 +469,24 @@ class Handler(BaseHTTPRequestHandler):
                     return self.json(200, {**app.permissions.public_state(), 'audit': []})
                 raise RequestError('未知的权限策略操作。')
             if self.path == '/api/checkpoints':
+                from checkpoints import RollbackConflictError
                 act = (payload or {}).get('action', 'rollback')
                 if act == 'rollback':
-                    res = app.checkpoints.rollback(str(payload.get('id') or ''))
+                    cid = str(payload.get('id') or '')
+                    force = bool(payload.get('force', False))
+                    try:
+                        res = app.checkpoints.rollback(cid, force=force)
+                    except RollbackConflictError as exc:
+                        return self.json(200, {
+                            'ok': False,
+                            'conflict': True,
+                            'conflicts': exc.conflicts,
+                            'error': str(exc),
+                            'checkpoints': app.checkpoints.list_checkpoints(limit=50),
+                        })
                     app.permissions.record_audit(
-                        role='user', category='workspace_write', action='一键回滚检查点',
-                        target=str(payload.get('id') or ''), decision='user_approved', detail=res.get('summary', ''),
+                        role='user', category='workspace_write', action='一键回滚检查点' + ('（强制覆盖）' if force else ''),
+                        target=cid, decision='user_approved', detail=res.get('summary', ''),
                     )
                     return self.json(200, {**res, 'checkpoints': app.checkpoints.list_checkpoints(limit=50)})
                 raise RequestError('未知的检查点操作。')
@@ -529,6 +563,9 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/voice/transcribe':
                 svc = self.server.voice or VoiceService(app.store.database.parent)
                 return self.json(200, svc.transcribe(payload, connections=self.server.connections))
+            if self.path == '/api/voice/tts':
+                svc = self.server.voice or VoiceService(app.store.database.parent)
+                return self.json(200, svc.synthesize(payload, connections=self.server.connections))
             if self.path == '/api/attachments':
                 if not isinstance(payload, dict) or not isinstance(payload.get('data_b64'), str):
                     raise RequestError('请提供有效的文件或图片内容。')
@@ -540,6 +577,10 @@ class Handler(BaseHTTPRequestHandler):
                 return self.json(201, meta)
             if self.path == '/api/memories':
                 return self.json(200, app.manage_memories(payload))
+            if self.path == '/api/predict-next':
+                room = str((payload or {}).get('room') or '')
+                session = str((payload or {}).get('session') or 'main')
+                return self.json(200, app.predict_next_prompt(room, session, connections=self.server.connections))
             if self.path == '/api/voice/summary':
                 res = app.save_voice_summary(payload)
                 if getattr(self.server, 'relay', None) and res.get('saved'):
@@ -549,7 +590,7 @@ class Handler(BaseHTTPRequestHandler):
                 action = payload.get('action', 'status') if isinstance(payload, dict) else 'status'
                 return self.json(200, self.server.relay.control(action, payload))
             if self.path == '/api/voice/settings':
-                return self.json(200,self.server.voice.configure(payload))
+                return self.json(200, self.server.voice.configure(payload, connections=self.server.connections))
             if self.path == '/api/voice/task':
                 res = app.voice_task(payload)
                 if getattr(self.server, 'relay', None):
@@ -675,16 +716,17 @@ def main():
         parser.error('端口需在 0–65535 之间。')
     logging.basicConfig(level=logging.INFO, format='%(levelname)s %(message)s')
     try:
+        args.data_dir.mkdir(parents=True, exist_ok=True)
         toolbox = Toolbox(args.data_dir / 'machine.json', default=args.data_dir / 'workspace') if args.bridge else None
-        config = args.config
-        if args.bridge:
-            config = args.data_dir / 'roles.json'
-            if not config.exists():
-                shutil.copyfile(args.config, config)
-            refresh_roles(config,args.config)
-        roles = read_roles(config)
+        # 无论浏览器预览还是 Sidecar 桥接模式，都在 data_dir 内维护独立 roles.json 副本并启用连接设置接口，
+        # 确保源码快速启动后也能直接通过界面配置模型 API Key，且绝不污染源码仓库目录
+        runtime_config = args.data_dir / 'roles.json'
+        if not runtime_config.exists():
+            shutil.copyfile(args.config, runtime_config)
+        refresh_roles(runtime_config, args.config)
+        roles = read_roles(runtime_config)
         server = create_server(roles, args.data_dir, args.port, bridge=args.bridge, toolbox=toolbox,
-                               config=config if args.bridge else None)
+                               config=runtime_config)
     except (ValueError, OSError, TypeError, ProviderError) as exc:
         parser.exit(1, f'启动失败：{exc}\n')
     with server:

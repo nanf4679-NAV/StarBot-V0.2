@@ -31,7 +31,16 @@ from cloud_pc_client import CLOUD_PC_TOOL_NAMES, CloudPcClient
 from connectors import PROVIDERS, api_chat, api_chat_step, codex_chat, https_endpoint
 from image_gen import ImageGenConfigStore, image_gen_public_status
 from machine import TOOL_NAMES, ToolError
-from permissions import PermissionManager
+from permissions import PermissionManager, is_safe_shell_command
+from memory_intelligence import (
+    MEMORY_CATEGORIES as INTELLIGENT_MEMORY_CATEGORIES,
+    MEMORY_SCOPES,
+    apply_extracted_memories,
+    build_memory_prompt_block,
+    ensure_memory_schema,
+    extract_memories_for_turn,
+    predict_next_user_turn,
+)
 from providers import (
     ProviderError,
     VerificationRequired,
@@ -301,6 +310,7 @@ class Store:
                 db.execute('ALTER TABLE events ADD COLUMN acp_pid INTEGER')
             db.execute('CREATE INDEX IF NOT EXISTS runs_room_session ON runs(room,session)')
             db.execute('CREATE INDEX IF NOT EXISTS runs_sync_rev ON runs(sync_rev)')
+            ensure_memory_schema(db)
 
     @staticmethod
     def _bump_rev(db):
@@ -593,56 +603,107 @@ class Store:
             })
         return results
 
-    MEMORY_CATEGORIES = ('称呼与身份', '喜好与习惯', '正在做的事', '通话要点', '其他')
+    MEMORY_CATEGORIES = INTELLIGENT_MEMORY_CATEGORIES
 
-    def list_memories(self, limit=80):
+    def list_memories(self, limit=80, *, scope=None, room=None, session=None):
+        clauses = []
+        params = []
+        if scope in MEMORY_SCOPES:
+            clauses.append('scope=?')
+            params.append(scope)
+            if scope == 'short_term' and room is not None:
+                clauses.append('room=?')
+                params.append(str(room or ''))
+                if session is not None:
+                    clauses.append('session=?')
+                    params.append(str(session or 'main'))
+        where = ('WHERE ' + ' AND '.join(clauses)) if clauses else ''
+        params.append(max(1, min(160, int(limit))))
         with self.connect() as db:
+            ensure_memory_schema(db)
             rows = db.execute(
-                'SELECT id, category, content, source, pinned, created, updated '
-                'FROM memories ORDER BY pinned DESC, updated DESC LIMIT ?',
-                (max(1, min(120, int(limit))),),
+                f'SELECT id, category, content, source, pinned, created, updated, scope, room, session, confidence '
+                f'FROM memories {where} ORDER BY pinned DESC, updated DESC, rowid DESC LIMIT ?',
+                params,
             ).fetchall()
         return [{**dict(r), 'pinned': bool(r['pinned'])} for r in rows]
 
-    def save_memory(self, content, *, category='喜好与习惯', source='手动记录', pinned=False, mem_id=None):
+    def save_memory(self, content, *, category='喜好与习惯', source='手动记录', pinned=False, mem_id=None,
+                    scope='long_term', room='', session='main', confidence=0.9):
         text = re.sub(r'\s+', ' ', str(content or '')).strip()[:240]
         if not text:
             raise RequestError('请填写要让小伴记住的内容。')
         cat = str(category or '喜好与习惯').strip()
         if cat not in self.MEMORY_CATEGORIES:
             cat = '其他'
+        sc = scope if scope in MEMORY_SCOPES else 'long_term'
+        rm = str(room or '') if sc == 'short_term' else ''
+        sess = str(session or 'main') if sc == 'short_term' else ''
         src = str(source or '手动记录').strip()[:32] or '手动记录'
         ts = now()
         with self.connect() as db:
+            ensure_memory_schema(db)
             if mem_id:
                 existing = db.execute('SELECT id FROM memories WHERE id=?', (mem_id,)).fetchone()
                 if not existing:
                     raise RequestError('找不到这条记忆。')
                 db.execute(
-                    'UPDATE memories SET category=?, content=?, pinned=?, updated=? WHERE id=?',
-                    (cat, text, int(bool(pinned)), ts, mem_id),
+                    'UPDATE memories SET category=?, content=?, pinned=?, scope=?, room=?, session=?, updated=? WHERE id=?',
+                    (cat, text, int(bool(pinned)), sc, rm, sess, ts, mem_id),
                 )
                 target_id = mem_id
             else:
-                dup = db.execute('SELECT id FROM memories WHERE lower(content)=lower(?) LIMIT 1', (text,)).fetchone()
+                dup = db.execute(
+                    'SELECT id FROM memories WHERE scope=? AND room=? AND session=? AND lower(content)=lower(?) LIMIT 1',
+                    (sc, rm, sess, text),
+                ).fetchone()
                 if dup:
                     db.execute('UPDATE memories SET category=?, updated=? WHERE id=?', (cat, ts, dup['id']))
                     target_id = dup['id']
                 else:
                     target_id = 'mem_' + uuid4().hex[:16]
                     db.execute(
-                        'INSERT INTO memories (id, category, content, source, pinned, created, updated) '
-                        'VALUES (?, ?, ?, ?, ?, ?, ?)',
-                        (target_id, cat, text, src, int(bool(pinned)), ts, ts),
+                        'INSERT INTO memories (id, category, content, source, pinned, created, updated, scope, room, session, confidence) '
+                        'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)',
+                        (target_id, cat, text, src, int(bool(pinned)), ts, ts, sc, rm, sess, float(confidence)),
                     )
-                    # 超过 120 条时清理最老的非置顶记忆
-                    db.execute(
-                        'DELETE FROM memories WHERE id IN ('
-                        'SELECT id FROM memories WHERE pinned=0 ORDER BY updated DESC LIMIT -1 OFFSET 120)'
-                    )
-            row = db.execute('SELECT id, category, content, source, pinned, created, updated FROM memories WHERE id=?',
-                             (target_id,)).fetchone()
+                    if sc == 'short_term':
+                        db.execute(
+                            'DELETE FROM memories WHERE id IN ('
+                            'SELECT id FROM memories WHERE scope=? AND room=? AND session=? AND pinned=0 '
+                            'ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET 8)',
+                            (sc, rm, sess),
+                        )
+                    else:
+                        db.execute(
+                            'DELETE FROM memories WHERE id IN ('
+                            'SELECT id FROM memories WHERE scope=? AND pinned=0 ORDER BY updated DESC, rowid DESC LIMIT -1 OFFSET 150)',
+                            (sc,),
+                        )
+            row = db.execute(
+                'SELECT id, category, content, source, pinned, created, updated, scope, room, session, confidence '
+                'FROM memories WHERE id=?',
+                (target_id,),
+            ).fetchone()
         return {**dict(row), 'pinned': bool(row['pinned'])}
+
+    def promote_memory(self, mem_id):
+        """将短期工作记忆晋升为跨会话永久长期记忆。"""
+        with self.connect() as db:
+            ensure_memory_schema(db)
+            row = db.execute('SELECT * FROM memories WHERE id=?', (str(mem_id or ''),)).fetchone()
+            if not row:
+                raise RequestError('找不到这条记忆。')
+            db.execute(
+                "UPDATE memories SET scope='long_term', room='', session='', updated=? WHERE id=?",
+                (now(), row['id']),
+            )
+            updated = db.execute(
+                'SELECT id, category, content, source, pinned, created, updated, scope, room, session, confidence '
+                'FROM memories WHERE id=?',
+                (row['id'],),
+            ).fetchone()
+        return {**dict(updated), 'pinned': bool(updated['pinned'])}
 
     def delete_memory(self, mem_id):
         with self.connect() as db:
@@ -653,25 +714,74 @@ class Store:
 
     def toggle_pin_memory(self, mem_id):
         with self.connect() as db:
+            ensure_memory_schema(db)
             row = db.execute('SELECT pinned FROM memories WHERE id=?', (str(mem_id or ''),)).fetchone()
             if not row:
                 raise RequestError('找不到这条记忆。')
             nxt = 0 if row['pinned'] else 1
             db.execute('UPDATE memories SET pinned=?, updated=? WHERE id=?', (nxt, now(), mem_id))
-            updated = db.execute('SELECT id, category, content, source, pinned, created, updated FROM memories WHERE id=?',
-                                 (mem_id,)).fetchone()
+            updated = db.execute(
+                'SELECT id, category, content, source, pinned, created, updated, scope, room, session, confidence '
+                'FROM memories WHERE id=?',
+                (mem_id,),
+            ).fetchone()
         return {**dict(updated), 'pinned': bool(updated['pinned'])}
 
-    def memory_prompt_block(self, limit=18):
-        items = self.list_memories(limit=limit)
-        if not items:
+    def memory_prompt_block(self, limit=18, *, room='', session='main'):
+        long_items = self.list_memories(limit=limit, scope='long_term')
+        short_items = self.list_memories(limit=8, scope='short_term', room=room, session=session) if room else []
+        block = build_memory_prompt_block(long_items, short_items)
+        if not block:
             return ''
-        lines = [f'- [{m["category"]}] {m["content"]}' for m in items]
         return (
-            '\n\n【小伴记忆本 · 关于用户的长期记忆】\n'
-            '请自然地记住并贴心运用以下信息（比如恰当的称呼、对方习惯和正在推进的事），'
-            '不要生硬地念清单或突兀提起：\n' + '\n'.join(lines)
+            '\n\n' + block
+            + '\n（请自然地贴合上述长期记忆与当前会话短期记忆回应，无需生硬复述清单。）'
         )
+
+    def session_usage(self, room, session='main', epoch=None):
+        """汇总指定会话内所有已完成/运行中回合的累计 Token 用量。"""
+        if not room:
+            return metering.summarize([])
+        sql = (
+            'SELECT mc.role, mc.sample FROM model_calls mc '
+            'JOIN runs r ON r.id = mc.run_id '
+            'WHERE r.room=? AND r.session=?'
+        )
+        params = [room, session or 'main']
+        if epoch is not None:
+            sql += ' AND r.epoch=?'
+            params.append(int(epoch))
+        sql += ' ORDER BY r.rowid, mc.seq'
+        with self.connect() as db:
+            rows = db.execute(sql, params).fetchall()
+        samples = []
+        for r in rows:
+            try:
+                samples.append({**json.loads(r['sample']), 'role': r['role']})
+            except (ValueError, TypeError):
+                continue
+        return metering.summarize(samples)
+
+    def recent_turns(self, room, session='main', *, epoch=None, limit=5):
+        """按时间正序拉取当前会话最近 N 轮已完成的问答，供下一句话预测使用。"""
+        if not room:
+            return []
+        sql = (
+            "SELECT id, prompt, result, local FROM runs "
+            "WHERE room=? AND session=? AND status IN ('done','partial') AND length(trim(result))>0"
+        )
+        params = [room, session or 'main']
+        if epoch is not None:
+            sql += ' AND epoch=?'
+            params.append(int(epoch))
+        sql += ' ORDER BY rowid DESC LIMIT ?'
+        params.append(max(1, min(10, int(limit))))
+        with self.connect() as db:
+            rows = db.execute(sql, params).fetchall()
+        return [
+            {'id': r['id'], 'user': r['prompt'] or '', 'assistant': r['result'] or '', 'local': bool(r['local'])}
+            for r in reversed(rows)
+        ]
 
     def maybe_capture_explicit_memory(self, prompt):
         """当用户明确说「记住我叫… / 以后叫我… / 请记住…」时自动收入小伴记忆本。"""
@@ -718,14 +828,44 @@ class Store:
             row['title'] = titles.get(row['id']) or ('最初的会话' if row['id']=='main' else '新会话')
         return entries
 
+    @staticmethod
+    def _extract_att_ids(raw_json):
+        if not raw_json:
+            return set()
+        try:
+            items = json.loads(raw_json)
+        except (ValueError, TypeError):
+            return set()
+        ids = set()
+        if isinstance(items, list):
+            for it in items:
+                if isinstance(it, dict) and isinstance(it.get('id'), str) and it['id'].strip():
+                    ids.add(it['id'].strip())
+                elif isinstance(it, str) and it.strip():
+                    ids.add(it.strip())
+        return ids
+
     def _purge_session_rows(self, db, room, session):
-        run_ids = [r[0] for r in db.execute(f'SELECT id FROM runs WHERE {self.ROOM_COLUMN}=? AND session=?', (room, session))]
+        rows = db.execute(
+            f'SELECT id, attachments FROM runs WHERE {self.ROOM_COLUMN}=? AND session=?',
+            (room, session),
+        ).fetchall()
+        run_ids = [r[0] for r in rows]
+        candidate_atts = set()
+        for r in rows:
+            candidate_atts.update(self._extract_att_ids(r[1]))
         if run_ids:
             db.executemany('DELETE FROM events WHERE run_id=?', [(rid,) for rid in run_ids])
             db.executemany('DELETE FROM model_calls WHERE run_id=?', [(rid,) for rid in run_ids])
             db.execute(f'DELETE FROM runs WHERE {self.ROOM_COLUMN}=? AND session=?', (room, session))
         db.execute('DELETE FROM sessions WHERE room=? AND id=?', (room, session))
-        return run_ids
+        orphan_atts = []
+        if candidate_atts:
+            still_used = set()
+            for r in db.execute("SELECT attachments FROM runs WHERE attachments IS NOT NULL AND attachments != ''"):
+                still_used.update(self._extract_att_ids(r[0]))
+            orphan_atts = sorted(candidate_atts - still_used)
+        return run_ids, orphan_atts
 
     def delete_session(self, room, session):
         if not isinstance(session, str) or not session.strip():
@@ -742,7 +882,7 @@ class Store:
             )
             if not exists:
                 raise RequestError('这个会话不存在或已删除。')
-            run_ids = self._purge_session_rows(db, room, session)
+            run_ids, orphan_atts = self._purge_session_rows(db, room, session)
             rev = self._bump_rev(db)
             sess_key = f'{room}::{session}'
             db.execute("DELETE FROM sync_tombstones WHERE kind='session_purge_remote' AND target_key=?", (sess_key,))
@@ -759,7 +899,13 @@ class Store:
                     (rid, r_rev),
                 )
         remaining = self.sessions(room)
-        return {'session': remaining[0]['id'], 'epoch': remaining[0]['epoch'], 'sessions': remaining, 'deleted_runs': run_ids}
+        return {
+            'session': remaining[0]['id'],
+            'epoch': remaining[0]['epoch'],
+            'sessions': remaining,
+            'deleted_runs': run_ids,
+            'deleted_attachments': orphan_atts,
+        }
 
     def set_session_local(self, room, session, flag):
         local_flag = bool(flag)
@@ -989,7 +1135,7 @@ class Store:
                     continue
                 if kind == 'session' and '::' in target:
                     room_id, _, sess_id = target.partition('::')
-                    removed_runs = self._purge_session_rows(db, room_id, sess_id)
+                    removed_runs, _orphan_atts = self._purge_session_rows(db, room_id, sess_id)
                     purged_artifacts.extend(removed_runs)
                     existing_tb = db.execute("SELECT 1 FROM sync_tombstones WHERE kind='session' AND target_key=?", (target,)).fetchone()
                     if not existing_tb or removed_runs:
@@ -1016,7 +1162,7 @@ class Store:
                         )
                 elif kind == 'session_purge_remote' and local_host == 'server' and '::' in target:
                     room_id, _, sess_id = target.partition('::')
-                    removed_runs = self._purge_session_rows(db, room_id, sess_id)
+                    removed_runs, _orphan_atts = self._purge_session_rows(db, room_id, sess_id)
                     purged_artifacts.extend(removed_runs)
                     rev = self._bump_rev(db)
                     db.execute(
@@ -1277,6 +1423,8 @@ class Workbench:
             'note': '',
             'ts': 0.0,
         }
+        self._predict_lock = threading.Lock()
+        self._next_predictions = {}  # (room, session) -> {'run_id': str, 'text': str, 'ts': float}
 
     def set_subagent_bridge(self, url, token, connections=None):
         self._subagent_bridge = (url, token) if (url and token) else None
@@ -1961,6 +2109,11 @@ class Workbench:
                 for rid in res.pop('deleted_runs', ()):
                     if self.artifact_root:
                         shutil.rmtree(Path(self.artifact_root) / rid, ignore_errors=True)
+                for aid in res.pop('deleted_attachments', ()):
+                    try:
+                        self.attachments.delete_attachment(aid)
+                    except Exception:
+                        pass
                 return res
             epoch = self.store.epoch(room, session)
             if payload.get('action') == 'local_only':
@@ -1980,12 +2133,32 @@ class Workbench:
                     ).fetchall()
                 if not rows:
                     raise RequestError('当前会话还没有可压缩的历史对话。')
-                bullets = []
-                for idx, row in enumerate(rows[-12:], 1):
+                # 完整覆盖全部轮次（包含第 1 轮在内的早期关键决策），不再静默丢弃前序对话
+                earlier = rows[:-12] if len(rows) > 12 else []
+                recent = rows[-12:]
+                sections = []
+                if earlier:
+                    p_lim = max(60, min(140, 2400 // len(earlier)))
+                    r_lim = max(100, min(220, 4200 // len(earlier)))
+                    early_bullets = []
+                    for idx, row in enumerate(earlier, 1):
+                        up = (row['prompt'] or '').replace('\r', ' ').replace('\n', ' ').strip()[:p_lim]
+                        ar = (row['result'] or '').replace('\r', ' ').replace('\n', ' ').strip()[:r_lim]
+                        early_bullets.append(f'{idx}. **问题**：{up}\n   **要点**：{ar}')
+                    sections.append(f'#### 早期对话关键决策（第 1–{len(earlier)} 轮）\n' + '\n'.join(early_bullets))
+
+                recent_bullets = []
+                offset = len(earlier)
+                for idx, row in enumerate(recent, offset + 1):
                     up = (row['prompt'] or '').replace('\r', ' ').replace('\n', ' ').strip()[:160]
                     ar = (row['result'] or '').replace('\r', ' ').replace('\n', ' ').strip()[:320]
-                    bullets.append(f'{idx}. **问题**：{up}\n   **结论**：{ar}')
-                summary_md = f'### 🗜 上下文压缩纪要（已归档 {len(rows)} 轮对话）\n\n' + '\n'.join(bullets)
+                    recent_bullets.append(f'{idx}. **问题**：{up}\n   **结论**：{ar}')
+                if earlier:
+                    sections.append(f'#### 近期对话明细（第 {offset + 1}–{len(rows)} 轮）\n' + '\n'.join(recent_bullets))
+                else:
+                    sections.append('\n'.join(recent_bullets))
+
+                summary_md = f'### 🗜 上下文压缩纪要（已归档并完整覆盖全部 {len(rows)} 轮对话）\n\n' + '\n\n'.join(sections)
                 last_row = rows[-1]
                 comp_mode = 'group' if room.startswith('group:') else 'chat'
                 comp_runtime = last_row['runtime'] or 'configured'
@@ -2008,7 +2181,7 @@ class Workbench:
                     origin_host=self.host_kind, execution_host=self.host_kind, execution_label=f'{self.host_label} · 上下文压缩',
                 )
                 self.store.finish(rid, 'done', result=summary_md, execution_host=self.host_kind, execution_label=f'{self.host_label} · 上下文压缩')
-                return {**next_state, 'compacted_run_id': rid, 'archived_turns': len(rows)}
+                return {**next_state, 'compacted_run_id': rid, 'archived_turns': len(rows), 'covered_turns': len(rows)}
             if payload.get('action') != 'reset' or type(payload.get('epoch')) is not int or epoch != payload['epoch']:
                 raise RequestError('会话已更新，请重新打开后再操作。')
             return self.store.reset_context(room, session, epoch)
@@ -2096,29 +2269,194 @@ class Workbench:
         if not isinstance(payload, dict):
             raise RequestError('记忆本请求格式无效。')
         action = payload.get('action', 'add')
+        room = str(payload.get('room') or '')
+        session = str(payload.get('session') or 'main')
+
+        def _bundle():
+            return {
+                'memories': self.store.list_memories(),
+                'long_term': self.store.list_memories(limit=120, scope='long_term'),
+                'short_term': self.store.list_memories(limit=24, scope='short_term', room=room or None, session=session if room else None),
+                'categories': list(self.store.MEMORY_CATEGORIES),
+            }
+
         if action == 'add':
             item = self.store.save_memory(
                 payload.get('content', ''),
                 category=payload.get('category', '喜好与习惯'),
                 source=payload.get('source', '手动记录'),
                 pinned=bool(payload.get('pinned', False)),
+                scope=payload.get('scope', 'long_term'),
+                room=room,
+                session=session,
             )
-            return {'item': item, 'memories': self.store.list_memories()}
+            return {'item': item, **_bundle()}
         if action == 'update':
             item = self.store.save_memory(
                 payload.get('content', ''),
                 category=payload.get('category', '喜好与习惯'),
                 pinned=bool(payload.get('pinned', False)),
                 mem_id=payload.get('id'),
+                scope=payload.get('scope', 'long_term'),
+                room=room,
+                session=session,
             )
-            return {'item': item, 'memories': self.store.list_memories()}
+            return {'item': item, **_bundle()}
+        if action == 'promote':
+            item = self.store.promote_memory(payload.get('id'))
+            return {'item': item, **_bundle()}
         if action == 'delete':
             self.store.delete_memory(payload.get('id'))
-            return {'memories': self.store.list_memories()}
+            return _bundle()
         if action == 'pin':
             item = self.store.toggle_pin_memory(payload.get('id'))
-            return {'item': item, 'memories': self.store.list_memories()}
+            return {'item': item, **_bundle()}
         raise RequestError('未知的记忆本操作。')
+
+    def _make_fast_aux_llm_call(self, connections=None, *, local_only=False):
+        """构造低成本、超轻量后台同步模型回调（用于自动长短期记忆提炼与下一句话预测），绝不阻塞主对话。"""
+        if local_only or self.provider is not self._initial_provider:
+            return None
+        conn = connections or self._subagent_connections
+        sub_cfg = self.subagent_store.read()
+        candidates = []
+        # 1) 优先复用子智能体高速模型（如 OpenCode Go deepseek-v4.1-flash）
+        if sub_cfg.get('provider') in ('opencode', 'openai', 'grok') and self._has_subagent_key(sub_cfg, conn):
+            candidates.append((
+                sub_cfg.get('provider'),
+                sub_cfg.get('endpoint') or '',
+                sub_cfg.get('model') or 'deepseek-v4.1-flash',
+            ))
+        # 2) 其次尝试已配置的 OpenCode Go / 百炼 / Gemini / OpenAI 轻量模型
+        if conn is not None:
+            for prov, url, mdl in (
+                ('opencode', 'https://opencode.ai/inference/go/openai/v1', 'deepseek-v4.1-flash'),
+                ('openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-plus'),
+                ('openai', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.5-flash'),
+                ('openai', 'https://api.openai.com/v1', 'gpt-4o-mini'),
+                ('openai', 'https://api.deepseek.com/v1', 'deepseek-chat'),
+            ):
+                try:
+                    if conn.read_key_for(prov, url):
+                        candidates.append((prov, url, mdl))
+                except OSError:
+                    continue
+        if not candidates or conn is None:
+            return None
+        prov, endpoint, model = candidates[0]
+
+        def _call(sys_prompt: str, user_prompt: str) -> str:
+            key = ''
+            try:
+                key = conn.read_key_for(prov, endpoint) or ''
+            except OSError:
+                key = ''
+            if not key:
+                return ''
+            import http.client
+            from urllib.parse import urlsplit
+            base = (endpoint or ('https://opencode.ai/inference/go/openai/v1' if prov == 'opencode' else 'https://api.openai.com/v1')).rstrip('/')
+            parsed = urlsplit(base)
+            if parsed.scheme not in ('http', 'https') or not parsed.netloc:
+                return ''
+            host = parsed.hostname or ''
+            port = parsed.port or (443 if parsed.scheme == 'https' else 80)
+            path = (parsed.path or '').rstrip('/') + '/chat/completions'
+            headers = {
+                'Authorization': 'Bearer ' + key,
+                'Content-Type': 'application/json',
+            }
+            if prov == 'opencode':
+                headers['User-Agent'] = 'AgyWorkbench/0.7'
+                headers['x-opencode-session'] = 'starry-aux-memory'
+            body = {
+                'model': model,
+                'messages': [
+                    {'role': 'system', 'content': sys_prompt},
+                    {'role': 'user', 'content': user_prompt},
+                ],
+                'temperature': 0.2,
+                'max_tokens': 320,
+            }
+            c = (http.client.HTTPSConnection(host, port, timeout=12)
+                 if parsed.scheme == 'https' else http.client.HTTPConnection(host, port, timeout=12))
+            try:
+                c.request('POST', path, json.dumps(body, ensure_ascii=False).encode('utf-8'), headers)
+                resp = c.getresponse()
+                raw = resp.read(131_072)
+                if resp.status != 200:
+                    return ''
+                data = json.loads(raw.decode('utf-8', errors='replace'))
+                msg = ((data.get('choices') or [{}])[0]).get('message') or {}
+                content = msg.get('content')
+                if isinstance(content, list):
+                    return ''.join(str(p.get('text', '')) for p in content if isinstance(p, dict)).strip()
+                return str(content or '').strip()
+            except Exception:
+                return ''
+            finally:
+                c.close()
+
+        return _call
+
+    def _run_post_turn_intelligence(self, run_id, room, session, epoch, prompt, result, *, local=False, fast_llm=None, include_current_turn=False):
+        """回合完成后静默运行：自动提取长短期记忆 + 异步预计算用户下一句话。"""
+        try:
+            if fast_llm is None and not include_current_turn:
+                fast_llm = self._make_fast_aux_llm_call(local_only=bool(local))
+            existing_long = self.store.list_memories(limit=120, scope='long_term')
+            existing_short = self.store.list_memories(limit=12, scope='short_term', room=room or '', session=session or 'main')
+            extracted = extract_memories_for_turn(
+                prompt, result,
+                existing_long=existing_long,
+                existing_short=existing_short,
+                llm_call=fast_llm,
+            )
+            applied = apply_extracted_memories(
+                self.store, extracted,
+                room=room or '',
+                session=session or 'main',
+                source='自动记忆',
+            )
+            if room:
+                turns = self.store.recent_turns(room, session=session or 'main', epoch=epoch, limit=5)
+                if include_current_turn and not any(t.get('id') == run_id for t in turns):
+                    turns = list(turns[-4:]) + [{'id': run_id, 'prompt': prompt, 'result': result, 'local': bool(local)}]
+                if turns:
+                    new_long = self.store.list_memories(limit=120, scope='long_term') if (applied['added_long'] or applied['updated_long']) else existing_long
+                    new_short = self.store.list_memories(limit=8, scope='short_term', room=room, session=session or 'main')
+                    pred = predict_next_user_turn(turns, new_long, new_short, llm_call=fast_llm)
+                    with self._predict_lock:
+                        self._next_predictions[(room, session or 'main')] = {
+                            'run_id': run_id,
+                            'text': pred,
+                            'ts': time.time(),
+                        }
+        except Exception:
+            logging.debug('post-turn memory/prediction worker skipped', exc_info=True)
+
+    def predict_next_prompt(self, room, session='main', *, connections=None):
+        """获取或即时计算指定会话的「预测用户下一句话」（任务收尾或多分支未表态时返回空字符串）。"""
+        if not room:
+            return {'text': '', 'run_id': ''}
+        sess = session or 'main'
+        epoch = self.store.epoch(room, sess)
+        turns = self.store.recent_turns(room, session=sess, epoch=epoch, limit=5)
+        if not turns:
+            return {'text': '', 'run_id': ''}
+        latest_id = turns[-1]['id']
+        with self._predict_lock:
+            cached = self._next_predictions.get((room, sess))
+            if cached and cached.get('run_id') == latest_id:
+                return {'text': cached.get('text', ''), 'run_id': latest_id, 'cached': True}
+        is_local = any(t.get('local') for t in turns[-2:])
+        fast_llm = self._make_fast_aux_llm_call(connections=connections, local_only=is_local)
+        long_items = self.store.list_memories(limit=120, scope='long_term')
+        short_items = self.store.list_memories(limit=8, scope='short_term', room=room, session=sess)
+        pred = predict_next_user_turn(turns, long_items, short_items, llm_call=fast_llm)
+        with self._predict_lock:
+            self._next_predictions[(room, sess)] = {'run_id': latest_id, 'text': pred, 'ts': time.time()}
+        return {'text': pred, 'run_id': latest_id, 'cached': False}
 
     def save_voice_summary(self, payload):
         """把实时语音通话字幕整理成结构化通话纪要，自动沉淀到文字会话中。"""
@@ -2206,6 +2544,7 @@ class Workbench:
         raw_web_search = payload.get('web_search', False)
         raw_computer_use = payload.get('computer_use', False)
         raw_auto_approve = payload.get('auto_approve', False)
+        voice_mode = bool(payload.get('voice_mode', False))
         force_flagship = bool(payload.get('force_flagship', False))
         workflow_id = str(payload.get('workflow_id') or '').strip()
         verify_cmd = str(payload.get('verify_cmd') or '').strip()[:300]
@@ -2340,6 +2679,7 @@ class Workbench:
             'web_search': web_search,
             'computer_use': computer_use,
             'auto_approve': auto_approve,
+            'voice_mode': voice_mode,
         }
         if self.host_kind == 'server':
             pc_live = bool(self.defer_online_to_pc and self.defer_online_to_pc())
@@ -2384,7 +2724,7 @@ class Workbench:
                       scope, direct, allow_edits, allow_cloud_tools, lead_routing, room, self.roles, session, epoch),
                 kwargs={
                     'attachments': attachments, 'web_search': web_search, 'computer_use': computer_use,
-                    'auto_approve': auto_approve, 'force_flagship': force_flagship,
+                    'auto_approve': auto_approve, 'force_flagship': force_flagship, 'voice_mode': voice_mode,
                     'workflow_id': workflow_id, 'verify_cmd': verify_cmd, 'verify_max_rounds': verify_max_rounds,
                 },
                 daemon=True,
@@ -2470,7 +2810,8 @@ class Workbench:
                       run.get('session') or 'main', run.get('epoch') or 0),
                 kwargs={'skip_user_event': has_user_event, 'attachments': run.get('attachments') or meta.get('attachments') or [],
                         'web_search': bool(meta.get('web_search')) and not local,
-                        'computer_use': computer_use, 'auto_approve': auto_approve},
+                        'computer_use': computer_use, 'auto_approve': auto_approve,
+                        'voice_mode': bool(meta.get('voice_mode'))},
                 daemon=True,
             ).start()
             return True
@@ -2532,13 +2873,13 @@ class Workbench:
             return compacted + recent
         return history
 
-    def execute(self, run_id, mode, prompt, roles, local, runtime, history, scope, direct, allow_edits, allow_cloud_tools, lead_routing=False, room=None, role_config=None, session='main', epoch=0, *, skip_user_event=False, attachments=None, web_search=False, computer_use=False, auto_approve=False, force_flagship=False, workflow_id='', verify_cmd='', verify_max_rounds=0):
+    def execute(self, run_id, mode, prompt, roles, local, runtime, history, scope, direct, allow_edits, allow_cloud_tools, lead_routing=False, room=None, role_config=None, session='main', epoch=0, *, skip_user_event=False, attachments=None, web_search=False, computer_use=False, auto_approve=False, force_flagship=False, voice_mode=False, workflow_id='', verify_cmd='', verify_max_rounds=0):
         members = self.roles if role_config is None else role_config
         if auto_approve and self.toolbox:
             self.toolbox.set_auto_approve(run_id, True)
         att_doc_text, att_images = self.attachments.build_model_inputs(attachments or [])
         captured_mem = self.store.maybe_capture_explicit_memory(prompt) if mode in ('chat', 'group') else None
-        memory_block = self.store.memory_prompt_block()
+        memory_block = self.store.memory_prompt_block(room=room or '', session=session or 'main')
         ws_root_str = str(scope.root) if scope else (self.toolbox.current() if self.toolbox else '')
         matched_skills, skill_prompt_block = self.skill_manager.resolve_for_prompt(prompt, ws_root_str)
         matched_rules, rules_prompt_block = self.rule_manager.build_rules_prompt(ws_root_str, prompt)
@@ -2710,6 +3051,17 @@ class Workbench:
                 role = replace(role, system=sys_prompt)
             if phase in ('chat', 'group', 'conversation'):
                 role = replace(role, system=role.system + '\n平时可以轻松聊天，按用户的话自然接下去。群聊时作为平等成员发言，接续大家已经说的内容。')
+            if voice_mode and phase in ('chat', 'group', 'conversation', 'work', 'finish'):
+                role = replace(
+                    role,
+                    system=role.system + (
+                        '\n【实时语音通话直连模式】你正在以自己的真实身份与用户直接语音对话，你的回复会被实时转成语音当面念给用户听。'
+                        '请用自然、口语化、干脆利落的简体中文直接回答（优先 1~4 句话讲清核心结论，不要客套寒暄、不要堆砌冗长符号或纯装饰标题；'
+                        '如果涉及代码或长列表，正文照常给出，口头先用一两句话点出重点）。'
+                        '如果用户要你做事（看云电脑、查改代码、运行命令、联网搜索、生图、调子智能体等），请立即现场调用工具执行并当场反馈结果，'
+                        '绝不要推迟到“稍后再做”或当作“会议记录”留待后续处理。'
+                    ),
+                )
             if phase == 'conversation':
                 roster = ', '.join(f'{r.id}（{r.name}，{r.description}）' for r in members.values() if r.id != COORDINATOR)
                 role = replace(role, system=role.system + '\n私聊时直接用普通文字答复。如果用户让小队实际完成一件事，即使他没说“派单”也按任务选合适的成员。涉及“刚才说的”时把前文必要信息写进任务。用户只想聊天、权衡或听建议就自然回答。需要委派时，'
@@ -2765,6 +3117,29 @@ class Workbench:
                         # 自动放行 Antigravity 往自身临时 deliveries 目录交付成果图/文件，避免生图卡在审批超时
                         if 'starry-acp-' in probe_text and 'deliveries' in probe_text:
                             return _pick_allow(options, prefer_always=False)
+                        tc_kind = str(tc.get('kind') or '').strip().lower()
+                        extra_safe = ()
+                        if self.toolbox and getattr(self.toolbox, 'permissions', None):
+                            try:
+                                extra_safe = tuple(self.toolbox.permissions.read_policy().get('custom_safe_commands') or ())
+                            except OSError:
+                                extra_safe = ()
+                        is_readonly_probe = (
+                            tc_kind in ('read', 'search', 'list')
+                            or is_safe_shell_command(cmd_preview, extra_prefixes=extra_safe)
+                        )
+                        # 纯只读查询（如 Get-Location; Get-ChildItem -Force / 读文件）不改写任何文件，在桌面端自动安全放行并记审计，杜绝无故中断
+                        if is_readonly_probe and self.toolbox:
+                            if getattr(self.toolbox, 'permissions', None):
+                                try:
+                                    self.toolbox.permissions.record_audit(
+                                        run_id=run_id, role=role_id, category='safe_shell',
+                                        action='Antigravity 只读探测', target=title,
+                                        decision='auto_allowed', detail=cmd_preview[:300],
+                                    )
+                                except OSError:
+                                    pass
+                            return _pick_allow(options, prefer_always=False)
                         if not allow_local_approval or not self.toolbox:
                             return None
                         try:
@@ -2775,6 +3150,8 @@ class Workbench:
                                 detail=cmd_preview,
                                 tool_payload={'op': 'acp_tool', 'title': title, 'detail': cmd_preview},
                                 log=log,
+                                category='shell',
+                                script=cmd_preview,
                             )
                         except ToolError:
                             return None
@@ -2832,8 +3209,8 @@ class Workbench:
                     acp_mcp_list.extend(self.mcp_manager.acp_specs())
                 acp_mcp = tuple(acp_mcp_list)
                 acp_perm = (
-                    make_cli_permission_handler('acp', allow_local_approval=bool(computer_use and self.toolbox))
-                    if (computer_use and self.toolbox) or (want_sub or want_cpc)
+                    make_cli_permission_handler('acp', allow_local_approval=bool(self.toolbox))
+                    if self.toolbox or (want_sub or want_cpc)
                     else None
                 )
                 role = replace(
@@ -3440,7 +3817,26 @@ class Workbench:
                         f'```\n{v_last_out[-1200:]}\n```'
                     )
 
+            should_post_intel = (
+                status in ('done', 'partial')
+                and mode in ('chat', 'group', 'dispatch', 'fanout', 'pipeline')
+                and bool((prompt or '').strip())
+                and bool((result or '').strip())
+            )
+            fast_llm = self._make_fast_aux_llm_call(local_only=bool(local)) if should_post_intel else None
+            if should_post_intel and fast_llm is None:
+                self._run_post_turn_intelligence(
+                    run_id, room, session, epoch, prompt, result,
+                    local=local, fast_llm=None, include_current_turn=True,
+                )
             self.store.finish(run_id, status, result, execution_host=self.host_kind, execution_label=current_exec_label())
+            if should_post_intel and fast_llm is not None:
+                threading.Thread(
+                    target=self._run_post_turn_intelligence,
+                    args=(run_id, room, session, epoch, prompt, result),
+                    kwargs={'local': local, 'fast_llm': fast_llm},
+                    daemon=True,
+                ).start()
         except DeferredToPC as exc:
             self.store.park_for_pc(run_id, roles[0] if roles else COORDINATOR, str(exc))
         except (ProviderError, ToolError) as exc:

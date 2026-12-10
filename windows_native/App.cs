@@ -38,8 +38,41 @@ public sealed class App : Application
         Resources[SystemColors.HighlightTextBrushKey] = Brushes.White;
         Resources[SystemColors.InactiveSelectionHighlightBrushKey] = UiTheme.CardHover;
 
+        // 全局彻底关闭 WPF 默认传统白色虚线焦点框（点击任意窗口/面板/滚动区均不再浮现虚线）
+        try
+        {
+            FrameworkElement.FocusVisualStyleProperty.OverrideMetadata(
+                typeof(FrameworkElement),
+                new FrameworkPropertyMetadata(null));
+        }
+        catch { }
+
+        foreach (Type t in new[]
+        {
+            typeof(Button),
+            typeof(ToggleButton),
+            typeof(RepeatButton),
+            typeof(RadioButton),
+            typeof(ListBox),
+            typeof(ListBoxItem),
+            typeof(TabItem),
+            typeof(MenuItem),
+            typeof(Expander),
+            typeof(TreeViewItem),
+        })
+        {
+            var noFocusStyle = new Style(t);
+            noFocusStyle.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
+            Resources[t] = noFocusStyle;
+        }
+        var scrollViewerStyle = new Style(typeof(ScrollViewer));
+        scrollViewerStyle.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
+        scrollViewerStyle.Setters.Add(new Setter(UIElement.FocusableProperty, false));
+        Resources[typeof(ScrollViewer)] = scrollViewerStyle;
+
         // Custom dark Starry ComboBox template (eliminates bright Windows grey button!)
         var comboStyle = new Style(typeof(ComboBox));
+        comboStyle.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
         comboStyle.Setters.Add(new Setter(Control.ForegroundProperty, UiTheme.InkPrimary));
         comboStyle.Setters.Add(new Setter(Control.BackgroundProperty, UiTheme.InputBg));
         comboStyle.Setters.Add(new Setter(Control.BorderBrushProperty, UiTheme.LineBorder));
@@ -366,6 +399,7 @@ public sealed class App : Application
               <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
               <Setter Property="FontSize" Value="12.6"/>
               <Setter Property="Cursor" Value="Hand"/>
+              <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
               <Setter Property="Margin" Value="0,1,0,1"/>
               <Setter Property="OverridesDefaultStyle" Value="True"/>
               <Setter Property="Template">
@@ -461,6 +495,7 @@ public sealed class App : Application
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="Slider">
               <Setter Property="Height" Value="20"/>
+              <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
               <Setter Property="Background" Value="Transparent"/>
               <Setter Property="Template">
                 <Setter.Value>
@@ -662,6 +697,10 @@ public sealed class App : Application
             case "voice_open":
                 await win.OpenVoiceStudioAsync();
                 break;
+            case "voice_settings":
+                await win.OpenVoiceStudioAsync();
+                win.VoiceWindow?.OpenSettingsSheetForTest();
+                break;
             case "voice_start":
                 await win.OpenVoiceStudioAsync();
                 await win.VoiceEngine.StartCallAsync(new JsonArray());
@@ -720,6 +759,29 @@ public sealed class App : Application
                     var stack = FindFirstStarry3DCard(dlg);
                     stack?.SetHoverVisual(true, 0.32, 0.45);
                 }
+                dlg.UpdateLayout();
+                var dpi = VisualTreeHelper.GetDpi(dlg);
+                int pw = Math.Max(1, (int)Math.Ceiling(dlg.ActualWidth * dpi.DpiScaleX));
+                int ph = Math.Max(1, (int)Math.Ceiling(dlg.ActualHeight * dpi.DpiScaleY));
+                var rtb = new RenderTargetBitmap(pw, ph, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+                if (dlg.Content is Visual cv) rtb.Render(cv);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(rtb));
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                using (var fs = File.Create(outPath)) enc.Save(fs);
+                dlg.Close();
+                break;
+            }
+            case "screenshot_onboarding":
+            {
+                string outPath = cmd["path"]?.GetValue<string>() ?? "";
+                int step = cmd["step"]?.GetValue<int>() ?? 0;
+                var settings = await win.Engine.GetAsync("/api/settings");
+                var presets = settings["api_presets"]?.AsArray() ?? new JsonArray();
+                var dlg = new OnboardingWizardDialog(win.Engine, presets, win.Engine.DataDir, step);
+                dlg.Show();
+                dlg.UpdateLayout();
+                await Task.Delay(step == 1 ? 950 : 320);
                 dlg.UpdateLayout();
                 var dpi = VisualTreeHelper.GetDpi(dlg);
                 int pw = Math.Max(1, (int)Math.Ceiling(dlg.ActualWidth * dpi.DpiScaleX));

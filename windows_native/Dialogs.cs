@@ -1141,15 +1141,15 @@ public sealed class RoleEditorDialog : Window
         keyBoxStack.Children.Add(keyHintText);
         connStack.Children.Add(keyBoxStack);
 
-        // -- 一键应用给全队 --
+        // -- 应用范围（绝不默认勾选全队覆盖，避免改一个助手意外把全队全部覆写） --
         var applyAllCheck = new CheckBox
         {
-            Content = $"⚡ 一键应用给全部 {roles.Count} 位小队成员（只填一次 Key，所有伙伴立即都能用）",
-            Foreground = UiTheme.Lagoon,
-            FontWeight = FontWeights.SemiBold,
-            FontSize = 12,
+            Content = $"同时覆写全部 {roles.Count} 位小队成员（不勾选则仅修改当前这一位助手）",
+            Foreground = UiTheme.InkSecondary,
+            FontWeight = FontWeights.Medium,
+            FontSize = 11.8,
             Margin = new Thickness(0, 10, 0, 2),
-            IsChecked = !createNew && preferApiMode,
+            IsChecked = false,
             Visibility = createNew ? Visibility.Collapsed : Visibility.Visible,
         };
         connStack.Children.Add(applyAllCheck);
@@ -2696,18 +2696,27 @@ public sealed class VideoPreviewDialog : Window
 public sealed class MemoryBookDialog : Window
 {
     private readonly EngineClient _engine;
+    private readonly string _room;
+    private readonly string _session;
     private readonly ComboBox _catCombo;
     private readonly TextBox _inputBox;
     private readonly TextBlock _statusText;
     private readonly StackPanel _listPanel;
-    private static readonly string[] Categories = { "称呼与身份", "喜好与习惯", "正在做的事", "通话要点", "其他" };
+    private readonly Button _longTabBtn;
+    private readonly Button _shortTabBtn;
+    private string _activeScope = "long_term"; // "long_term" | "short_term"
+    private JsonArray _longItems = new();
+    private JsonArray _shortItems = new();
+    private static readonly string[] Categories = { "称呼与身份", "喜好与习惯", "正在做的事", "工作偏好与规则", "通话要点", "其他" };
 
-    public MemoryBookDialog(EngineClient engine)
+    public MemoryBookDialog(EngineClient engine, string room = "", string session = "main")
     {
         _engine = engine;
-        Title = "长期记忆本";
-        Width = 600;
-        Height = 500;
+        _room = room ?? "";
+        _session = string.IsNullOrWhiteSpace(session) ? "main" : session;
+        Title = "长短期记忆本";
+        Width = 640;
+        Height = 548;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
@@ -2728,8 +2737,8 @@ public sealed class MemoryBookDialog : Window
 
         var root = new DockPanel { Margin = new Thickness(22, 18, 22, 18) };
 
-        // Header (dock right button FIRST so wrapping subtitle never clips it!)
-        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 14), Background = Brushes.Transparent };
+        // Header
+        var head = new DockPanel { Margin = new Thickness(0, 0, 0, 12), Background = Brushes.Transparent };
         head.MouseLeftButtonDown += (_, e) => { if (e.ButtonState == System.Windows.Input.MouseButtonState.Pressed) DragMove(); };
 
         var closeBtn = UiTheme.CreatePillButton("完成", quiet: false);
@@ -2741,11 +2750,11 @@ public sealed class MemoryBookDialog : Window
         head.Children.Add(closeBtn);
 
         var titleStack = new StackPanel();
-        titleStack.Children.Add(UiTheme.CreateIconText("layers", "长期记忆本", UiTheme.BrushHex("#A5B4FC"), UiTheme.InkPrimary, 17, 18, FontWeights.Bold));
+        titleStack.Children.Add(UiTheme.CreateIconText("layers", "长短期记忆本", UiTheme.BrushHex("#A5B4FC"), UiTheme.InkPrimary, 17, 18, FontWeights.Bold));
         titleStack.Children.Add(new TextBlock
         {
-            Text = "文字对话与语音通话均会自动关联这里的长期记忆；在对话中说明「记住…」也会自动保存",
-            FontSize = 11.8,
+            Text = "每轮对话后自动提炼你的偏好、习惯、项目背景写入长期记忆，并自动记录当前会话的短期工作目标与约束（无需手动逐条填写）",
+            FontSize = 11.6,
             Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 0),
@@ -2753,6 +2762,33 @@ public sealed class MemoryBookDialog : Window
         head.Children.Add(titleStack);
         DockPanel.SetDock(head, Dock.Top);
         root.Children.Add(head);
+
+        // Long-term vs Short-term segmented tab switch
+        var scopeBar = new Border
+        {
+            Background = UiTheme.BrushHex("#0D1018"),
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(3),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            Margin = new Thickness(0, 0, 0, 10),
+        };
+        var scopeTabs = new StackPanel { Orientation = Orientation.Horizontal };
+        _longTabBtn = UiTheme.CreatePillButton("长期记忆（跨会话）", primary: true);
+        _longTabBtn.FontSize = 11.8;
+        _longTabBtn.Padding = new Thickness(12, 4.5, 12, 4.5);
+        _longTabBtn.Margin = new Thickness(0, 0, 4, 0);
+        _shortTabBtn = UiTheme.CreatePillButton("当前会话短期记忆", quiet: true);
+        _shortTabBtn.FontSize = 11.8;
+        _shortTabBtn.Padding = new Thickness(12, 4.5, 12, 4.5);
+        _longTabBtn.Click += (_, _) => { _activeScope = "long_term"; SyncTabsAndRender(); };
+        _shortTabBtn.Click += (_, _) => { _activeScope = "short_term"; SyncTabsAndRender(); };
+        scopeTabs.Children.Add(_longTabBtn);
+        scopeTabs.Children.Add(_shortTabBtn);
+        scopeBar.Child = scopeTabs;
+        DockPanel.SetDock(scopeBar, Dock.Top);
+        root.Children.Add(scopeBar);
 
         // Quick Add Composer Card
         var addCard = new Border
@@ -2766,20 +2802,20 @@ public sealed class MemoryBookDialog : Window
         };
         var addStack = new StackPanel();
         var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        _catCombo = new ComboBox { Width = 122, Margin = new Thickness(0, 0, 8, 0) };
+        _catCombo = new ComboBox { Width = 132, Margin = new Thickness(0, 0, 8, 0) };
         foreach (string c in Categories) _catCombo.Items.Add(new ComboBoxItem { Content = c, Tag = c });
         _catCombo.SelectedIndex = 0;
         DockPanel.SetDock(_catCombo, Dock.Left);
         topRow.Children.Add(_catCombo);
 
-        var addBtn = UiTheme.CreatePillButton("＋ 记住这条", primary: true);
+        var addBtn = UiTheme.CreatePillButton("＋ 手动补充", primary: true);
         addBtn.Padding = new Thickness(14, 5, 14, 5);
         addBtn.Click += async (_, _) => await AddMemoryAsync();
         DockPanel.SetDock(addBtn, Dock.Right);
         topRow.Children.Add(addBtn);
 
         _inputBox = UiTheme.CreateInputBox();
-        _inputBox.ToolTip = "例如：叫我阿星，我喜欢简洁直接的解释风格";
+        _inputBox.ToolTip = "除自动沉淀外，也可随时在此手动补充或置顶重要记忆";
         _inputBox.KeyDown += async (_, e) =>
         {
             if (e.Key == System.Windows.Input.Key.Enter) { e.Handled = true; await AddMemoryAsync(); }
@@ -2789,7 +2825,7 @@ public sealed class MemoryBookDialog : Window
 
         _statusText = new TextBlock
         {
-            Text = "示例：以后叫我阿星 / 我正在做一个太空主题小游戏 / 解释问题多举生活例子",
+            Text = "系统会在对话中自动提取偏好、工作流规则与正在推进的任务，并支持一键把短期记忆转为永久长期记忆。",
             FontSize = 11.2,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -2813,12 +2849,47 @@ public sealed class MemoryBookDialog : Window
         Loaded += async (_, _) => await LoadMemoriesAsync();
     }
 
+    private void ApplyBundle(JsonObject res)
+    {
+        _longItems = res["long_term"]?.AsArray() ?? new JsonArray();
+        _shortItems = res["short_term"]?.AsArray() ?? new JsonArray();
+        if (_longItems.Count == 0 && _shortItems.Count == 0 && res["memories"] is JsonArray allArr)
+        {
+            foreach (var m in allArr.OfType<JsonObject>())
+            {
+                string sc = m["scope"]?.GetValue<string>() ?? "long_term";
+                if (sc == "short_term") _shortItems.Add(m.DeepClone());
+                else _longItems.Add(m.DeepClone());
+            }
+        }
+        SyncTabsAndRender();
+    }
+
+    private void SyncTabsAndRender()
+    {
+        _longTabBtn.Content = $"长期记忆 ({_longItems.Count})";
+        _shortTabBtn.Content = $"短期工作记忆 ({_shortItems.Count})";
+        void StyleTab(Button btn, bool active)
+        {
+            btn.Background = active ? UiTheme.BrushHex("#F4F4F6") : Brushes.Transparent;
+            btn.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
+            btn.BorderBrush = active ? UiTheme.BrushHex("#F4F4F6") : Brushes.Transparent;
+            btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+        }
+        StyleTab(_longTabBtn, _activeScope == "long_term");
+        StyleTab(_shortTabBtn, _activeScope == "short_term");
+        RenderList(_activeScope == "short_term" ? _shortItems : _longItems);
+    }
+
     private async Task LoadMemoriesAsync()
     {
         try
         {
-            var res = await _engine.GetAsync("/api/memories");
-            RenderList(res["memories"]?.AsArray() ?? new JsonArray());
+            string qs = string.IsNullOrEmpty(_room)
+                ? ""
+                : $"?room={Uri.EscapeDataString(_room)}&session={Uri.EscapeDataString(_session)}";
+            var res = await _engine.GetAsync("/api/memories" + qs);
+            ApplyBundle(res);
         }
         catch (Exception ex)
         {
@@ -2840,11 +2911,16 @@ public sealed class MemoryBookDialog : Window
                 ["category"] = cat,
                 ["content"] = text,
                 ["source"] = "手动记录",
+                ["scope"] = _activeScope,
+                ["room"] = _room,
+                ["session"] = _session,
             });
             _inputBox.Clear();
-            _statusText.Text = "✓ 已记入小伴记忆本，文字聊天和语音通话都会自动记住！";
+            _statusText.Text = _activeScope == "short_term"
+                ? "✓ 已记入当前会话短期工作记忆！"
+                : "✓ 已记入永久长期记忆，跨所有会话与语音通话均会自动生效！";
             _statusText.Foreground = UiTheme.Lagoon;
-            RenderList(res["memories"]?.AsArray() ?? new JsonArray());
+            ApplyBundle(res);
         }
         catch (Exception ex)
         {
@@ -2867,8 +2943,10 @@ public sealed class MemoryBookDialog : Window
                 Padding = new Thickness(18, 22, 18, 22),
                 Child = new TextBlock
                 {
-                    Text = "当前暂无长期记忆条目。\n可在上方手动添加称呼、偏好或项目背景，也可在对话中直接要求助手记住。",
-                    FontSize = 12.6,
+                    Text = _activeScope == "short_term"
+                        ? "当前会话暂无短期工作记忆。\n随着对话推进，系统会自动提炼本会话的目标、约束与未完成事项。"
+                        : "当前暂无长期记忆条目。\n正常聊天时，系统会在每轮回复后自动提炼你的习惯、偏好与项目背景并写入这里。",
+                    FontSize = 12.4,
                     Foreground = UiTheme.InkSecondary,
                     TextWrapping = TextWrapping.Wrap,
                     TextAlignment = TextAlignment.Center,
@@ -2882,7 +2960,8 @@ public sealed class MemoryBookDialog : Window
             string id = item["id"]?.GetValue<string>() ?? "";
             string cat = item["category"]?.GetValue<string>() ?? "其他";
             string content = item["content"]?.GetValue<string>() ?? "";
-            string src = item["source"]?.GetValue<string>() ?? "手动记录";
+            string src = item["source"]?.GetValue<string>() ?? "自动记忆";
+            string scope = item["scope"]?.GetValue<string>() ?? "long_term";
             bool pinned = item["pinned"]?.GetValue<bool>() ?? false;
 
             var card = new Border
@@ -2897,40 +2976,72 @@ public sealed class MemoryBookDialog : Window
             var stack = new StackPanel();
             var top = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
             top.Children.Add(UiTheme.CreateBadge(cat, UiTheme.SpruceSoft, UiTheme.Lagoon));
-            var srcLabel = new TextBlock
+            if (src == "自动记忆")
             {
-                Text = $"· {src}",
-                FontSize = 11,
-                Foreground = UiTheme.InkMuted,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(7, 0, 0, 0),
-            };
-            top.Children.Add(srcLabel);
+                var autoBadge = UiTheme.CreateBadge("自动提炼", UiTheme.BrushHex("#132724"), UiTheme.BrushHex("#6EE7B7"));
+                autoBadge.Margin = new Thickness(6, 0, 0, 0);
+                top.Children.Add(autoBadge);
+            }
+            else
+            {
+                var srcLabel = new TextBlock
+                {
+                    Text = $"· {src}",
+                    FontSize = 11,
+                    Foreground = UiTheme.InkMuted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(7, 0, 0, 0),
+                };
+                top.Children.Add(srcLabel);
+            }
 
-            var delBtn = UiTheme.CreatePillButton("🗑️", quiet: true);
+            var delBtn = UiTheme.CreatePillButton("删除", quiet: true);
             delBtn.Padding = new Thickness(7, 2, 7, 2);
+            delBtn.FontSize = 11;
             delBtn.ToolTip = "忘掉这条记忆";
             delBtn.Click += async (_, _) =>
             {
                 try
                 {
-                    var res = await _engine.PostAsync("/api/memories", new JsonObject { ["action"] = "delete", ["id"] = id });
-                    RenderList(res["memories"]?.AsArray() ?? new JsonArray());
+                    var res = await _engine.PostAsync("/api/memories", new JsonObject { ["action"] = "delete", ["id"] = id, ["room"] = _room, ["session"] = _session });
+                    ApplyBundle(res);
                 }
                 catch { }
             };
             DockPanel.SetDock(delBtn, Dock.Right);
             top.Children.Add(delBtn);
 
-            var pinBtn = UiTheme.CreatePillButton(pinned ? "📌 已置顶" : "📌 置顶", quiet: !pinned, lagoon: pinned);
+            if (scope == "short_term")
+            {
+                var promoteBtn = UiTheme.CreatePillButton("↑ 转为长期", quiet: false, lagoon: true);
+                promoteBtn.Padding = new Thickness(8, 2, 8, 2);
+                promoteBtn.FontSize = 11;
+                promoteBtn.Margin = new Thickness(0, 0, 5, 0);
+                promoteBtn.Click += async (_, _) =>
+                {
+                    try
+                    {
+                        var res = await _engine.PostAsync("/api/memories", new JsonObject { ["action"] = "promote", ["id"] = id, ["room"] = _room, ["session"] = _session });
+                        _statusText.Text = "✓ 已晋升为跨会话永久长期记忆！";
+                        _statusText.Foreground = UiTheme.Lagoon;
+                        ApplyBundle(res);
+                    }
+                    catch { }
+                };
+                DockPanel.SetDock(promoteBtn, Dock.Right);
+                top.Children.Add(promoteBtn);
+            }
+
+            var pinBtn = UiTheme.CreatePillButton(pinned ? "已置顶" : "置顶", quiet: !pinned, lagoon: pinned);
             pinBtn.Padding = new Thickness(8, 2, 8, 2);
+            pinBtn.FontSize = 11;
             pinBtn.Margin = new Thickness(0, 0, 5, 0);
             pinBtn.Click += async (_, _) =>
             {
                 try
                 {
-                    var res = await _engine.PostAsync("/api/memories", new JsonObject { ["action"] = "pin", ["id"] = id });
-                    RenderList(res["memories"]?.AsArray() ?? new JsonArray());
+                    var res = await _engine.PostAsync("/api/memories", new JsonObject { ["action"] = "pin", ["id"] = id, ["room"] = _room, ["session"] = _session });
+                    ApplyBundle(res);
                 }
                 catch { }
             };
@@ -2941,7 +3052,7 @@ public sealed class MemoryBookDialog : Window
             stack.Children.Add(new TextBlock
             {
                 Text = content,
-                FontSize = 13.2,
+                FontSize = 13.0,
                 Foreground = UiTheme.InkPrimary,
                 TextWrapping = TextWrapping.Wrap,
             });

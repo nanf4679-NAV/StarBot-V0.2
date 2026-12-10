@@ -1503,6 +1503,7 @@ class KnowledgeBase:
             raise ValueError('请选择本机磁盘上存在的文件夹作为知识库目录。')
         label = (name or p.name or str(p))[:60]
         sid = f'kb_{uuid4().hex[:8]}'
+        created_new = False
         with self.lock, self._connect() as db:
             existing = db.execute('SELECT id FROM kb_sources WHERE path=?', (str(p),)).fetchone()
             if existing:
@@ -1512,7 +1513,17 @@ class KnowledgeBase:
                     'INSERT INTO kb_sources (id, name, path, added_at) VALUES (?, ?, ?, ?)',
                     (sid, label, str(p), _now_iso()),
                 )
-        stats = self.reindex(sid)
+                created_new = True
+        try:
+            stats = self.reindex(sid)
+        except Exception:
+            # 新建数据源首次建索引若意外失败，自动回滚已插入记录，避免残留空壳数据源
+            if created_new:
+                try:
+                    self.remove_source(sid)
+                except Exception:
+                    pass
+            raise
         return {'ok': True, 'source_id': sid, 'stats': stats, 'sources': self.list_sources()}
 
     def remove_source(self, source_id):
@@ -1534,8 +1545,11 @@ class KnowledgeBase:
             return raw.decode('utf-8-sig', errors='replace')
         if ext in KB_DOC_EXTS:
             try:
-                return extract_document_text(path.name, path.read_bytes())
-            except (AttachmentError, OSError):
+                extracted = extract_document_text(path.name, path.read_bytes())
+                if isinstance(extracted, tuple):
+                    return str(extracted[0] or '')
+                return str(extracted or '')
+            except (AttachmentError, OSError, ValueError):
                 return ''
         return ''
 

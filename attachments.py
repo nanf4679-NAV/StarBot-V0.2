@@ -432,6 +432,38 @@ class AttachmentStore:
         except (OSError, ValueError):
             return None
 
+    def delete_attachment(self, att_id: str) -> bool:
+        """物理删除指定附件的上传原件与元数据文件（用于删除会话后回收无引用附件）。"""
+        if not isinstance(att_id, str) or not ATT_ID_RE.fullmatch(att_id):
+            return False
+        removed = False
+        meta_path = self._meta_path(att_id)
+        rec = self.get_record(att_id)
+        blob_name = str((rec or {}).get('blob') or '').strip()
+        if blob_name:
+            blob_path = (self.root / blob_name).resolve()
+            if blob_path.is_relative_to(self.root.resolve()) and blob_path.is_file():
+                try:
+                    blob_path.unlink(missing_ok=True)
+                    removed = True
+                except OSError:
+                    pass
+        else:
+            for cand in self.root.glob(f'{att_id}.*'):
+                if cand != meta_path and cand.is_file():
+                    try:
+                        cand.unlink(missing_ok=True)
+                        removed = True
+                    except OSError:
+                        pass
+        if meta_path.is_file():
+            try:
+                meta_path.unlink(missing_ok=True)
+                removed = True
+            except OSError:
+                pass
+        return removed
+
     def resolve_ids(self, ids) -> list[dict]:
         if not ids:
             return []

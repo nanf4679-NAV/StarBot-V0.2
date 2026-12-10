@@ -31,7 +31,7 @@ public sealed class AgentExtensionsDialog : Window
         _onInsertPrompt = onInsertPrompt;
         _activeTab = initialTab;
 
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "🔌 插件与扩展中心（MCP · 技能 · 规则 · 一键导入 · 知识库）", 940, 720);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "插件与扩展", 940, 720);
 
         var tabRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
         _tabMcp = UiTheme.CreatePillButton("🔌 MCP 服务", primary: true);
@@ -1036,7 +1036,7 @@ public sealed class AutomationCenterDialog : Window
     {
         _engine = engine;
         _roles = roles;
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "⏰ 自动化调度与后台值守中心", 840, 680);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "定时与自动化", 840, 680);
 
         body.Children.Add(new TextBlock
         {
@@ -1350,7 +1350,7 @@ public sealed class SafetyAndDiffDialog : Window
     {
         _engine = engine;
         _activeTab = initialTab;
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "🛡️ 安全策略、文件 Diff 回滚与操作审计", 860, 690);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "安全与回滚", 860, 690);
 
         var tabs = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
         _tabDiff = UiTheme.CreatePillButton("↩ 文件 Diff 与一键回滚", primary: true);
@@ -1453,6 +1453,28 @@ public sealed class SafetyAndDiffDialog : Window
                     try
                     {
                         var res = await _engine.PostAsync("/api/checkpoints", new JsonObject { ["action"] = "rollback", ["id"] = cid });
+                        if (res["conflict"]?.GetValue<bool>() == true)
+                        {
+                            var lines = new List<string>();
+                            foreach (var c in (res["conflicts"]?.AsArray() ?? new JsonArray()).OfType<JsonObject>())
+                            {
+                                lines.Add($"• {c["rel_path"]?.GetValue<string>()}：{c["reason"]?.GetValue<string>()}");
+                            }
+                            string prompt = "检测到以下文件在 Agent 修改后又被手动编辑，继续回滚将覆盖你的后续改动：\n\n"
+                                + string.Join("\n", lines)
+                                + "\n\n是否仍要强制回滚并覆盖这些文件？";
+                            if (MessageBox.Show(this, prompt, "检测到后续编辑冲突", MessageBoxButton.YesNo, MessageBoxImage.Warning) == MessageBoxResult.Yes)
+                            {
+                                res = await _engine.PostAsync("/api/checkpoints", new JsonObject { ["action"] = "rollback", ["id"] = cid, ["force"] = true });
+                            }
+                            else
+                            {
+                                _statusText.Text = "已取消回滚，未覆盖你的后续改动。";
+                                _statusText.Foreground = UiTheme.InkSecondary;
+                                _statusText.Visibility = Visibility.Visible;
+                                return;
+                            }
+                        }
                         _statusText.Text = "✓ " + (res["summary"]?.GetValue<string>() ?? "已回滚文件改动。");
                         _statusText.Foreground = UiTheme.Lagoon;
                         _statusText.Visibility = Visibility.Visible;

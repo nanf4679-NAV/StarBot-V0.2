@@ -289,12 +289,16 @@ def _extract_batch_file_text(file_path: str, max_chars: int = 24000) -> str:
         raise ValueError('单文件超过 12 MB 上限。')
     ext = p.suffix.lower()
     if ext in ('.pdf', '.docx', '.xlsx', '.pptx'):
-        txt = extract_document_text(p.name, raw)
+        extracted = extract_document_text(p.name, raw)
+        if isinstance(extracted, tuple):
+            txt, note = str(extracted[0] or ''), str(extracted[1] or '') if len(extracted) > 1 else ''
+        else:
+            txt, note = str(extracted or ''), ''
     else:
-        txt = raw.decode('utf-8', errors='replace')
+        txt, note = raw.decode('utf-8', errors='replace'), ''
     txt = txt.strip()
     if not txt:
-        raise ValueError('未能从文件中提取到有效文本内容。')
+        raise ValueError(note or '未能从文件中提取到有效文本内容。')
     return txt[:max_chars]
 
 
@@ -495,6 +499,8 @@ class BatchMapReduceManager:
             'finished_at': '',
             'reduce_output': '',
             'reduce_model': '',
+            'reduce_covered': 0,
+            'reduce_groups': 0,
             'error': '',
             'items': [
                 {
@@ -537,9 +543,10 @@ class BatchMapReduceManager:
             ]
             return str(workbench.provider(role, 'work', msgs, False, 'configured') or '').strip()
 
-        def _invoke_reduce_llm(combined_text: str) -> tuple[str, str]:
+        def _invoke_reduce_llm(combined_text: str, custom_prompt: str | None = None) -> tuple[str, str]:
+            eff_prompt = custom_prompt if custom_prompt is not None else reduce_prompt
             if direct_runner is not None:
-                return str(direct_runner('reduce', name, combined_text, reduce_prompt)), 'custom'
+                return str(direct_runner('reduce', name, combined_text, eff_prompt)), 'custom'
             from engine import Role
             # 优先尝试主控旗舰角色进行 Reduce；若主控不可用则退回高速模型
             lead = workbench.roles.get('lead')
@@ -553,7 +560,7 @@ class BatchMapReduceManager:
                     model=lead.model,
                     thinking=lead.thinking,
                     endpoint=lead.endpoint,
-                    session_id=f'{batch_id}:reduce',
+                    session_id=f'{batch_id}:reduce:{uuid4().hex[:6]}',
                     cancel_check=cancel_ev.is_set,
                 )
             else:
@@ -566,7 +573,7 @@ class BatchMapReduceManager:
                     model=use_model,
                     thinking=use_thinking,
                     endpoint=use_endpoint,
-                    session_id=f'{batch_id}:reduce',
+                    session_id=f'{batch_id}:reduce:{uuid4().hex[:6]}',
                     cancel_check=cancel_ev.is_set,
                 )
             msgs = [
@@ -576,8 +583,8 @@ class BatchMapReduceManager:
                     'content': (
                         f'【批量任务名称】{name}\n'
                         f'【原批量处理要求】{map_prompt}\n'
-                        f'【综合汇总要求】{reduce_prompt}\n\n'
-                        f'以下是并行处理完成的全部条目结果：\n\n{combined_text[:48000]}'
+                        f'【综合汇总要求】{eff_prompt}\n\n'
+                        f'以下是并行处理完成的条目结果：\n\n{combined_text[:96000]}'
                     ),
                 },
             ]
@@ -585,6 +592,8 @@ class BatchMapReduceManager:
                 out = str(workbench.provider(reduce_role, 'finish', msgs, False, 'configured') or '').strip()
                 return out, f'{reduce_role.provider}/{reduce_role.model}'
             except Exception:
+                if cancel_ev.is_set():
+                    raise
                 # 旗舰汇总异常（如 ACP 未登录）自动优雅降级到高速模型完成 Reduce，绝不让已跑完的 50 条白费！
                 fallback_role = Role(
                     id='batch_reduce_fb',
@@ -595,7 +604,7 @@ class BatchMapReduceManager:
                     model=use_model,
                     thinking=use_thinking,
                     endpoint=use_endpoint,
-                    session_id=f'{batch_id}:reduce_fb',
+                    session_id=f'{batch_id}:reduce_fb:{uuid4().hex[:6]}',
                     cancel_check=cancel_ev.is_set,
                 )
                 out = str(workbench.provider(fallback_role, 'finish', msgs, False, 'configured') or '').strip()
@@ -622,7 +631,7 @@ class BatchMapReduceManager:
                     body = fetch_public_url(raw_it['source'], max_chars=18000)
                 else:
                     body = str(raw_it['source'])[:24000]
-            except (AttachmentError, ValueError, OSError) as exc:
+            except Exception as exc:
                 dt = round(time.monotonic() - t0, 2)
                 with self.lock:
                     it = job['items'][idx0]
@@ -695,33 +704,101 @@ class BatchMapReduceManager:
                     return
 
                 if reduce_enabled and job['succeeded'] > 0:
+                    should_abort = False
                     with self.lock:
-                        job['status'] = 'reducing'
+                        if cancel_ev.is_set() or job.get('status') == 'cancelled':
+                            job['status'] = 'cancelled'
+                            job['wall_seconds'] = round(time.monotonic() - t_start, 2)
+                            job['finished_at'] = _now_iso()
+                            should_abort = True
+                        else:
+                            job['status'] = 'reducing'
+                            snapshot_items = list(job['items'])
+                    if should_abort:
+                        return
+
                     parts = []
-                    with self.lock:
-                        snapshot_items = list(job['items'])
+                    succeeded_cnt = 0
                     for it in snapshot_items:
                         if it['status'] == 'done':
-                            parts.append(f'### [{it["index"]}] {it["title"]}\n{it["output"][:2200]}')
+                            succeeded_cnt += 1
+                            parts.append((it['index'], f'### [{it["index"]}] {it["title"]}\n{it["output"][:2200]}'))
                         else:
-                            parts.append(f'### [{it["index"]}] {it["title"]}（失败）\n{it["error"]}')
+                            parts.append((it['index'], f'### [{it["index"]}] {it["title"]}（失败）\n{it["error"]}'))
+
+                    # 按字符预算自动分组归并（Hierarchical Reduce），确保全部条目编号无遗漏进入最终报告
+                    chunk_budget = 36_000
+                    groups = []
+                    cur_group = []
+                    cur_len = 0
+                    for idx_no, block in parts:
+                        blen = len(block) + 2
+                        if cur_group and cur_len + blen > chunk_budget:
+                            groups.append(cur_group)
+                            cur_group = [(idx_no, block)]
+                            cur_len = blen
+                        else:
+                            cur_group.append((idx_no, block))
+                            cur_len += blen
+                    if cur_group:
+                        groups.append(cur_group)
+
                     try:
-                        red_out, red_mdl = _invoke_reduce_llm('\n\n'.join(parts))
+                        if len(groups) == 1:
+                            combined_all = '\n\n'.join(b for _, b in groups[0])
+                            red_out, red_mdl = _invoke_reduce_llm(combined_all)
+                        else:
+                            sub_summaries = []
+                            red_mdl = ''
+                            for g_idx, grp in enumerate(groups, 1):
+                                if cancel_ev.is_set():
+                                    break
+                                id_lo, id_hi = grp[0][0], grp[-1][0]
+                                grp_text = '\n\n'.join(b for _, b in grp)
+                                grp_prompt = (
+                                    f'这是总任务第 {g_idx}/{len(groups)} 组阶段性归并（覆盖条目 [{id_lo}] 至 [{id_hi}]，共 {len(grp)} 条）。'
+                                    f'请完整保留每条核心结论与编号，供后续最终汇总使用。原综合要求：{reduce_prompt}'
+                                )
+                                sub_out, sub_mdl = _invoke_reduce_llm(grp_text, custom_prompt=grp_prompt)
+                                red_mdl = sub_mdl
+                                sub_summaries.append(f'## 第 {g_idx}/{len(groups)} 组阶段性汇总（条目 [{id_lo}]–[{id_hi}]）\n{sub_out}')
+                            if cancel_ev.is_set():
+                                red_out = ''
+                            else:
+                                meta_input = '\n\n'.join(sub_summaries)
+                                meta_prompt = (
+                                    f'请基于以下全部 {len(groups)} 组阶段性汇总（完整覆盖全部 {succeeded_cnt} 条成功条目、共 {len(snapshot_items)} 条）'
+                                    f'产出最终统一综合报告，保留关键条目编号与横向对比结论。{reduce_prompt}'
+                                )
+                                red_out, red_mdl = _invoke_reduce_llm(meta_input, custom_prompt=meta_prompt)
+
                         with self.lock:
-                            job['reduce_output'] = red_out
-                            job['reduce_model'] = red_mdl
+                            if not (cancel_ev.is_set() or job.get('status') == 'cancelled'):
+                                job['reduce_covered'] = succeeded_cnt
+                                job['reduce_groups'] = len(groups)
+                                coverage_note = f'> 汇总覆盖：共纳入全部 {succeeded_cnt}/{len(snapshot_items)} 条成功结果（分 {len(groups)} 组归并）。\n\n'
+                                job['reduce_output'] = (coverage_note + red_out) if red_out else ''
+                                job['reduce_model'] = red_mdl
                     except Exception as exc:
                         with self.lock:
-                            job['reduce_output'] = f'（综合汇总阶段跳过：{exc}）'
+                            if not (cancel_ev.is_set() or job.get('status') == 'cancelled'):
+                                job['reduce_output'] = f'（综合汇总阶段跳过：{exc}）'
 
                 with self.lock:
                     job['wall_seconds'] = round(time.monotonic() - t_start, 2)
-                    job['status'] = 'done' if job['succeeded'] > 0 else 'failed'
+                    # 取消为不可覆盖终态，防止汇总调用返回后覆盖成 done
+                    if cancel_ev.is_set() or job.get('status') == 'cancelled':
+                        job['status'] = 'cancelled'
+                    else:
+                        job['status'] = 'done' if job['succeeded'] > 0 else 'failed'
                     job['finished_at'] = _now_iso()
             except Exception as exc:
                 with self.lock:
-                    job['status'] = 'failed'
-                    job['error'] = str(exc)[:300]
+                    if cancel_ev.is_set() or job.get('status') == 'cancelled':
+                        job['status'] = 'cancelled'
+                    else:
+                        job['status'] = 'failed'
+                        job['error'] = str(exc)[:300]
                     job['wall_seconds'] = round(time.monotonic() - t_start, 2)
                     job['finished_at'] = _now_iso()
             finally:

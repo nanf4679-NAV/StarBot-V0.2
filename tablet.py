@@ -25,8 +25,8 @@ from configuration import protect
 from machine import atomic_write
 
 PORT = 17934
-GET = {'/api/settings', '/api/runs', '/api/run', '/api/search', '/api/memories', '/api/artifact', '/api/attachment', '/api/engine', '/api/models', '/api/voice/status'}
-POST = {'/api/tuning', '/api/runs', '/api/groups', '/api/sessions', '/api/approval', '/api/cancel', '/api/voice/offer','/api/voice/task', '/api/voice/summary', '/api/memories', '/api/attachments'}
+GET = {'/api/settings', '/api/runs', '/api/run', '/api/search', '/api/memories', '/api/predict-next', '/api/artifact', '/api/attachment', '/api/engine', '/api/models', '/api/voice/status'}
+POST = {'/api/tuning', '/api/runs', '/api/groups', '/api/sessions', '/api/approval', '/api/cancel', '/api/voice/offer', '/api/voice/task', '/api/voice/summary', '/api/voice/transcribe', '/api/voice/tts', '/api/memories', '/api/attachments'}
 PRIVATE = [ipaddress.ip_network(net) for net in ('10.0.0.0/8', '172.16.0.0/12', '192.168.0.0/16')]
 
 def addresses():

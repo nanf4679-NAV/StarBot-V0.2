@@ -707,21 +707,29 @@ def _execute_agent_tool(name: str, args: dict, *, run_id: str, role_id: str, wor
         if not target.is_file():
             raise ToolError('只能删除工作区内的普通文件。')
         before_bytes = target.read_bytes()
-        target.unlink()
         cp_mgr = checkpoints or (getattr(toolbox, 'checkpoints', None) if toolbox else None)
-        out = f'已删除文件 {rel}。'
+        diff_rec = None
         if cp_mgr is not None:
+            # 严格先保存并校验原件快照，确认可无损回滚后才允许删除原文件
             try:
                 diff_rec = cp_mgr.record_file_change(
                     run_id=run_id, role_id=role_id, workspace_root=workspace.root,
                     target_path=target, before_exists=True, before_bytes=before_bytes,
-                    after_text='', summary=f'删除 {rel}',
+                    after_text='', after_exists=False, after_bytes=None,
+                    summary=f'删除 {rel}', require_snapshot=True,
                 )
-                if log:
-                    log(role_id, 'file_diff', json.dumps(diff_rec, ensure_ascii=False))
-                out = f'{out}（已留存检查点 {diff_rec["checkpoint_id"]}，支持一键回滚恢复）'
-            except Exception:
-                pass
+            except ValueError as exc:
+                raise ToolError(str(exc)) from exc
+            if not diff_rec.get('snapshot_saved'):
+                raise ToolError(
+                    f'文件 {rel} 未能保存有效原件快照，已中止删除以防数据丢失。'
+                )
+        target.unlink()
+        out = f'已删除文件 {rel}。'
+        if diff_rec is not None:
+            if log:
+                log(role_id, 'file_diff', json.dumps(diff_rec, ensure_ascii=False))
+            out = f'{out}（已留存原件检查点 {diff_rec["checkpoint_id"]}，支持一键回滚恢复）'
         return out, None
     if name == 'git_tool':
         if not workspace:

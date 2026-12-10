@@ -19,6 +19,64 @@ def _now_iso():
     return _now_local().isoformat(timespec='seconds')
 
 
+def normalize_daily_time(value: str) -> str:
+    """校验并规范化每日定时时间为标准 HH:MM（兼容 8:30 -> 08:30）。"""
+    raw = str(value or '').strip()
+    parts = raw.split(':')
+    if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit()):
+        raise ValueError('每日定时请填写 HH:MM 格式（如 08:30）。')
+    if not (1 <= len(parts[0]) <= 2 and len(parts[1]) == 2):
+        raise ValueError('每日定时请填写 HH:MM 格式（如 08:30）。')
+    hour, minute = int(parts[0]), int(parts[1])
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        raise ValueError('每日定时范围须在 00:00–23:59 之间。')
+    return f'{hour:02d}:{minute:02d}'
+
+
+def validate_cron_expr(cron_expr: str) -> str:
+    """严格校验标准 5 段 Cron 表达式（分 时 日 月 周）的语法与数值范围。"""
+    clean = ' '.join(str(cron_expr or '').strip().split())
+    fields = clean.split(' ')
+    if len(fields) != 5:
+        raise ValueError('Cron 表达式需为标准 5 段格式（分 时 日 月 周），如：30 8 * * 1-5。')
+    specs = (
+        ('分钟', 0, 59),
+        ('小时', 0, 23),
+        ('日期', 1, 31),
+        ('月份', 1, 12),
+        ('星期', 0, 7),
+    )
+    for field, (label, min_v, max_v) in zip(fields, specs):
+        parts = field.split(',')
+        if not parts or any(not p.strip() for p in parts):
+            raise ValueError(f'Cron 表达式「{label}」格式无效：{field}')
+        for part in parts:
+            p = part.strip()
+            if '/' in p:
+                sub = p.split('/')
+                if len(sub) != 2 or not sub[1].isdigit() or int(sub[1]) <= 0:
+                    raise ValueError(f'Cron 表达式「{label}」步长无效：{p}')
+                base = sub[0]
+            else:
+                base = p
+            if base == '*':
+                continue
+            if '-' in base:
+                rng = base.split('-')
+                if len(rng) != 2 or not (rng[0].isdigit() and rng[1].isdigit()):
+                    raise ValueError(f'Cron 表达式「{label}」区间无效：{p}')
+                lo, hi = int(rng[0]), int(rng[1])
+                if lo > hi or lo < min_v or hi > max_v:
+                    raise ValueError(f'Cron 表达式「{label}」超出允许范围 {min_v}–{max_v}：{p}')
+            else:
+                if not base.isdigit():
+                    raise ValueError(f'Cron 表达式「{label}」数值无效：{p}')
+                val = int(base)
+                if val < min_v or val > max_v:
+                    raise ValueError(f'Cron 表达式「{label}」超出允许范围 {min_v}–{max_v}：{p}')
+    return clean
+
+
 def _cron_field_matches(expr, value, min_v, max_v):
     expr = str(expr or '*').strip()
     if expr == '*':
@@ -136,11 +194,9 @@ class AutomationManager:
             if not watch_folder or not Path(watch_folder).is_dir():
                 raise ValueError('文件夹监听任务需要选择一个真实存在的本机文件夹。')
         if trigger_type == 'daily':
-            parts = time_hhmm.split(':')
-            if len(parts) != 2 or not (parts[0].isdigit() and parts[1].isdigit() and 0 <= int(parts[0]) <= 23 and 0 <= int(parts[1]) <= 59):
-                raise ValueError('每日定时请填写 HH:MM 格式（如 08:30）。')
-        if trigger_type == 'cron' and len(cron_expr.split()) != 5:
-            raise ValueError('Cron 表达式需为标准 5 段格式（分 时 日 月 周），如：30 8 * * 1-5。')
+            time_hhmm = normalize_daily_time(time_hhmm)
+        if trigger_type == 'cron':
+            cron_expr = validate_cron_expr(cron_expr)
 
         with self.lock:
             jobs = self._load()
@@ -296,7 +352,12 @@ class AutomationManager:
             ttype = job.get('trigger_type')
             try:
                 if ttype == 'daily':
-                    if dt.strftime('%H:%M') == job.get('time_hhmm') and job.get('last_minute_key') != minute_key:
+                    raw_t = str(job.get('time_hhmm') or '').strip()
+                    try:
+                        norm_t = normalize_daily_time(raw_t)
+                    except ValueError:
+                        norm_t = raw_t
+                    if dt.strftime('%H:%M') == norm_t and job.get('last_minute_key') != minute_key:
                         rid = self._trigger_job(job)
                         self._mark_minute(job['id'], minute_key)
                         fired.append((job['id'], rid))
@@ -318,17 +379,23 @@ class AutomationManager:
                         seen = set(job.get('seen_files') or ())
                         new_files = [fn for fn in current if fn not in seen]
                         if new_files:
-                            paths_text = '\n'.join(f'- {Path(folder) / fn}' for fn in new_files[:10])
+                            batch = new_files[:10]
+                            remain = len(new_files) - len(batch)
+                            paths_text = '\n'.join(f'- {Path(folder) / fn}' for fn in batch)
+                            tail_note = f'\n（其余 {remain} 个新增文件将在下一轮巡检自动继续派发）' if remain > 0 else ''
                             rid = self._trigger_job(
                                 job,
-                                extra_context=f'【文件夹监听触发】目录「{folder}」检测到 {len(new_files)} 个新增文件：\n{paths_text}',
+                                extra_context=f'【文件夹监听触发】目录「{folder}」检测到 {len(new_files)} 个新增文件，本次处理 {len(batch)} 个：\n{paths_text}{tail_note}',
                             )
-                            # 仅在任务成功入队启动后再更新 seen_files，若并发槽位暂满则下个 10s 自动重试不丢文件
+                            # 仅把本次真正派发的 batch 标为已见；未派发的剩余文件保留至下轮巡检，绝不静默漏派
                             with self.lock:
                                 all_j = self._load()
                                 tj = next((x for x in all_j if x.get('id') == job['id']), None)
                                 if tj:
-                                    tj['seen_files'] = current
+                                    cur_set = set(current)
+                                    prev_seen = set(tj.get('seen_files') or ())
+                                    updated_seen = (prev_seen & cur_set) | set(batch)
+                                    tj['seen_files'] = sorted(updated_seen, key=str.lower)
                                     self._save(all_j)
                             fired.append((job['id'], rid))
             except Exception as exc:

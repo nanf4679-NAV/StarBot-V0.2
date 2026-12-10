@@ -476,9 +476,12 @@ public sealed class UnifiedSettingsDialog : Window
         public Action<bool>? SetWebSearchEnabled { get; init; }
         public Func<bool>? GetComputerUseEnabled { get; init; }
         public Action<bool>? SetComputerUseEnabled { get; init; }
+        public Action<JsonArray?, JsonArray?>? OnConnectionsUpdated { get; init; }
     }
 
     private readonly EngineClient? _engine;
+    private JsonArray _roles;
+    private JsonArray _apiPresets;
     private Action<string>? _selectTabAction;
 
     public UnifiedSettingsDialog(
@@ -490,6 +493,8 @@ public sealed class UnifiedSettingsDialog : Window
         EngineClient? engine = null)
     {
         _engine = engine;
+        _roles = roles;
+        _apiPresets = apiPresets ?? new JsonArray();
         var (_, body) = StarryDialogChrome.WrapWindow(this, "设置中心", 850, 650);
 
         var grid = new Grid { Height = 538 };
@@ -531,10 +536,10 @@ public sealed class UnifiedSettingsDialog : Window
             }
             contentHost.Content = key switch
             {
-                "subscriptions" => BuildSubscriptionsPage(apiPresets, cb),
+                "subscriptions" => BuildSubscriptionsPage(_apiPresets, cb),
                 "subagents" => BuildSubagentsPage(cb),
                 "image_gen" => BuildImageGenPage(),
-                "bots" => BuildBotsPage(roles, cb),
+                "bots" => BuildBotsPage(_roles, cb),
                 "cloud" => BuildCloudPage(cb),
                 "workspace" => BuildWorkspacePage(workspacePath, cb),
                 _ => BuildGeneralPage(cb),
@@ -546,10 +551,10 @@ public sealed class UnifiedSettingsDialog : Window
         var tabs = new (string Key, string Label)[]
         {
             ("subscriptions", "🔑  订阅与模型"),
-            ("subagents", "⚡  子智能体调度"),
+            ("subagents", "⚡  子智能体"),
             ("image_gen", "🎨  图片生成"),
-            ("bots", "🤖  Bot 管理"),
-            ("cloud", "📡  云端与手机"),
+            ("bots", "🤖  助手管理"),
+            ("cloud", "🖥️  Bot 的电脑"),
             ("workspace", "🛡️  工作区与安全"),
             ("general", "⚙️  通用与系统"),
         };
@@ -590,8 +595,8 @@ public sealed class UnifiedSettingsDialog : Window
     {
         var page = new StackPanel();
         page.Children.Add(SectionHeading(
-            "子智能体优先调度与并发策略",
-            "控制 Bot 在处理任务时何时开启并行子智能体、最大并发路数与单次任务上限。默认推荐「优先高调用」，让复杂研究、读代码与多源对比成倍提速。"));
+            "子智能体并发调度",
+            "控制助手在处理复杂任务时何时自动派出并行子智能体，以及最大并发路数上限。"));
 
         var statusBanner = new Border
         {
@@ -613,7 +618,7 @@ public sealed class UnifiedSettingsDialog : Window
         page.Children.Add(statusBanner);
 
         // 1. 四挡策略卡片（默认不调用 / 默认少调用 / 优先高调用 / 自定义策略）
-        page.Children.Add(StarryDialogChrome.Label("调用挡位（3 挡预设 + 自定义）"));
+        page.Children.Add(StarryDialogChrome.Label("调用模式"));
         var modeGrid = new UniformGrid { Columns = 2, Margin = new Thickness(0, 4, 0, 12) };
         string selectedMode = "high";
         var modeCards = new Dictionary<string, (Border Card, TextBlock Title, TextBlock Desc, TextBlock Badge)>();
@@ -1037,8 +1042,8 @@ public sealed class UnifiedSettingsDialog : Window
     {
         var page = new StackPanel();
         page.Children.Add(SectionHeading(
-            "内置图片生成引擎",
-            "让所有 Bot 都可以直接调用 generate_image 工具创作配图、海报与概念设计，并在聊天中直接高清内嵌预览与保存。"));
+            "图片生成",
+            "让助手可以直接创作配图、海报与概念设计，并在聊天中高清预览与保存。"));
 
         var statusBanner = new Border
         {
@@ -1225,7 +1230,7 @@ public sealed class UnifiedSettingsDialog : Window
     private StackPanel BuildSubscriptionsPage(JsonArray? apiPresets, Callbacks cb)
     {
         var page = new StackPanel();
-        page.Children.Add(SectionHeading("订阅与官方 API 中心", "在这里一次性导入订阅或自定义模型接口，后续新建任何 Bot 都会自动复用，无需重复填写 API Key。"));
+        page.Children.Add(SectionHeading("订阅与模型", "一次性导入订阅或自定义模型接口，后续新建任何助手都会自动复用，无需重复填写密钥。"));
 
         var actionRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
         var cfgApiBtn = UiTheme.CreatePillButton("🔑 导入订阅 / 自定义 API 接口", primary: true);
@@ -1245,12 +1250,13 @@ public sealed class UnifiedSettingsDialog : Window
         actionRow.Children.Add(jsonBtn);
         page.Children.Add(actionRow);
 
-        // 展示已导入与可导入订阅清单
-        page.Children.Add(StarryDialogChrome.Label("当前订阅与 API 凭据状态"));
+        // 展示已导入与可导入订阅清单（每张卡片均可直接点击单独导入 Key，绝不默认强行覆盖全队！）
+        page.Children.Add(StarryDialogChrome.Label("点击任意模型平台即可单独导入或更新 API Key（互不影响，可为不同助手自由混搭）"));
         var presets = (apiPresets ?? new JsonArray()).OfType<JsonObject>().ToList();
         var ordered = presets.OrderByDescending(p => p["key_configured"]?.GetValue<bool>() == true).ToList();
         foreach (var p in ordered)
         {
+            var capPreset = p;
             bool configured = p["key_configured"]?.GetValue<bool>() == true;
             string pname = p["name"]?.GetValue<string>() ?? "";
             string defM = p["default_model"]?.GetValue<string>() ?? "";
@@ -1264,22 +1270,29 @@ public sealed class UnifiedSettingsDialog : Window
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 9, 12, 9),
                 Margin = new Thickness(0, 0, 0, 7),
+                Cursor = Cursors.Hand,
+                ToolTip = configured ? $"点击更新「{pname}」密钥或分配模型" : $"点击直接导入「{pname}」API Key",
             };
+            UiMotion.AttachSmoothHover(
+                rowCard,
+                configured ? Color.FromRgb(0x10, 0x1D, 0x1A) : Color.FromRgb(0x11, 0x13, 0x1B),
+                configured ? Color.FromRgb(0x14, 0x26, 0x22) : Color.FromRgb(0x19, 0x1E, 0x2C));
+
             var dock = new DockPanel();
             var statusPill = new Border
             {
-                Background = configured ? UiTheme.BrushHex("#14352A") : UiTheme.BrushHex("#181B24"),
-                BorderBrush = configured ? UiTheme.BrushHex("#256B54") : UiTheme.LineBorder,
+                Background = configured ? UiTheme.BrushHex("#14352A") : UiTheme.BrushHex("#182136"),
+                BorderBrush = configured ? UiTheme.BrushHex("#256B54") : UiTheme.BrushHex("#324773"),
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(9, 3, 9, 3),
+                Padding = new Thickness(10, 3.5, 10, 3.5),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
                 {
-                    Text = configured ? "✓ 已导入" : "未导入",
+                    Text = configured ? "✓ 已导入 · 管理" : "导入 Key →",
                     FontSize = 11.2,
-                    FontWeight = configured ? FontWeights.SemiBold : FontWeights.Normal,
-                    Foreground = configured ? UiTheme.BrushHex("#6EE7B7") : UiTheme.InkMuted,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = configured ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD"),
                 },
             };
             DockPanel.SetDock(statusPill, Dock.Right);
@@ -1296,6 +1309,24 @@ public sealed class UnifiedSettingsDialog : Window
             dock.Children.Add(statusPill);
             dock.Children.Add(info);
             rowCard.Child = dock;
+            rowCard.MouseLeftButtonUp += (_, _) =>
+            {
+                if (_engine == null)
+                {
+                    Close();
+                    cb.OpenSubscriptionApiEditor();
+                    return;
+                }
+                var imp = new ImportProviderKeyDialog(_engine, capPreset, _roles) { Owner = this };
+                imp.ShowDialog();
+                if (imp.Saved)
+                {
+                    if (imp.UpdatedRoles != null) _roles = imp.UpdatedRoles;
+                    if (imp.UpdatedPresets != null) _apiPresets = imp.UpdatedPresets;
+                    cb.OnConnectionsUpdated?.Invoke(imp.UpdatedRoles, imp.UpdatedPresets);
+                    _selectTabAction?.Invoke("subscriptions");
+                }
+            };
             page.Children.Add(rowCard);
         }
         return page;
@@ -1304,9 +1335,9 @@ public sealed class UnifiedSettingsDialog : Window
     private StackPanel BuildBotsPage(JsonArray roles, Callbacks cb)
     {
         var page = new StackPanel();
-        page.Children.Add(SectionHeading("Bot 阵容与人设管理", "新建 Bot 会自动沿用你的默认订阅；也可以在此精细调整任意 Bot 的人设提示词或单独指定模型。"));
+        page.Children.Add(SectionHeading("助手管理", "每位助手都可以单独指定不同厂商与模型，互不干扰。"));
 
-        var addBtn = UiTheme.CreatePillButton("＋ 极简新建 Bot", primary: true);
+        var addBtn = UiTheme.CreatePillButton("＋ 新建助手", primary: true);
         addBtn.HorizontalAlignment = HorizontalAlignment.Left;
         addBtn.Margin = new Thickness(0, 0, 0, 12);
         addBtn.Click += (_, _) => { Close(); cb.OpenQuickCreateBot(); };
@@ -1334,9 +1365,10 @@ public sealed class UnifiedSettingsDialog : Window
             var av = new AvatarControl(ravKey, 34) { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
             DockPanel.SetDock(av, Dock.Left);
 
-            var editBtn = UiTheme.CreatePillButton("编辑", quiet: true);
-            editBtn.Padding = new Thickness(10, 3, 10, 3);
+            var editBtn = UiTheme.CreatePillButton("换模型 / 档案", quiet: true);
+            editBtn.Padding = new Thickness(10, 3.5, 10, 3.5);
             editBtn.FontSize = 11.5;
+            editBtn.Foreground = UiTheme.BrushHex("#93C5FD");
             editBtn.Click += (_, _) => { Close(); cb.OpenEditBot(rid); };
             DockPanel.SetDock(editBtn, Dock.Right);
 
@@ -1369,8 +1401,8 @@ public sealed class UnifiedSettingsDialog : Window
     {
         var page = new StackPanel();
         page.Children.Add(SectionHeading(
-            "7×24 云电脑一体化融合与手机配对",
-            "将云电脑原生能力直接融入主页面全部助手，无需切换独立应用；同时也支持手机与平板远程接力。"));
+            "Bot 的电脑",
+            "为所有助手提供全天候在线的远程桌面，也支持手机与平板远程接力。"));
 
         // 1. 7×24 云电脑连接状态 + 主页全部 Bot 默认自动使用开关
         var cpcCard = new Border
@@ -1394,16 +1426,16 @@ public sealed class UnifiedSettingsDialog : Window
             Padding = new Thickness(9, 3, 9, 3),
             VerticalAlignment = VerticalAlignment.Center,
         };
-        var statusBadgeText = new TextBlock { Text = "正在检测云电脑状态…", FontSize = 11.2, Foreground = UiTheme.InkSecondary };
+        var statusBadgeText = new TextBlock { Text = "正在检测连接…", FontSize = 11.2, Foreground = UiTheme.InkSecondary };
         statusBadge.Child = statusBadgeText;
         DockPanel.SetDock(statusBadge, Dock.Right);
         statusRow.Children.Add(statusBadge);
 
         var cpcHeadInfo = new StackPanel();
-        cpcHeadInfo.Children.Add(new TextBlock { Text = "🖥️ 7×24 专属云电脑（一体化融入主页）", FontSize = 13.4, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary });
+        cpcHeadInfo.Children.Add(new TextBlock { Text = "Bot 的电脑", FontSize = 14.0, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary });
         var cpcSubText = new TextBlock
         {
-            Text = "配置连接后，主页面上的「总管」与所有 Bot 都将默认拥有查看云桌面、操作软件、在云端浏览器打开网页与执行远程任务的能力。",
+            Text = "24 小时云端在线。配置连接后，主页里的总管与所有助手都能直接查看桌面、操作软件和打开网页。",
             FontSize = 11.5,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -1467,10 +1499,10 @@ public sealed class UnifiedSettingsDialog : Window
         DockPanel.SetDock(track, Dock.Right);
         tgDock.Children.Add(track);
         var tgInfo = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
-        tgInfo.Children.Add(new TextBlock { Text = "允许主页全部 Bot 默认自动使用云电脑", FontSize = 12.6, FontWeight = FontWeights.Medium, Foreground = UiTheme.InkPrimary });
+        tgInfo.Children.Add(new TextBlock { Text = "允许所有助手默认使用 Bot 的电脑", FontSize = 12.6, FontWeight = FontWeights.Medium, Foreground = UiTheme.InkPrimary });
         tgInfo.Children.Add(new TextBlock
         {
-            Text = "默认开启 · 无需打开「本机电脑操控」权限，Bot 后台操作云电脑时右侧分屏画布会自动同步显示",
+            Text = "默认开启 · 助手在后台操作时，主页右侧画面会自动同步显示",
             FontSize = 11.1,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -1499,7 +1531,7 @@ public sealed class UnifiedSettingsDialog : Window
         var btnRow = new StackPanel { Orientation = Orientation.Horizontal };
         if (cb.OpenCloudPcConfig != null)
         {
-            var cfgBtn = UiTheme.CreatePillButton("连接 / 管理云电脑…", primary: true);
+            var cfgBtn = UiTheme.CreatePillButton("连接设置…", primary: true);
             cfgBtn.Padding = new Thickness(13, 5, 13, 5);
             cfgBtn.FontSize = 11.8;
             cfgBtn.Margin = new Thickness(0, 0, 8, 0);
@@ -1508,7 +1540,7 @@ public sealed class UnifiedSettingsDialog : Window
         }
         if (cb.OpenCloudPcPane != null)
         {
-            var openPaneBtn = UiTheme.CreatePillButton("在主页右侧展开云电脑画布");
+            var openPaneBtn = UiTheme.CreatePillButton("打开电脑画面");
             openPaneBtn.Padding = new Thickness(12, 5, 12, 5);
             openPaneBtn.FontSize = 11.8;
             openPaneBtn.Click += (_, _) => { Close(); cb.OpenCloudPcPane(); };
@@ -1544,7 +1576,7 @@ public sealed class UnifiedSettingsDialog : Window
                         statusBadge.Background = UiTheme.AmberSoft;
                         statusBadge.BorderBrush = UiTheme.AmberBorder;
                         statusBadgeText.Foreground = UiTheme.AmberText;
-                        statusBadgeText.Text = "● 已连接（等待云端上线）";
+                        statusBadgeText.Text = "● 等待上线";
                     }
                     else
                     {
@@ -1557,14 +1589,14 @@ public sealed class UnifiedSettingsDialog : Window
             });
         }
 
-        page.Children.Add(ActionCard("📡 手机 / 平板与云端关机接力", "配置局域网直连或公网 HTTPS 星穹中转，实现手机随时操控本机与云电脑。", "打开配对与接力设置", () => { Close(); cb.OpenRelayAndTablet(); }));
+        page.Children.Add(ActionCard("手机与平板连接", "配置局域网直连或公网加密中转，随时用手机远程操控。", "打开连接设置", () => { Close(); cb.OpenRelayAndTablet(); }));
         return page;
     }
 
     private StackPanel BuildWorkspacePage(string workspacePath, Callbacks cb)
     {
         var page = new StackPanel();
-        page.Children.Add(SectionHeading("工作区、扩展与安全治理", "已从主页面收拢至此，保持主聊天界面极简无干扰。"));
+        page.Children.Add(SectionHeading("工作区与安全", "管理本地工作目录、插件扩展与文件变更回滚策略。"));
         page.Children.Add(ActionCard("📂 当前工作目录", string.IsNullOrEmpty(workspacePath) ? "未选择目录" : workspacePath, "切换工作目录", () => { Close(); cb.OpenWorkspacePicker(); }));
         page.Children.Add(ActionCard("🛡️ 文件变更 Diff、权限白名单与审计日志", "查看每次代码修改的高亮 Diff、一键回滚与安全执行策略。", "打开安全中心", () => { Close(); cb.OpenSafetyCenter(); }));
         page.Children.Add(ActionCard("🔌 扩展中心（MCP · 技能 · 项目规则 · 知识库）", "挂载 Stdio / HTTP / SSE 工具服务、自定义技能、CLAUDE.md 规则与本地知识库。", "打开扩展中心", () => { Close(); cb.OpenExtensions(); }));
@@ -1579,7 +1611,7 @@ public sealed class UnifiedSettingsDialog : Window
     private StackPanel BuildGeneralPage(Callbacks cb)
     {
         var page = new StackPanel();
-        page.Children.Add(SectionHeading("界面偏好与系统集成", "将非高频开关与系统行为统一收纳于此，让主聊天界面始终保持极简专注。"));
+        page.Children.Add(SectionHeading("通用与系统", "调整界面显示细节与系统后台行为。"));
 
         static Border MakeToggleRow(string title, string sub, bool initial, Func<bool, bool> onToggle, Color accent)
         {
@@ -1769,5 +1801,273 @@ public sealed class UnifiedSettingsDialog : Window
         dock.Children.Add(info);
         card.Child = dock;
         return card;
+    }
+}
+
+/// <summary>
+/// 单平台 API Key 极简导入弹窗（点击「订阅与模型」中任意厂商卡片直达）：
+/// 默认仅将 Key 加密存入模型池，绝不粗暴覆盖全队；用户可显式选择仅保存、只填补未配置助手或应用给全部助手。
+/// </summary>
+public sealed class ImportProviderKeyDialog : Window
+{
+    public bool Saved { get; private set; }
+    public JsonArray? UpdatedRoles { get; private set; }
+    public JsonArray? UpdatedPresets { get; private set; }
+
+    private static readonly Dictionary<string, string> PortalUrls = new(StringComparer.OrdinalIgnoreCase)
+    {
+        ["deepseek"] = "https://platform.deepseek.com/api_keys",
+        ["bailian"] = "https://bailian.console.aliyun.com/?apiKey=1",
+        ["moonshot"] = "https://platform.moonshot.cn/console/api-keys",
+        ["zhipu"] = "https://open.bigmodel.cn/usercenter/apikeys",
+        ["volcengine"] = "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
+        ["siliconflow"] = "https://cloud.siliconflow.cn/account/ak",
+        ["minimax"] = "https://platform.minimaxi.com/user-center/basic-information/interface-key",
+        ["stepfun"] = "https://platform.stepfun.com/interface-key",
+        ["openai_official"] = "https://platform.openai.com/api-keys",
+        ["gemini_official"] = "https://aistudio.google.com/apikey",
+    };
+
+    public ImportProviderKeyDialog(EngineClient engine, JsonObject preset, JsonArray roles)
+    {
+        string presetId = preset["id"]?.GetValue<string>() ?? "";
+        string pname = preset["name"]?.GetValue<string>() ?? "模型平台";
+        string prov = preset["provider"]?.GetValue<string>() ?? "openai";
+        string endpoint = preset["endpoint"]?.GetValue<string>() ?? "";
+        string defaultModel = preset["default_model"]?.GetValue<string>() ?? "";
+        bool hasSaved = preset["key_configured"]?.GetValue<bool>() == true;
+
+        var (_, body) = StarryDialogChrome.WrapWindow(this, $"导入 {pname}", 520, 445);
+
+        var stack = new StackPanel();
+
+        // 顶部说明 + 获取 Key 直达
+        var topDock = new DockPanel { LastChildFill = true, Margin = new Thickness(0, 0, 0, 12) };
+        if (PortalUrls.TryGetValue(presetId, out string? portalUrl))
+        {
+            var urlBtn = UiTheme.CreatePillButton("获取 Key ↗");
+            urlBtn.Padding = new Thickness(10, 4, 10, 4);
+            urlBtn.FontSize = 11.4;
+            urlBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+            urlBtn.BorderBrush = UiTheme.BrushHex("#2C436E");
+            urlBtn.Background = UiTheme.BrushHex("#131D32");
+            urlBtn.Click += (_, _) =>
+            {
+                try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(portalUrl) { UseShellExecute = true }); }
+                catch { }
+            };
+            DockPanel.SetDock(urlBtn, Dock.Right);
+            topDock.Children.Add(urlBtn);
+        }
+        topDock.Children.Add(new TextBlock
+        {
+            Text = string.IsNullOrEmpty(endpoint) ? "自定义兼容接口" : endpoint,
+            FontSize = 11.4,
+            Foreground = UiTheme.InkMuted,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        });
+        stack.Children.Add(topDock);
+
+        stack.Children.Add(StarryDialogChrome.Label("API Key"));
+        var keyBox = new PasswordBox
+        {
+            Background = UiTheme.InputBg,
+            Foreground = UiTheme.InkPrimary,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            Padding = new Thickness(10, 7, 10, 7),
+            FontSize = 12.4,
+            Margin = new Thickness(0, 0, 0, 6),
+        };
+        stack.Children.Add(keyBox);
+
+        if (hasSaved)
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = "✓ 本机已加密保存该平台 Key；如需替换请粘贴新 Key，留空可直接分配模型。",
+                FontSize = 11.2,
+                Foreground = UiTheme.BrushHex("#6EE7B7"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 0, 0, 10),
+            });
+        }
+
+        // 模型选择（可填或拉取实时模型列表）
+        var mdlLabelRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 4, 0, 3) };
+        mdlLabelRow.Children.Add(StarryDialogChrome.Label("模型型号"));
+        var fetchModelsBtn = UiTheme.CreatePillButton("读取可用模型", quiet: true);
+        fetchModelsBtn.Padding = new Thickness(8, 2, 8, 2);
+        fetchModelsBtn.FontSize = 11;
+        fetchModelsBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+        DockPanel.SetDock(fetchModelsBtn, Dock.Right);
+        mdlLabelRow.Children.Add(fetchModelsBtn);
+        stack.Children.Add(mdlLabelRow);
+
+        var modelInput = UiTheme.CreateInputBox(defaultModel);
+        modelInput.Margin = new Thickness(0, 0, 0, 12);
+        stack.Children.Add(modelInput);
+
+        // 明确 3 档生效范围（默认绝不粗暴覆盖全队！）
+        stack.Children.Add(StarryDialogChrome.Label("生效范围"));
+        var scopeBox = new Border
+        {
+            Background = UiTheme.BrushHex("#10131C"),
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(11, 9, 11, 9),
+            Margin = new Thickness(0, 2, 0, 10),
+        };
+        var scopeStack = new StackPanel();
+        var rbVault = new RadioButton
+        {
+            Content = "仅保存到模型池（不改动现有助手，之后可给任意助手单独选用）",
+            GroupName = "import_scope",
+            Foreground = UiTheme.InkPrimary,
+            FontSize = 11.8,
+            IsChecked = true,
+            Margin = new Thickness(0, 0, 0, 7),
+        };
+        var rbUnconf = new RadioButton
+        {
+            Content = "只填补尚未配置可用的助手（不覆盖已配好其他模型的助手）",
+            GroupName = "import_scope",
+            Foreground = UiTheme.InkSecondary,
+            FontSize = 11.8,
+            Margin = new Thickness(0, 0, 0, 7),
+        };
+        var rbAll = new RadioButton
+        {
+            Content = $"统一应用给全部 {roles.Count} 位助手",
+            GroupName = "import_scope",
+            Foreground = UiTheme.InkSecondary,
+            FontSize = 11.8,
+        };
+        scopeStack.Children.Add(rbVault);
+        scopeStack.Children.Add(rbUnconf);
+        scopeStack.Children.Add(rbAll);
+        scopeBox.Child = scopeStack;
+        stack.Children.Add(scopeBox);
+
+        var notice = new TextBlock
+        {
+            FontSize = 11.5,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 0, 0, 8),
+            Visibility = Visibility.Collapsed,
+        };
+        stack.Children.Add(notice);
+
+        fetchModelsBtn.Click += async (_, _) =>
+        {
+            string k = keyBox.Password.Trim();
+            if (string.IsNullOrEmpty(k) && !hasSaved)
+            {
+                notice.Foreground = UiTheme.AmberText;
+                notice.Text = "请先粘贴 API Key 再读取该账号可用模型列表。";
+                notice.Visibility = Visibility.Visible;
+                return;
+            }
+            fetchModelsBtn.IsEnabled = false;
+            fetchModelsBtn.Content = "读取中…";
+            try
+            {
+                var res = await engine.PostAsync("/api/provider-models", new JsonObject
+                {
+                    ["provider"] = prov,
+                    ["preset"] = presetId,
+                    ["endpoint"] = endpoint,
+                    ["key"] = k,
+                });
+                var list = res["models"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(s => !string.IsNullOrEmpty(s)).ToList() ?? new List<string>();
+                if (list.Count > 0)
+                {
+                    modelInput.Text = list[0];
+                    notice.Foreground = UiTheme.BrushHex("#6EE7B7");
+                    notice.Text = $"✓ 验证连通！拉取到 {list.Count} 个可用模型（首推：{list[0]}）。";
+                    notice.Visibility = Visibility.Visible;
+                }
+            }
+            catch (Exception ex)
+            {
+                notice.Foreground = UiTheme.DangerText;
+                notice.Text = "读取模型失败：" + ex.Message;
+                notice.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                fetchModelsBtn.IsEnabled = true;
+                fetchModelsBtn.Content = "读取可用模型";
+            }
+        };
+
+        var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 6, 0, 0) };
+        var cancelBtn = UiTheme.CreatePillButton("取消", quiet: true);
+        cancelBtn.Click += (_, _) => Close();
+        DockPanel.SetDock(cancelBtn, Dock.Left);
+
+        var saveBtn = UiTheme.CreatePillButton("保存", primary: true);
+        saveBtn.Padding = new Thickness(18, 6.5, 18, 6.5);
+        saveBtn.Click += async (_, _) =>
+        {
+            string k = keyBox.Password.Trim();
+            string scope = rbAll.IsChecked == true ? "all" : (rbUnconf.IsChecked == true ? "unconfigured" : "vault_only");
+            if (scope == "vault_only" && string.IsNullOrEmpty(k))
+            {
+                notice.Foreground = UiTheme.AmberText;
+                notice.Text = hasSaved ? "本机已保存该平台 Key。如需切换助手模型，请选择下方对应范围，或粘贴新 Key 更新。" : "请粘贴 API Key 后保存。";
+                notice.Visibility = Visibility.Visible;
+                return;
+            }
+            if (scope != "vault_only" && string.IsNullOrEmpty(k) && !hasSaved)
+            {
+                notice.Foreground = UiTheme.AmberText;
+                notice.Text = "请先粘贴该平台的 API Key。";
+                notice.Visibility = Visibility.Visible;
+                return;
+            }
+
+            saveBtn.IsEnabled = false;
+            saveBtn.Content = "保存中…";
+            try
+            {
+                var payload = new JsonObject
+                {
+                    ["id"] = "lead",
+                    ["create"] = false,
+                    ["apply_scope"] = scope,
+                    ["save_key_only"] = scope == "vault_only",
+                    ["provider"] = prov,
+                    ["endpoint"] = string.IsNullOrWhiteSpace(endpoint) ? null : endpoint,
+                    ["model"] = string.IsNullOrWhiteSpace(modelInput.Text) ? defaultModel : modelInput.Text.Trim(),
+                    ["key"] = k,
+                };
+                var res = await engine.PostAsync("/api/connections", payload);
+                UpdatedRoles = res["roles"] as JsonArray;
+                UpdatedPresets = res["api_presets"] as JsonArray;
+                Saved = true;
+                Close();
+            }
+            catch (Exception ex)
+            {
+                notice.Foreground = UiTheme.DangerText;
+                notice.Text = "保存失败：" + ex.Message;
+                notice.Visibility = Visibility.Visible;
+            }
+            finally
+            {
+                saveBtn.IsEnabled = true;
+                saveBtn.Content = "保存";
+            }
+        };
+        DockPanel.SetDock(saveBtn, Dock.Right);
+        footer.Children.Add(cancelBtn);
+        footer.Children.Add(saveBtn);
+        stack.Children.Add(footer);
+
+        body.Children.Add(stack);
     }
 }

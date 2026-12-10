@@ -133,7 +133,11 @@ class CodingToolsTest(unittest.TestCase):
             target_f.unlink()
             self.assertFalse(target_f.exists())
 
-            cpm.rollback(cp['checkpoint_id'])
+            # 外部手动删除后默认触发回滚冲突保护，明确传 force=True 后恢复原件
+            from checkpoints import RollbackConflictError
+            with self.assertRaises(RollbackConflictError):
+                cpm.rollback(cp['checkpoint_id'])
+            cpm.rollback(cp['checkpoint_id'], force=True)
             self.assertEqual(target_f.read_text(encoding='utf-8'), 'before line\n')
 
 

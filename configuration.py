@@ -205,20 +205,97 @@ class ConnectionSettings:
         env_name = role.api_key_env or PROVIDERS[role.provider].get('key_env', '')
         return bool(os.environ.get(env_name)) or self.key_path(role).is_file()
 
+    def _cli_exists(self, *names):
+        for name in names:
+            if shutil.which(name):
+                return True
+        if os.name == 'nt':
+            local_app = os.environ.get('LOCALAPPDATA', '')
+            roaming_app = os.environ.get('APPDATA', '')
+            extra_dirs = [
+                Path(local_app) / 'Programs' / 'Antigravity' / 'bin',
+                Path(local_app) / 'Programs' / 'antigravity' / 'bin',
+                Path(roaming_app) / 'npm',
+            ]
+            for d in extra_dirs:
+                for name in names:
+                    for ext in ('.exe', '.cmd', '.bat', ''):
+                        if (d / f'{name}{ext}').is_file():
+                            return True
+        return False
+
+    def _role_is_usable(self, role):
+        prov = (role.provider or '').strip().lower()
+        if prov in ('openai', 'grok', 'opencode'):
+            return bool(self.configured(role))
+        if prov == 'acp':
+            return self._cli_exists('antigravity', 'agy')
+        if prov == 'codex':
+            return self._cli_exists('codex')
+        if prov in ('ollama', 'lmstudio', 'llamacpp', 'opencode_serve', 'bundled'):
+            return True
+        return False
+
+    def _save_vault_key(self, provider, endpoint, key):
+        if provider not in ('grok', 'openai', 'opencode'):
+            raise RequestError('Codex 和 Antigravity 使用各自的本机登录，无需填写 API Key。')
+        self.vault.mkdir(parents=True, exist_ok=True)
+        path = self.key_path_for(provider, endpoint or '')
+        encrypted = protect(key.encode('utf-8'))
+        with NamedTemporaryFile(dir=self.vault, delete=False) as stream:
+            pending = Path(stream.name)
+            stream.write(encrypted)
+        try:
+            os.replace(pending, path)
+        finally:
+            pending.unlink(missing_ok=True)
+
     def update(self, app, payload):
-        if not isinstance(payload, dict) or not isinstance(payload.get('id'), str):
+        if not isinstance(payload, dict):
+            raise RequestError('请求参数格式无效。')
+        key = payload.get('key', '')
+        if not isinstance(key, str) or len(key) > 4000 or any(ord(c) < 33 or ord(c) > 126 for c in key):
+            raise RequestError('API Key 格式无效。')
+
+        raw_scope = str(payload.get('apply_scope') or '').strip().lower()
+        save_key_only = bool(payload.get('save_key_only', False)) or raw_scope == 'vault_only'
+
+        # 仅保存凭据到模型密钥池：绝不强行改动任何现有角色！
+        if save_key_only:
+            provider = str(payload.get('provider') or 'openai').strip().lower()
+            endpoint = str(payload.get('endpoint') or '').strip()
+            if not key:
+                raise RequestError('请输入要保存的 API Key。')
+            with app.config_lock:
+                self._save_vault_key(provider, endpoint, key)
+                return {
+                    'roles': self.public_roles(app),
+                    'api_presets': self.public_api_presets(),
+                    'applied_all': False,
+                    'applied_scope': 'vault_only',
+                    'applied_roles': [],
+                }
+
+        if not isinstance(payload.get('id'), str):
             raise RequestError('请选择要配置的角色。')
         role_id = payload['id']
         fields = ('name', 'description', 'system', 'tools', 'provider', 'model', 'thinking',
                   'endpoint', 'api_key_env', 'skills', 'avatar')
         conn_fields = ('provider', 'model', 'thinking', 'endpoint', 'api_key_env')
         create = payload.get('create', False)
-        apply_to_all = bool(payload.get('apply_to_all', False)) and not create
         if type(create) is not bool:
             raise RequestError('角色操作无效。')
-        key = payload.get('key', '')
-        if not isinstance(key, str) or len(key) > 4000 or any(ord(c) < 33 or ord(c) > 126 for c in key):
-            raise RequestError('API Key 格式无效。')
+
+        if create:
+            apply_scope = 'single'
+        elif raw_scope in ('single', 'unconfigured', 'all'):
+            apply_scope = raw_scope
+        elif bool(payload.get('apply_to_all', False)):
+            apply_scope = 'all'
+        else:
+            apply_scope = 'single'
+        apply_to_all = apply_scope == 'all'
+
         with app.config_lock:
             if create and role_id in app.roles:
                 raise RequestError('角色 ID 已存在。')
@@ -228,6 +305,7 @@ class ConnectionSettings:
                 if db.execute("SELECT 1 FROM runs WHERE status='running' LIMIT 1").fetchone():
                     raise RequestError('请等当前任务结束后再更改连接。')
             entries = []
+            applied_roles = []
             for role in app.roles.values():
                 row = asdict(role)
                 for transient in (
@@ -237,31 +315,32 @@ class ConnectionSettings:
                     row.pop(transient, None)
                 if role.id == role_id:
                     row.update({field: payload[field] for field in fields if field in payload})
-                elif apply_to_all:
+                    applied_roles.append(role.id)
+                elif apply_scope == 'all':
                     row.update({field: payload[field] for field in conn_fields if field in payload})
+                    applied_roles.append(role.id)
+                elif apply_scope == 'unconfigured' and not self._role_is_usable(role):
+                    row.update({field: payload[field] for field in conn_fields if field in payload})
+                    applied_roles.append(role.id)
                 entries.append(row)
             if create:
                 if not {'name', 'description', 'system', 'provider'}.issubset(payload):
                     raise RequestError('请填写角色名、职责、系统提示词及模型后端。')
                 entries.append({'id': role_id, **{field: payload[field] for field in fields if field in payload}})
+                applied_roles.append(role_id)
             updated = parse_roles(entries)
             role = updated[role_id]
             if key:
-                if role.provider not in ('grok', 'openai', 'opencode'):
-                    raise RequestError('Codex 和 Antigravity 使用各自的本机登录。')
-                self.vault.mkdir(parents=True, exist_ok=True)
-                path = self.key_path(role)
-                encrypted = protect(key.encode('utf-8'))
-                with NamedTemporaryFile(dir=self.vault, delete=False) as stream:
-                    pending = Path(stream.name)
-                    stream.write(encrypted)
-                try:
-                    os.replace(pending, path)
-                finally:
-                    pending.unlink(missing_ok=True)
+                self._save_vault_key(role.provider, role.endpoint or '', key)
             atomic_write(self.path, json.dumps(entries, ensure_ascii=False, indent=2) + '\n', True)
             app.roles = updated
-            return {'roles': self.public_roles(app), 'applied_all': apply_to_all}
+            return {
+                'roles': self.public_roles(app),
+                'api_presets': self.public_api_presets(),
+                'applied_all': apply_to_all,
+                'applied_scope': apply_scope,
+                'applied_roles': applied_roles,
+            }
 
     def public_api_presets(self):
         """返回官方订阅与 API 厂商目录，并标注哪些已通过本机 DPAPI 或环境变量导入了密钥（绝不返回明文密钥）。"""

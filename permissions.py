@@ -77,7 +77,7 @@ DANGEROUS_SHELL_RE = re.compile(
     re.IGNORECASE,
 )
 
-SHELL_CHAIN_RE = re.compile(r'(?:&&|\|\||;|\||`|\$\(|>|<)')
+SHELL_CHAIN_RE = re.compile(r'(?:&&|\|\||\||`|\$\(|>|<)')
 
 
 def _now_iso():
@@ -85,7 +85,7 @@ def _now_iso():
 
 
 def is_safe_shell_command(script, extra_prefixes=()):
-    """判断 PowerShell / 命令行脚本是否属于纯单条只读或测试白名单命令。"""
+    """判断 PowerShell / 命令行脚本是否属于纯只读或测试白名单命令（支持分号拼接的最多 4 条纯安全命令）。"""
     if not isinstance(script, str):
         return False
     clean = script.strip()
@@ -93,9 +93,15 @@ def is_safe_shell_command(script, extra_prefixes=()):
         return False
     if DANGEROUS_SHELL_RE.search(clean) or SHELL_CHAIN_RE.search(clean):
         return False
-    low = re.sub(r'\s+', ' ', clean).lower()
     allowed = tuple(p.lower() for p in (*DEFAULT_SAFE_SHELL_PREFIXES, *(extra_prefixes or ())) if isinstance(p, str) and p.strip())
-    return any(low == p or low.startswith(p + ' ') for p in allowed)
+    segments = [seg.strip() for seg in clean.split(';') if seg.strip()]
+    if not segments or len(segments) > 4:
+        return False
+    for seg in segments:
+        low = re.sub(r'\s+', ' ', seg).lower()
+        if not any(low == p or low.startswith(p + ' ') for p in allowed):
+            return False
+    return True
 
 
 class PermissionManager:

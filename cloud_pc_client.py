@@ -180,10 +180,20 @@ class CloudPcClient:
         paths = [self.data_dir / 'credentials' / 'cloud-pc.dpapi']
         local_app = os.environ.get('LOCALAPPDATA', '').strip()
         if local_app:
-            for folder in ('Agy Workbench', 'StarryCompanion'):
-                p = Path(local_app) / folder / 'credentials' / 'cloud-pc.dpapi'
-                if p not in paths:
-                    paths.append(p)
+            try:
+                base_local = Path(local_app).resolve()
+                cur_dir = self.data_dir.resolve()
+                in_standard_appdata = (
+                    cur_dir.parent == base_local
+                    and cur_dir.name in ('Agy Workbench', 'StarryCompanion')
+                )
+            except OSError:
+                in_standard_appdata = False
+            if in_standard_appdata:
+                for folder in ('Agy Workbench', 'StarryCompanion'):
+                    p = base_local / folder / 'credentials' / 'cloud-pc.dpapi'
+                    if p not in paths:
+                        paths.append(p)
         return paths
 
     def load_credentials(self) -> tuple[str, str]:
@@ -323,7 +333,7 @@ class CloudPcClient:
         """若云电脑已配置且开启「默认自动使用」，返回注入到主页面所有 Bot 的云电脑原生能力指引。"""
         if not self.auto_enabled():
             return ''
-        st = self.public_status(check_online=True)
+        st = self.public_status(check_online=False)
         online_note = '当前云电脑在线就绪' if st.get('online') else '云电脑已配置（调用工具时将自动连通）'
         win_note = f'，当前活动窗口：{st["active_window"]}' if st.get('active_window') else ''
         return (

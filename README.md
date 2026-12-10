@@ -10,17 +10,30 @@
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
-[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+[下载最新 Release (v0.2.1)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.0 历史包](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
 
 ![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
+
+## v0.2.1 新特性与重点改进
+
+- **首次启动新手引导（OOBE）与零 Key 友好上手**：全新电脑首次打开且尚未接入模型时，自动弹出三步引导——自动体检本机 `Antigravity / Codex / Ollama`，并提供硅基流动、智谱 `GLM-4-Flash`、阿里云百炼、火山方舟（豆包）、DeepSeek、Kimi 等一键直达免费/国内直连配置入口；未配置模型直接发言时，聊天报错卡片直接提供「一键接入 AI 大脑（1 分钟）→」按钮，配完自动重发。
+- **按平台单独导入 API Key，不再误覆盖全队**：设置中心「订阅与模型」每张厂商卡片均支持直接点击导入/管理 Key，默认「仅保存到模型池（不改动现有助手）」，并新增「只填补未配置助手」「仅修改当前助手」「统一应用给全部助手」四档精确作用域；角色编辑页取消默认全队覆盖，所有助手均可自由混搭不同模型。
+- **主次叙事视觉重塑与界面降噪**：「总管」升级专属星穹机甲 Bot 视线追踪头像与左侧栏独立主角大卡，其余专业顾问默认收纳进可折叠「专业团队」抽屉；全面简化大标题文案（如统一为「Bot 的电脑」「真实用量」），隐藏正常状态下的冗余底部小字，并全局根除 WPF 白色虚线焦点框。
+- **原生总管直连实时语音通话**：语音通话升级为直接对接当前总管/助手的真实模型与完整工具链（边聊边操作电脑、查日志、调子智能体，支持随时开口打断），不再中转为事后会议纪要。
+- **自动长短期记忆、下一句输入预测与真实 Token 用量统计**：对话自动提炼并落盘长短期记忆（记忆本支持长期/短期分栏与一键提升）；回复完成后自动在输入框上方给出下一句预测建议（`Tab` 采纳 / 一键发送）；用量面板自动回填本轮与会话累计输入/输出/思考 Token 与缓存命中率。
+- **加固一键编译脚本并自动创建桌面快捷方式**：`build-desktop.ps1` 自动匹配带依赖的 Python 与本地 `.dotnet` 目录，编译完自动产出压缩独立版 EXE 并在桌面创建「星穹小伴」快捷方式。
+
+| 首次启动新手引导（本机体检 + 国内免费/直连平台） | 订阅与模型单平台一键导入（防误覆盖全队） |
+| :---: | :---: |
+| ![新手引导](docs/screenshots/11-onboarding-wizard.png) | ![订阅与模型导入](docs/screenshots/12-subscriptions-import.png) |
 
 ## 快速开始
 
 ### 1. 下载安装包
 
-[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+前往 [GitHub Releases](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) 下载最新 Windows 独立版 EXE（或 Android APK）。
 
-Windows 10/11 x64 用户下载独立版 EXE，双击打开，在设置里选择模型即可开始聊天。包内含 Python 和 .NET 8 桌面运行时，语音功能另需 Microsoft Edge WebView2 Runtime。Android 8 及以上用户安装 APK 后，与电脑配对即可使用。可用 `Get-FileHash` 计算下载文件的 SHA-256，与校验清单逐项比对。
+Windows 10/11 x64 用户下载独立版 EXE，双击打开，跟着首次「新手引导」选择本机引擎或填入 API Key 即可开始聊天。包内已嵌入 Python 引擎与 .NET 8 桌面运行时，无需额外装环境。Android 8 及以上用户安装 APK 后，与电脑配对即可使用。
 
 ### 2. 从源码启动浏览器界面
 
@@ -34,7 +47,7 @@ cd starbot
 
 ### 3. 自行编译原生客户端
 
-Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本每次重新构建 Python 引擎，生成 `dist/StarBot-v0.2.0-win-x64-standalone.exe`。
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.1-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
 python -m pip install pyinstaller cryptography

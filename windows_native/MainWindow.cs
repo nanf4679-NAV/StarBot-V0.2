@@ -133,6 +133,12 @@ public sealed class MainWindow : Window
 
     private readonly TextBox _promptInput;
     private readonly TextBlock _promptPlaceholder;
+    private readonly Border _predictBar;
+    private readonly TextBlock _predictText;
+    private string _predictedPrompt = "";
+    private string _predictedRunId = "";
+    private int _predictGen;
+    private bool _usageFetchingForHud;
     private readonly WrapPanel _attachmentsBar;
     private readonly Button _attachBtn;
     private readonly Button _contextRefBtn;
@@ -282,6 +288,7 @@ public sealed class MainWindow : Window
     private StackPanel _activeCapsRow = null!;
     private bool _showSidebarDescriptions = false;
     private bool _showFollowupSuggestions = false;
+    private bool _teamSectionExpanded = false; // 专业团队抽屉默认收起，突出「总管」主角叙事
 
     // 自动化验收诊断计数（验证流式吐字期间零全量重建、零闪烁）
     public int FullMessageRebuildCountForTest { get; private set; }
@@ -295,6 +302,7 @@ public sealed class MainWindow : Window
         Engine = engine;
         _isAutoTest = isAutoTest;
         VoiceEngine = new HeadlessVoiceEngine(engine);
+        VoiceEngine.BindNativeAgentHooks(ResolveVoiceCallerProfile, SubmitNativeVoiceTurnAsync);
         Pet = new PetWindow();
         Pet.WakeRequested += () => BringToFrontAndFocus(preferCompact: true);
         TrayService = new TrayAndHotkeyService(this, engine.DataDir, disableForAutomatedTest: isAutoTest);
@@ -563,11 +571,11 @@ public sealed class MainWindow : Window
                 Foreground = UiTheme.InkPrimary,
                 BorderBrush = UiTheme.LineStrong,
             };
-            var m1 = new MenuItem { Header = "＋ 新建 Bot（自动复用已导入订阅）", Foreground = UiTheme.InkPrimary };
+            var m1 = new MenuItem { Header = "＋ 新建助手", Foreground = UiTheme.InkPrimary };
             m1.Click += (_, _) => OpenQuickCreateBot();
-            var m2 = new MenuItem { Header = "＋ 新建协作群组", Foreground = UiTheme.InkPrimary };
+            var m2 = new MenuItem { Header = "＋ 新建群聊", Foreground = UiTheme.InkPrimary };
             m2.Click += (_, _) => OpenGroupEditor(null);
-            var m3 = new MenuItem { Header = "⚙ 订阅与设置中心…", Foreground = UiTheme.InkSecondary };
+            var m3 = new MenuItem { Header = "设置中心…", Foreground = UiTheme.InkSecondary };
             m3.Click += (_, _) => OpenUnifiedSettings("subscriptions");
             cm.Items.Add(m1);
             cm.Items.Add(m2);
@@ -740,20 +748,21 @@ public sealed class MainWindow : Window
         var envRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _liveStatusDot = new Ellipse
         {
-            Width = 7,
-            Height = 7,
+            Width = 6.5,
+            Height = 6.5,
             Fill = UiTheme.Emerald,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 7, 0),
+            Margin = new Thickness(0, 0, 6, 0),
+            Visibility = Visibility.Collapsed,
         };
         _liveStatusText = new TextBlock
         {
-            Text = "Engine Online",
-            FontFamily = UiTheme.MonoFont,
-            FontSize = 10.6,
+            Text = "",
+            FontSize = 10.8,
             Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
+            Visibility = Visibility.Collapsed,
         };
         envRow.Children.Add(_liveStatusDot);
         envRow.Children.Add(_liveStatusText);
@@ -798,10 +807,10 @@ public sealed class MainWindow : Window
         _stageRightActions = rightActions;
 
         _cloudPcTopBtn = UiTheme.CreatePillButton("", quiet: true);
-        _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "云电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
+        _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
         _cloudPcTopBtn.Padding = new Thickness(9, 4.5, 9, 4.5);
         _cloudPcTopBtn.Margin = new Thickness(0, 0, 4, 0);
-        _cloudPcTopBtn.ToolTip = "展开或收起右侧 7×24 云电脑实时画布（主页面全部助手均默认可直接操控云电脑）";
+        _cloudPcTopBtn.ToolTip = "展开或收起右侧 Bot 的电脑实时画面";
         _cloudPcTopBtn.Click += (_, _) => ToggleCloudPcView();
 
         var voiceTopBtn = UiTheme.CreatePillButton("", quiet: true);
@@ -1297,6 +1306,79 @@ public sealed class MainWindow : Window
         };
         compStack.Children.Add(_voiceBar);
 
+        // 智能预测用户下一句话（按当前对话口吻与长短期偏好预测；任务收尾时自动隐藏，Tab 一键填入）
+        var predictDock = new DockPanel { LastChildFill = true };
+        var predictDismissBtn = UiTheme.CreatePillButton("×", quiet: true);
+        predictDismissBtn.Padding = new Thickness(6, 1.5, 6, 1.5);
+        predictDismissBtn.FontSize = 11;
+        predictDismissBtn.ToolTip = "隐藏本次预测";
+        predictDismissBtn.Click += (_, _) => HidePredictionBar();
+        DockPanel.SetDock(predictDismissBtn, Dock.Right);
+        predictDock.Children.Add(predictDismissBtn);
+
+        var predictSendBtn = UiTheme.CreatePillButton("直接发", quiet: false, lagoon: true);
+        predictSendBtn.Padding = new Thickness(8, 2, 8, 2);
+        predictSendBtn.FontSize = 10.8;
+        predictSendBtn.Margin = new Thickness(6, 0, 4, 0);
+        predictSendBtn.ToolTip = "直接发送预测的下一句话";
+        predictSendBtn.Click += async (_, _) =>
+        {
+            string txt = _predictedPrompt.Trim();
+            if (string.IsNullOrEmpty(txt)) return;
+            HidePredictionBar();
+            _promptInput.Text = txt;
+            await SendCurrentAsync();
+        };
+        DockPanel.SetDock(predictSendBtn, Dock.Right);
+        predictDock.Children.Add(predictSendBtn);
+
+        var predictFillBtn = UiTheme.CreatePillButton("Tab 填入", quiet: true);
+        predictFillBtn.Padding = new Thickness(7, 2, 7, 2);
+        predictFillBtn.FontSize = 10.6;
+        predictFillBtn.Margin = new Thickness(6, 0, 0, 0);
+        predictFillBtn.ToolTip = "按 Tab 填入输入框，可修改后再发";
+        predictFillBtn.Click += (_, _) => AcceptPredictedPrompt();
+        DockPanel.SetDock(predictFillBtn, Dock.Right);
+        predictDock.Children.Add(predictFillBtn);
+
+        var predictBadge = new TextBlock
+        {
+            Text = "✦ 猜你想说",
+            FontSize = 10.8,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiTheme.Lagoon,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        DockPanel.SetDock(predictBadge, Dock.Left);
+        predictDock.Children.Add(predictBadge);
+
+        _predictText = new TextBlock
+        {
+            Text = "",
+            FontSize = 12.1,
+            Foreground = UiTheme.InkSecondary,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            Cursor = Cursors.Hand,
+            ToolTip = "点击或按 Tab 填入输入框",
+        };
+        _predictText.MouseLeftButtonUp += (_, _) => AcceptPredictedPrompt();
+        predictDock.Children.Add(_predictText);
+
+        _predictBar = new Border
+        {
+            Background = new SolidColorBrush(Color.FromArgb(145, 16, 22, 36)),
+            BorderBrush = new SolidColorBrush(Color.FromArgb(115, 56, 189, 248)),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(10, 5, 8, 5),
+            Margin = new Thickness(0, 0, 0, 7),
+            Visibility = Visibility.Collapsed,
+            Child = predictDock,
+        };
+        compStack.Children.Add(_predictBar);
+
         // Prompt Input with Starlight Placeholder
         var inputGrid = new Grid { Margin = new Thickness(0, 0, 0, 7) };
         _promptInput = new TextBox
@@ -1324,12 +1406,25 @@ public sealed class MainWindow : Window
         _promptInput.TextChanged += (_, _) =>
         {
             _promptPlaceholder.Visibility = string.IsNullOrEmpty(_promptInput.Text) ? Visibility.Visible : Visibility.Collapsed;
+            if (!string.IsNullOrEmpty(_promptInput.Text) && _predictBar.Visibility == Visibility.Visible)
+            {
+                _predictBar.Visibility = Visibility.Collapsed;
+            }
             RememberDraft();
             UpdateSendEnabled();
             RefreshPetMood();
         };
         _promptInput.PreviewKeyDown += async (_, e) =>
         {
+            if (e.Key == Key.Tab && Keyboard.Modifiers == ModifierKeys.None
+                && string.IsNullOrEmpty(_promptInput.Text)
+                && _predictBar.Visibility == Visibility.Visible
+                && !string.IsNullOrWhiteSpace(_predictedPrompt))
+            {
+                e.Handled = true;
+                AcceptPredictedPrompt();
+                return;
+            }
             if (e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control && CurrentView != "machine")
             {
                 if (Clipboard.ContainsImage())
@@ -1873,6 +1968,7 @@ public sealed class MainWindow : Window
         {
             await InitializeWorkbenchAsync();
             _pollTimer.Start();
+            MaybeOpenFirstRunOnboarding();
         };
         Closing += (_, e) =>
         {
@@ -3059,17 +3155,23 @@ public sealed class MainWindow : Window
         if (relayConnected)
         {
             _liveStatusDot.Fill = UiTheme.BrushHex("#10B981");
-            _liveStatusText.Text = "StarBot 在线 · 关机接力已连通";
+            _liveStatusText.Text = "远程已连";
+            _liveStatusDot.Visibility = Visibility.Visible;
+            _liveStatusText.Visibility = Visibility.Visible;
         }
         else if (relayEnabled)
         {
             _liveStatusDot.Fill = UiTheme.AmberText;
-            _liveStatusText.Text = "StarBot 在线 · 正在连接接力中枢";
+            _liveStatusText.Text = "远程重连中…";
+            _liveStatusDot.Visibility = Visibility.Visible;
+            _liveStatusText.Visibility = Visibility.Visible;
         }
         else
         {
-            _liveStatusDot.Fill = UiTheme.BrushHex("#10B981");
-            _liveStatusText.Text = "本地服务已就绪";
+            // 本机正常运行时保持极简留白，不堆砌「本地服务已就绪」等系统废话
+            _liveStatusDot.Visibility = Visibility.Collapsed;
+            _liveStatusText.Visibility = Visibility.Collapsed;
+            _liveStatusText.Text = "";
         }
     }
 
@@ -3126,19 +3228,19 @@ public sealed class MainWindow : Window
     {
         if (_cloudPcMode)
         {
-            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "收起云电脑", UiTheme.Emerald, UiTheme.Emerald, 12.5, 11.8, FontWeights.SemiBold);
+            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "收起电脑", UiTheme.Emerald, UiTheme.Emerald, 12.5, 11.8, FontWeights.SemiBold);
             _cloudPcTopBtn.Background = UiTheme.BrushHex("#122B22");
             _cloudPcTopBtn.BorderBrush = UiTheme.BrushHex("#28785C");
         }
         else if (_cloudPcOnline)
         {
-            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "云电脑", UiTheme.Emerald, UiTheme.Emerald, 12.5, 11.8, FontWeights.SemiBold);
+            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.Emerald, UiTheme.Emerald, 12.5, 11.8, FontWeights.SemiBold);
             _cloudPcTopBtn.Background = UiTheme.BrushHex("#10221C");
             _cloudPcTopBtn.BorderBrush = UiTheme.BrushHex("#1F5A46");
         }
         else
         {
-            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "云电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
+            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
             _cloudPcTopBtn.Background = Brushes.Transparent;
             _cloudPcTopBtn.BorderBrush = Brushes.Transparent;
         }
@@ -3226,6 +3328,12 @@ public sealed class MainWindow : Window
             RenderQueueBar();
             UpdateHeaderAndMentions();
             UpdateScopeUi();
+            VoiceWindow?.RefreshCallerIdentity();
+            HidePredictionBar();
+            if (CurrentView != "machine" && !IsCurrentRoomBusy() && _currentRun?["status"]?.GetValue<string>() is "done" or "partial")
+            {
+                _ = RefreshNextPredictionAsync();
+            }
             RenderMessages(animateStage: true);
             RenderContacts();
             if (!string.IsNullOrEmpty(_drawerKind)) RenderDrawer();
@@ -3664,31 +3772,136 @@ public sealed class MainWindow : Window
 
         if (_directoryTab == "private")
         {
-            // 语音通话与云电脑已统一收拢至顶栏右上角与顶部菜单，侧边栏彻底回归极简纯净的助手清单
+            // 主角叙事架构：顶部大骨架独立呈现「总管」主角卡；其余专业顾问统一收纳入可折叠「专业团队」抽屉，避免平铺喧宾夺主
+            JsonObject? leadRole = null;
+            var specialists = new List<JsonObject>();
             foreach (var item in _roles)
             {
                 if (item is not JsonObject r) continue;
                 string rid = r["id"]?.GetValue<string>() ?? "";
+                if (string.Equals(rid, "lead", StringComparison.OrdinalIgnoreCase)) leadRole = r;
+                else specialists.Add(r);
+            }
+
+            bool MatchesQuery(JsonObject r)
+            {
+                if (string.IsNullOrEmpty(q)) return true;
+                string rid = r["id"]?.GetValue<string>() ?? "";
                 string rName = r["name"]?.GetValue<string>() ?? rid;
                 string desc = FriendlyPartnerDesc(rid, r["description"]?.GetValue<string>() ?? "");
-                if (!string.IsNullOrEmpty(q) && !rName.ToLowerInvariant().Contains(q) && !desc.ToLowerInvariant().Contains(q))
-                    continue;
+                return rName.ToLowerInvariant().Contains(q) || desc.ToLowerInvariant().Contains(q);
+            }
 
-                string roomKey = "role:" + rid;
-                string snippet = LatestSnippetForRoom(roomKey) ?? desc;
-                bool active = CurrentView == roomKey;
-                bool running = _activeRuns.Any(a => a?["room"]?.GetValue<string>() == roomKey);
-                bool showSub = _showSidebarDescriptions || !string.IsNullOrEmpty(q);
+            if (leadRole != null && MatchesQuery(leadRole))
+            {
+                string leadName = leadRole["name"]?.GetValue<string>() ?? "总管";
+                bool leadActive = CurrentView == "role:lead";
+                bool leadRunning = _activeRuns.Any(a => a?["room"]?.GetValue<string>() == "role:lead");
+                string leadSub = leadRunning ? "正在处理任务…" : "你的主理助手";
+                _contactsList.Children.Add(CreateLeadHeroCard(
+                    leadRole["avatar"]?.GetValue<string>() ?? "lead",
+                    leadName,
+                    leadSub,
+                    leadActive,
+                    leadRunning,
+                    async () => await OpenConversationAsync("role:lead")));
+            }
 
-                _contactsList.Children.Add(CreateContactCard(
-                    r["avatar"]?.GetValue<string>() ?? rid,
-                    rName,
-                    snippet,
-                    active,
-                    running,
-                    async () => await OpenConversationAsync(roomKey),
-                    showSubtitle: showSub,
-                    editRoleId: rid));
+            var visibleSpecs = specialists.Where(MatchesQuery).ToList();
+            if (visibleSpecs.Count > 0)
+            {
+                bool showAllSpecs = _teamSectionExpanded || !string.IsNullOrEmpty(q);
+
+                // 可折叠「专业团队」抽屉头（带微缩头像群预览 + 数量 + 展开箭头）
+                var drawerHead = new Border
+                {
+                    Background = Brushes.Transparent,
+                    CornerRadius = new CornerRadius(9),
+                    Padding = new Thickness(9, 7, 9, 7),
+                    Margin = new Thickness(0, 4, 0, showAllSpecs ? 4 : 2),
+                    Cursor = Cursors.Hand,
+                    ToolTip = showAllSpecs ? "点击收起专业团队成员" : "点击展开全部专业团队成员",
+                };
+                drawerHead.MouseEnter += (_, _) => drawerHead.Background = UiTheme.BrushHex("#141722");
+                drawerHead.MouseLeave += (_, _) => drawerHead.Background = Brushes.Transparent;
+
+                var dhDock = new DockPanel();
+                var rightMeta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                // 3 颗小色点作为团队成员微缩预览
+                var dotColors = new[] { "#60A5FA", "#34D399", "#C084FC" };
+                for (int di = 0; di < Math.Min(3, visibleSpecs.Count); di++)
+                {
+                    rightMeta.Children.Add(new Ellipse
+                    {
+                        Width = 6.5,
+                        Height = 6.5,
+                        Fill = UiTheme.BrushHex(dotColors[di]),
+                        Stroke = UiTheme.LinenSidebar,
+                        StrokeThickness = 1,
+                        Margin = new Thickness(di == 0 ? 0 : -2, 0, 0, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                    });
+                }
+                rightMeta.Children.Add(new TextBlock
+                {
+                    Text = $"{visibleSpecs.Count}",
+                    FontSize = 10.6,
+                    Foreground = UiTheme.InkMuted,
+                    Margin = new Thickness(6, 0, 5, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                rightMeta.Children.Add(new TextBlock
+                {
+                    Text = showAllSpecs ? "▾" : "▸",
+                    FontSize = 11.5,
+                    Foreground = UiTheme.InkMuted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                DockPanel.SetDock(rightMeta, Dock.Right);
+                dhDock.Children.Add(rightMeta);
+
+                dhDock.Children.Add(new TextBlock
+                {
+                    Text = "专业团队",
+                    FontSize = 11.6,
+                    FontWeight = FontWeights.Medium,
+                    Foreground = showAllSpecs ? UiTheme.InkSecondary : UiTheme.InkMuted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                drawerHead.Child = dhDock;
+                drawerHead.MouseLeftButtonUp += (_, _) =>
+                {
+                    _teamSectionExpanded = !_teamSectionExpanded;
+                    RenderContacts();
+                };
+                _contactsList.Children.Add(drawerHead);
+
+                foreach (var r in visibleSpecs)
+                {
+                    string rid = r["id"]?.GetValue<string>() ?? "";
+                    string roomKey = "role:" + rid;
+                    bool active = CurrentView == roomKey;
+                    bool running = _activeRuns.Any(a => a?["room"]?.GetValue<string>() == roomKey);
+                    // 收起状态下仅保留当前正在对话或运行中的那位专员，避免丢失上下文
+                    if (!showAllSpecs && !active && !running) continue;
+
+                    string rName = r["name"]?.GetValue<string>() ?? rid;
+                    string desc = FriendlyPartnerDesc(rid, r["description"]?.GetValue<string>() ?? "");
+                    string snippet = LatestSnippetForRoom(roomKey) ?? desc;
+                    bool showSub = _showSidebarDescriptions || !string.IsNullOrEmpty(q);
+
+                    var specCard = CreateContactCard(
+                        r["avatar"]?.GetValue<string>() ?? rid,
+                        rName,
+                        snippet,
+                        active,
+                        running,
+                        async () => await OpenConversationAsync(roomKey),
+                        showSubtitle: showSub,
+                        editRoleId: rid);
+                    specCard.Margin = new Thickness(6, 0, 0, 2);
+                    _contactsList.Children.Add(specCard);
+                }
             }
         }
         else
@@ -3942,6 +4155,155 @@ public sealed class MainWindow : Window
             });
         }
         dock.Children.Add(sp);
+        card.Child = dock;
+        card.UseLayoutRounding = true;
+        card.SnapsToDevicePixels = true;
+        card.MouseLeftButtonUp += async (_, _) => await onSelect();
+        return card;
+    }
+
+    /// <summary>
+    /// 左侧栏顶部「总管」主角大卡：独立大骨架、42px 专属星穹机甲 Bot 头像、柔和深蓝镜面边框，确立主叙事视觉中心。
+    /// </summary>
+    private Border CreateLeadHeroCard(
+        string avatarKey,
+        string name,
+        string subtitle,
+        bool selected,
+        bool running,
+        Func<Task> onSelect)
+    {
+        Brush normalBg = selected
+            ? new LinearGradientBrush(
+                (Color)ColorConverter.ConvertFromString("#182136"),
+                (Color)ColorConverter.ConvertFromString("#111624"),
+                135)
+            : UiTheme.BrushHex("#11141E");
+        Brush hoverBg = selected
+            ? new LinearGradientBrush(
+                (Color)ColorConverter.ConvertFromString("#1C2740"),
+                (Color)ColorConverter.ConvertFromString("#141A2A"),
+                135)
+            : UiTheme.BrushHex("#161B29");
+
+        var card = new Border
+        {
+            Background = normalBg,
+            BorderBrush = selected ? UiTheme.BrushHex("#3E588F") : UiTheme.BrushHex("#212738"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(11, 11, 10, 11),
+            Margin = new Thickness(0, 2, 0, 8),
+            Cursor = Cursors.Hand,
+        };
+        card.MouseEnter += (_, _) => card.Background = hoverBg;
+        card.MouseLeave += (_, _) => card.Background = normalBg;
+
+        var dock = new DockPanel();
+        if (selected)
+        {
+            var bar = new Border
+            {
+                Width = 3,
+                Height = 28,
+                CornerRadius = new CornerRadius(2),
+                Background = new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#7DD3FC"),
+                    (Color)ColorConverter.ConvertFromString("#818CF8"),
+                    90),
+                Margin = new Thickness(0, 0, 9, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DockPanel.SetDock(bar, Dock.Left);
+            dock.Children.Add(bar);
+        }
+
+        var av = new AvatarControl(avatarKey, 42)
+        {
+            Margin = new Thickness(0, 0, 11, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DockPanel.SetDock(av, Dock.Left);
+        dock.Children.Add(av);
+
+        var moreBtn = new Border
+        {
+            Width = 24,
+            Height = 24,
+            CornerRadius = new CornerRadius(7),
+            Background = Brushes.Transparent,
+            VerticalAlignment = VerticalAlignment.Center,
+            Opacity = 0,
+            Cursor = Cursors.Hand,
+            ToolTip = "总管快捷操作",
+            Child = UiTheme.CreateVectorIcon("dots", UiTheme.InkMuted, 12.5),
+        };
+        moreBtn.MouseEnter += (_, _) => moreBtn.Background = UiTheme.BrushHex("#25304A");
+        moreBtn.MouseLeave += (_, _) => moreBtn.Background = Brushes.Transparent;
+        moreBtn.MouseLeftButtonUp += (_, e) =>
+        {
+            e.Handled = true;
+            var cm = new ContextMenu { Background = UiTheme.CardWhite, Foreground = UiTheme.InkPrimary, BorderBrush = UiTheme.LineStrong };
+            var miNew = new MenuItem { Header = "开启新话题", Foreground = UiTheme.InkPrimary };
+            miNew.Click += async (_, _) => { await OpenConversationAsync("role:lead"); await ChangeSessionAsync("new"); };
+            var miEdit = new MenuItem { Header = "自定义总管人设与模型…", Foreground = UiTheme.InkPrimary };
+            miEdit.Click += (_, _) => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: "lead");
+            cm.Items.Add(miNew);
+            cm.Items.Add(miEdit);
+            cm.PlacementTarget = moreBtn;
+            cm.IsOpen = true;
+        };
+        card.MouseEnter += (_, _) => UiMotion.AnimateOpacity(moreBtn, 1.0, 120);
+        card.MouseLeave += (_, _) => UiMotion.AnimateOpacity(moreBtn, 0.0, 140);
+        DockPanel.SetDock(moreBtn, Dock.Right);
+        dock.Children.Add(moreBtn);
+
+        var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        titleRow.Children.Add(new TextBlock
+        {
+            Text = name,
+            FontSize = 14.8,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiTheme.InkPrimary,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        var leadTag = new Border
+        {
+            Background = UiTheme.BrushHex("#1B2845"),
+            BorderBrush = UiTheme.BrushHex("#2E4678"),
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(5.5, 1, 5.5, 1),
+            Margin = new Thickness(7, 0, 0, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new TextBlock { Text = "主理", FontSize = 9.8, FontWeight = FontWeights.Medium, Foreground = UiTheme.BrushHex("#93C5FD") },
+        };
+        titleRow.Children.Add(leadTag);
+        info.Children.Add(titleRow);
+
+        var subRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3.5, 0, 0) };
+        if (running)
+        {
+            subRow.Children.Add(new Ellipse
+            {
+                Width = 6,
+                Height = 6,
+                Fill = UiTheme.Emerald,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 5, 0),
+            });
+        }
+        subRow.Children.Add(new TextBlock
+        {
+            Text = subtitle,
+            FontSize = 11.2,
+            Foreground = running ? UiTheme.BrushHex("#6EE7B7") : UiTheme.InkMuted,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        info.Children.Add(subRow);
+
+        dock.Children.Add(info);
         card.Child = dock;
         card.UseLayoutRounding = true;
         card.SnapsToDevicePixels = true;
@@ -5468,21 +5830,35 @@ public sealed class MainWindow : Window
             Margin = new Thickness(8, 32, 8, 12),
         };
 
-        // 1. 顶部中央：56px 实时视线追踪 GrokBot 陶瓷头像 + 克制状态胶囊（点击直达子智能体调度设置）
-        var heroAvatar = new AvatarControl(cardAvatarKey, 56)
+        // 1. 顶部中央：主角大尺寸实时视线追踪 Bot 头像（总管 72px 配光晕底座，其余 60px）
+        bool isLeadHero = avKind == "lead";
+        double heroAvSize = isLeadHero ? 72 : 60;
+        var heroAvatar = new AvatarControl(cardAvatarKey, heroAvSize)
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 14),
+            VerticalAlignment = VerticalAlignment.Center,
         };
         UiMotion.AttachSpring(heroAvatar, 1.07, 0.94);
-        wrapper.Children.Add(heroAvatar);
+        var heroHaloWrap = new Border
+        {
+            Width = heroAvSize + 14,
+            Height = heroAvSize + 14,
+            CornerRadius = new CornerRadius((heroAvSize + 14) * 0.30),
+            Background = isLeadHero
+                ? new RadialGradientBrush(Color.FromArgb(60, 56, 189, 248), Color.FromArgb(0, 56, 189, 248))
+                : Brushes.Transparent,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 14),
+            Child = heroAvatar,
+        };
+        wrapper.Children.Add(heroHaloWrap);
 
         wrapper.Children.Add(new TextBlock
         {
             Text = CurrentView == "machine"
-                ? "本地工作目录工具"
+                ? "本机目录工具"
                 : CurrentView.StartsWith("group:")
-                    ? $"协作群聊 · {_stageTitle.Text}"
+                    ? _stageTitle.Text
                     : "今天想一起处理什么？",
             FontSize = 26,
             FontWeight = FontWeights.SemiBold,
@@ -5494,8 +5870,8 @@ public sealed class MainWindow : Window
         string activeModelTag = activeRoleObj?["model"]?.GetValue<string>() ?? "gemini-4-neon";
         string subMode = _subagentConfig["mode"]?.GetValue<string>() ?? "high";
         int subConc = _subagentConfig["max_concurrency"]?.GetValue<int>() ?? 6;
-        string subHint = subMode == "off" ? "单模型直出" : $"子智能体并行 · {subConc} 路";
-        string cpcHint = _cloudPcOnline ? "  ·  云电脑已融合" : "";
+        string subHint = subMode == "off" ? "单模型直出" : $"并行 {subConc} 路";
+        string cpcHint = _cloudPcOnline ? "  ·  Bot 的电脑在线" : "";
         var kickerRow = new StackPanel
         {
             Orientation = Orientation.Horizontal,
@@ -5543,12 +5919,12 @@ public sealed class MainWindow : Window
 
         var proMissions = new[]
         {
-            ("code", "代码审查与重构", "定位真实缺陷与边界风险，精准编辑并自动留存可回滚 Diff", "#A78BFA", "请帮我检查工作区核心代码的问题与潜在风险，并给出清晰的修复建议："),
-            ("globe", "多源深度调研", "并行派出子智能体检索多方资料，输出结构化对比与结论", "#60A5FA", "请帮我并发调研并横向对比以下主题的核心方案、优缺点与注意事项："),
-            ("image", "生成视觉配图", "调用内置图片生成引擎创作海报与设计图，聊天内高清预览", "#34D399", "请帮我生成一张高质感的概念设计图，主题是："),
+            ("code", "代码审查", "定位真实缺陷与边界风险，修改前自动留存可回滚快照", "#A78BFA", "请帮我检查工作区核心代码的问题与潜在风险，并给出清晰的修复建议："),
+            ("globe", "深度调研", "派出多路子智能体检索资料，输出结构化对比与结论", "#60A5FA", "请帮我并发调研并横向对比以下主题的核心方案、优缺点与注意事项："),
+            ("image", "视觉生图", "创作概念设计图与海报，聊天内直接高清预览与保存", "#34D399", "请帮我生成一张高质感的概念设计图，主题是："),
             _cloudPcConfigured
-                ? ("monitor", "操控我的云电脑", "直接指挥当前助手查看云桌面、打开网页或后台持续运行软件", "#FBBF24", "请帮我查看云电脑当前桌面画面，并在云电脑上帮我处理以下任务：")
-                : ("monitor", "后台网页与自动化", "静默后台操作真实浏览器抓取信息，或自动化执行工作流", "#FBBF24", "请帮我后台打开目标网页，读取页面内容并整理出关键信息："),
+                ? ("monitor", "Bot 的电脑", "让助手直接查看云端桌面、操作软件或在浏览器执行任务", "#FBBF24", "请帮我查看 Bot 的电脑当前画面，并在电脑上帮我处理以下任务：")
+                : ("monitor", "网页自动化", "静默后台操作浏览器读取网页信息或执行定时流程", "#FBBF24", "请帮我后台打开目标网页，读取页面内容并整理出关键信息："),
         };
 
         foreach (var (iconKey, title, sub, accentHex, fillText) in proMissions)
@@ -6392,10 +6768,41 @@ public sealed class MainWindow : Window
                     var artGallery = BuildArtifactGallery(runId, run["artifacts"]?.AsArray());
                     if (artGallery != null) cardStack.Children.Add(artGallery);
 
-                    // Action CTAs: Copy (仅成功回复展示，绝不为报错卡片显示“复制回复”) / Retry / Enable Computer Use / Deliverable
-                    var ctaRow = new WrapPanel { Margin = new Thickness(0, 10, 0, 0), Opacity = 0.0 };
-                    replyRow.MouseEnter += (_, _) => UiMotion.AnimateOpacity(ctaRow, 1.0, 140);
-                    replyRow.MouseLeave += (_, _) => UiMotion.AnimateOpacity(ctaRow, 0.0, 180);
+                    // Action CTAs: 报错卡片默认常显救援按钮（无需悬停才出现），正常回复悬停轻柔浮现
+                    var ctaRow = new WrapPanel { Margin = new Thickness(0, 10, 0, 0), Opacity = isErrCard ? 1.0 : 0.0 };
+                    if (!isErrCard)
+                    {
+                        replyRow.MouseEnter += (_, _) => UiMotion.AnimateOpacity(ctaRow, 1.0, 140);
+                        replyRow.MouseLeave += (_, _) => UiMotion.AnimateOpacity(ctaRow, 0.0, 180);
+                    }
+                    bool isMissingEngineErr = isErrCard && (
+                        error.Contains("找不到", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("Antigravity", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("Codex", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("CLI", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("API Key", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("密钥", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("未配置", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("401", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase));
+                    if (isMissingEngineErr)
+                    {
+                        cardStack.Children.Add(new TextBlock
+                        {
+                            Text = "提示：这台电脑尚未连接可用的 AI 大脑。点下方按钮 1 分钟填个免费 Key 或接入本机模型，配置完会自动帮你重发刚才的话。",
+                            FontSize = 11.8,
+                            Foreground = UiTheme.InkSecondary,
+                            TextWrapping = TextWrapping.Wrap,
+                            Margin = new Thickness(0, 8, 0, 2),
+                        });
+                        var setupBrainBtn = UiTheme.CreatePillButton("一键接入 AI 大脑（1 分钟）→", primary: true);
+                        setupBrainBtn.Padding = new Thickness(13, 5.5, 13, 5.5);
+                        setupBrainBtn.FontSize = 12;
+                        setupBrainBtn.Margin = new Thickness(0, 0, 8, 0);
+                        var capErrRun = run;
+                        setupBrainBtn.Click += (_, _) => OpenOnboardingWizard(initialStep: 1, retryRun: capErrRun);
+                        ctaRow.Children.Add(setupBrainBtn);
+                    }
                     if (status != "running" && string.IsNullOrEmpty(error) && !string.IsNullOrWhiteSpace(bodyText))
                     {
                         var copyReplyChip = CreateCopyActionChip("复制回复", bodyText);
@@ -7264,14 +7671,69 @@ public sealed class MainWindow : Window
     private void RenderMeterUsagePane()
     {
         _meterUsagePane.Children.Clear();
+
+        // 若当前选中的最后一轮尚未加载含 usage 的完整详情（/api/runs 列表精简对象不含 usage），自动异步补拉一次
+        string? latestRunId = _currentRun?["id"]?.GetValue<string>();
+        bool hasUsageObj = _currentRun?["usage"] is JsonObject;
+        if (!string.IsNullOrEmpty(latestRunId) && !hasUsageObj && !_usageFetchingForHud)
+        {
+            _ = FetchUsageForCurrentRunAsync(latestRunId);
+        }
+
         var usage = _currentRun?["usage"]?.AsObject();
         var totals = usage?["totals"]?.AsObject();
+        var metrics = usage?["metrics"]?.AsObject();
         int calls = usage?["calls"]?.GetValue<int>() ?? 0;
+        bool isEstimated = usage?["estimated"]?.GetValue<bool>() ?? false;
 
-        string Fmt(string key) => totals?[key] != null ? $"{totals[key]!.GetValue<long>():N0}" : "—";
-        string hitRate = usage?["cache_hit_rate"] != null
-            ? $"{usage["cache_hit_rate"]!.GetValue<double>() * 100:F1}%"
-            : "—";
+        long? ReadCount(string totalKey, string metricKey)
+        {
+            if (totals?[totalKey] != null) return totals[totalKey]!.GetValue<long>();
+            if (metrics?[metricKey]?["value"] != null) return metrics[metricKey]!["value"]!.GetValue<long>();
+            return null;
+        }
+        string FmtCount(string totalKey, string metricKey)
+        {
+            var v = ReadCount(totalKey, metricKey);
+            return v.HasValue ? $"{v.Value:N0}" : "—";
+        }
+
+        string hitRate = "—";
+        if (usage?["cache_hit_rate"] != null)
+        {
+            hitRate = $"{usage["cache_hit_rate"]!.GetValue<double>() * 100.0:F1}%";
+        }
+        else if (usage?["hit_rate"] != null)
+        {
+            hitRate = $"{usage["hit_rate"]!.GetValue<double>():F1}%";
+        }
+
+        // 顶部来源与模型摘要胶囊
+        if (calls > 0)
+        {
+            var headRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
+            var modeTag = UiTheme.CreateBadge(
+                isEstimated ? "字符估算" : "真实用量",
+                isEstimated ? UiTheme.BrushHex("#241E36") : UiTheme.BrushHex("#102926"),
+                isEstimated ? UiTheme.BrushHex("#C4B5FD") : UiTheme.BrushHex("#6EE7B7"));
+            headRow.Children.Add(modeTag);
+
+            long? totalTok = totals?["total_tokens"]?.GetValue<long>();
+            if (totalTok.HasValue && totalTok.Value > 0)
+            {
+                var sumTb = new TextBlock
+                {
+                    Text = $"本轮合计 {totalTok.Value:N0} Token",
+                    FontSize = 11.2,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = UiTheme.InkPrimary,
+                    VerticalAlignment = VerticalAlignment.Center,
+                };
+                DockPanel.SetDock(sumTb, Dock.Right);
+                headRow.Children.Add(sumTb);
+            }
+            _meterUsagePane.Children.Add(headRow);
+        }
 
         var grid = new UniformGrid { Columns = 3, Margin = new Thickness(0, 2, 0, 8) };
         void AddStat(string k, string v)
@@ -7289,19 +7751,164 @@ public sealed class MainWindow : Window
             b.Child = s;
             grid.Children.Add(b);
         }
-        AddStat("输入 Token", Fmt("input_tokens"));
-        AddStat("输出 Token", Fmt("output_tokens"));
+        AddStat("输入 Token", FmtCount("input_tokens", "input"));
+        AddStat("输出 Token", FmtCount("output_tokens", "output"));
         AddStat("缓存命中率", hitRate);
-        AddStat("缓存读取", Fmt("cache_read_tokens"));
-        AddStat("缓存写入", Fmt("cache_write_tokens"));
+        AddStat("缓存读取", FmtCount("cache_read_tokens", "read"));
+        AddStat("思考 Token", FmtCount("thought_tokens", "thought"));
         AddStat("模型调用数", calls > 0 ? $"{calls} 次" : "—");
         _meterUsagePane.Children.Add(grid);
+
+        // 按角色/模型明细
+        if (usage?["per_role"] is JsonObject perRole && perRole.Count > 0)
+        {
+            var roleBox = new StackPanel { Margin = new Thickness(2, 0, 2, 8) };
+            foreach (var kv in perRole)
+            {
+                if (kv.Value is not JsonObject ro) continue;
+                var rt = ro["totals"]?.AsObject();
+                long rin = rt?["input_tokens"]?.GetValue<long>() ?? 0;
+                long rout = rt?["output_tokens"]?.GetValue<long>() ?? 0;
+                string modelName = "";
+                if (ro["models"] is JsonArray ma && ma.Count > 0)
+                {
+                    modelName = ma[0]?["model"]?.GetValue<string>() ?? "";
+                }
+                string roleLabel = FriendlyRoleName(kv.Key);
+                string tag = string.IsNullOrEmpty(modelName) ? roleLabel : $"{roleLabel} · {modelName}";
+                roleBox.Children.Add(new TextBlock
+                {
+                    Text = $"• {tag}：输入 {rin:N0} / 输出 {rout:N0}",
+                    FontSize = 10.8,
+                    Foreground = UiTheme.InkSecondary,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                    Margin = new Thickness(0, 1, 0, 1),
+                });
+            }
+            if (roleBox.Children.Count > 0) _meterUsagePane.Children.Add(roleBox);
+        }
+
+        // 本会话累计用量总览
+        if (_currentRun?["session_usage"] is JsonObject sessUsage && (sessUsage["calls"]?.GetValue<int>() ?? 0) > 0)
+        {
+            var st = sessUsage["totals"]?.AsObject();
+            long sIn = st?["input_tokens"]?.GetValue<long>() ?? 0;
+            long sOut = st?["output_tokens"]?.GetValue<long>() ?? 0;
+            long sRead = st?["cache_read_tokens"]?.GetValue<long>() ?? 0;
+            int sCalls = sessUsage["calls"]?.GetValue<int>() ?? 0;
+            var sessCard = new Border
+            {
+                Background = UiTheme.BrushHex("#111521"),
+                BorderBrush = UiTheme.BrushHex("#242C40"),
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(9),
+                Padding = new Thickness(9, 6, 9, 6),
+                Margin = new Thickness(2, 0, 2, 6),
+                Child = new TextBlock
+                {
+                    Text = $"本会话累计（{sCalls} 次调用）：输入 {sIn:N0} · 输出 {sOut:N0} · 缓存读 {sRead:N0}",
+                    FontSize = 10.8,
+                    Foreground = UiTheme.BrushHex("#93C5FD"),
+                    TextWrapping = TextWrapping.Wrap,
+                },
+            };
+            _meterUsagePane.Children.Add(sessCard);
+        }
+
         _meterUsagePane.Children.Add(new TextBlock
         {
-            Text = calls > 0 ? "展示当前会话最后一轮真实接口上报的 Token 统计。" : "发送消息后自动汇总本轮 Token 与缓存命中率。",
-            FontSize = 11,
-            Foreground = UiTheme.InkSecondary,
+            Text = calls > 0
+                ? (isEstimated
+                    ? "该接口未返回精确计数，已按正文字符自动估算。"
+                    : "统计自本轮模型真实返回的 Token 用量。")
+                : (_usageFetchingForHud ? "正在读取本轮用量…" : "发送消息后自动汇总本轮 Token 用量。"),
+            FontSize = 10.8,
+            Foreground = UiTheme.InkMuted,
+            TextWrapping = TextWrapping.Wrap,
         });
+    }
+
+    private async Task FetchUsageForCurrentRunAsync(string runId)
+    {
+        _usageFetchingForHud = true;
+        try
+        {
+            var full = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(runId)}");
+            if (_currentRun?["id"]?.GetValue<string>() == runId)
+            {
+                _currentRun = full;
+                int idx = _conversationRuns.FindIndex(r => r["id"]?.GetValue<string>() == runId);
+                if (idx >= 0) _conversationRuns[idx] = full;
+            }
+        }
+        catch { }
+        finally
+        {
+            _usageFetchingForHud = false;
+            if (_meterPopup.IsOpen && !_meterShowModel)
+            {
+                Dispatcher.Invoke(RenderMeterUsagePane);
+            }
+        }
+    }
+
+    private string FriendlyRoleName(string roleId)
+    {
+        var hit = _roles.OfType<JsonObject>()
+            .FirstOrDefault(r => string.Equals(r["id"]?.GetValue<string>(), roleId, StringComparison.OrdinalIgnoreCase));
+        return hit?["name"]?.GetValue<string>() ?? roleId;
+    }
+
+    private void HidePredictionBar()
+    {
+        _predictedPrompt = "";
+        _predictText.Text = "";
+        _predictBar.Visibility = Visibility.Collapsed;
+    }
+
+    private void AcceptPredictedPrompt()
+    {
+        string txt = _predictedPrompt.Trim();
+        if (string.IsNullOrEmpty(txt)) return;
+        HidePredictionBar();
+        _promptInput.Text = txt;
+        _promptInput.Focus();
+        _promptInput.CaretIndex = _promptInput.Text.Length;
+    }
+
+    private async Task RefreshNextPredictionAsync()
+    {
+        if (CurrentView == "machine" || IsCurrentRoomBusy()) return;
+        int myGen = ++_predictGen;
+        string room = CurrentView;
+        string session = CurrentSession;
+        string runId = _currentRun?["id"]?.GetValue<string>() ?? "";
+        if (!string.IsNullOrEmpty(runId) && runId == _predictedRunId && !string.IsNullOrEmpty(_predictedPrompt))
+        {
+            if (string.IsNullOrEmpty(_promptInput.Text)) _predictBar.Visibility = Visibility.Visible;
+            return;
+        }
+        try
+        {
+            var res = await Engine.GetAsync($"/api/predict-next?room={Uri.EscapeDataString(room)}&session={Uri.EscapeDataString(session)}");
+            if (myGen != _predictGen || CurrentView != room || CurrentSession != session) return;
+            if (!string.IsNullOrEmpty(_promptInput.Text) || IsCurrentRoomBusy()) return;
+            string suggestion = (res["text"]?.GetValue<string>() ?? "").Trim();
+            string resRunId = res["run_id"]?.GetValue<string>() ?? runId;
+            if (string.IsNullOrEmpty(suggestion))
+            {
+                HidePredictionBar();
+                return;
+            }
+            _predictedPrompt = suggestion;
+            _predictedRunId = resRunId;
+            _predictText.Text = suggestion;
+            _predictBar.Visibility = Visibility.Visible;
+        }
+        catch
+        {
+            if (myGen == _predictGen) HidePredictionBar();
+        }
     }
 
     private void RenderMeterModelInstantThenRefresh()
@@ -8801,6 +9408,16 @@ public sealed class MainWindow : Window
                 {
                     _pollTimer.Interval = TimeSpan.FromMilliseconds(_queuedByConv.Count > 0 ? 180 : 1300);
                     await RefreshSidebarAsync();
+                    if (_meterPopup.IsOpen && !_meterShowModel) RenderMeterUsagePane();
+                    if (CurrentView != "machine" && _queuedByConv.Count == 0 && _currentRun?["status"]?.GetValue<string>() is "done" or "partial")
+                    {
+                        _ = Task.Run(async () =>
+                        {
+                            // 给后台记忆/预测线程 900ms 写入缓存，随后轻量拉取展示
+                            await Task.Delay(900);
+                            Dispatcher.Invoke(() => { _ = RefreshNextPredictionAsync(); });
+                        });
+                    }
                 }
             }
 
@@ -8999,6 +9616,69 @@ public sealed class MainWindow : Window
         }
     }
 
+    private void MaybeOpenFirstRunOnboarding()
+    {
+        if (_isAutoTest) return;
+        if (OnboardingWizardDialog.HasCompletedBefore(Engine.DataDir)) return;
+
+        // 智能判断当前电脑是否已具备可用 AI 大脑：若总管所配引擎在本机缺失且无已导入订阅，则自动弹出新手引导
+        var lead = FindRole("lead");
+        string prov = (lead?["provider"]?.GetValue<string>() ?? "acp").Trim().ToLowerInvariant();
+        bool leadKeyReady = lead?["key_configured"]?.GetValue<bool>() ?? false;
+        bool anyPresetReady = _apiPresets.OfType<JsonObject>().Any(p => p["key_configured"]?.GetValue<bool>() == true);
+
+        bool leadUsable = prov switch
+        {
+            "acp" => OnboardingWizardDialog.IsCliInstalled("antigravity", "agy"),
+            "codex" => OnboardingWizardDialog.IsCliInstalled("codex"),
+            "ollama" or "lmstudio" or "llamacpp" or "opencode_serve" or "bundled" => true,
+            "openai" or "grok" or "opencode" => leadKeyReady,
+            _ => false,
+        };
+
+        if (!leadUsable && !anyPresetReady)
+        {
+            Dispatcher.BeginInvoke(new Action(() => OpenOnboardingWizard(initialStep: 0)), DispatcherPriority.ApplicationIdle);
+        }
+    }
+
+    public void OpenOnboardingWizard(int initialStep = 0, JsonObject? retryRun = null)
+    {
+        var dlg = new OnboardingWizardDialog(Engine, _apiPresets, Engine.DataDir, initialStep) { Owner = this };
+        ShowModalWithDepth(dlg);
+        if (dlg.ConnectedSuccessfully)
+        {
+            if (dlg.UpdatedRoles != null) _roles = dlg.UpdatedRoles;
+            _ = RefreshSettingsAndPresetsAfterOnboardingAsync(dlg.StarterPromptToSend, retryRun);
+        }
+    }
+
+    private async Task RefreshSettingsAndPresetsAfterOnboardingAsync(string? starterPrompt, JsonObject? retryRun)
+    {
+        try
+        {
+            var settings = await Engine.GetAsync("/api/settings");
+            if (settings["roles"] is JsonArray rr) _roles = rr;
+            if (settings["api_presets"] is JsonArray ap) _apiPresets = ap;
+        }
+        catch { }
+
+        UpdateHeaderAndMentions();
+        RenderContacts();
+        if (_conversationRuns.Count == 0) RenderMessages();
+        ShowNotice("AI 大脑已接入并同步给总管与全部团队成员。", "success");
+
+        if (retryRun != null)
+        {
+            await RegenerateRunAsync(retryRun);
+        }
+        else if (!string.IsNullOrWhiteSpace(starterPrompt))
+        {
+            _promptInput.Text = starterPrompt;
+            await SendCurrentAsync();
+        }
+    }
+
     public async Task OpenVoiceStudioAsync()
     {
         bool firstCreate = VoiceWindow == null;
@@ -9028,7 +9708,7 @@ public sealed class MainWindow : Window
 
     private void OpenMemoryBook()
     {
-        var dlg = new MemoryBookDialog(Engine);
+        var dlg = new MemoryBookDialog(Engine, CurrentView, CurrentSession);
         ShowModalWithDepth(dlg);
     }
 
@@ -9309,8 +9989,126 @@ public sealed class MainWindow : Window
         cm.IsOpen = true;
     }
 
+    private VoiceCallerProfile ResolveVoiceCallerProfile()
+    {
+        return Dispatcher.CheckAccess()
+            ? ResolveVoiceCallerProfileOnUi()
+            : Dispatcher.Invoke(ResolveVoiceCallerProfileOnUi);
+    }
+
+    private VoiceCallerProfile ResolveVoiceCallerProfileOnUi()
+    {
+        string targetRoom = CurrentView.StartsWith("role:") ? CurrentView : "role:lead";
+        string roleId = targetRoom.Length > 5 ? targetRoom[5..] : "lead";
+        var roleObj = _roles.OfType<JsonObject>()
+            .FirstOrDefault(r => string.Equals(r["id"]?.GetValue<string>(), roleId, StringComparison.OrdinalIgnoreCase))
+            ?? _roles.OfType<JsonObject>().FirstOrDefault(r => string.Equals(r["id"]?.GetValue<string>(), "lead", StringComparison.OrdinalIgnoreCase));
+
+        string resolvedId = roleObj?["id"]?.GetValue<string>() ?? "lead";
+        string displayName = roleObj?["name"]?.GetValue<string>() ?? "总管";
+        string avatarId = roleObj?["avatar"]?.GetValue<string>() ?? resolvedId;
+        string modelLabel = roleObj?["model"]?.GetValue<string>() ?? "";
+        if (string.IsNullOrWhiteSpace(modelLabel))
+        {
+            modelLabel = roleObj?["provider"]?.GetValue<string>() ?? "";
+        }
+        return new VoiceCallerProfile(
+            Room: $"role:{resolvedId}",
+            RoleId: resolvedId,
+            DisplayName: displayName,
+            AvatarId: avatarId,
+            ModelLabel: modelLabel,
+            SessionId: CurrentSession);
+    }
+
+    private async Task<VoiceTurnLaunchResult> SubmitNativeVoiceTurnAsync(VoiceCallerProfile caller, string text, bool interrupt)
+    {
+        Task<VoiceTurnLaunchResult> innerTask = Dispatcher.CheckAccess()
+            ? SubmitNativeVoiceTurnOnUiAsync(caller, text, interrupt)
+            : await Dispatcher.InvokeAsync(() => SubmitNativeVoiceTurnOnUiAsync(caller, text, interrupt));
+        return await innerTask;
+    }
+
+    private async Task<VoiceTurnLaunchResult> SubmitNativeVoiceTurnOnUiAsync(VoiceCallerProfile caller, string text, bool interrupt)
+    {
+        if (CurrentView != caller.Room)
+        {
+            await OpenConversationAsync(caller.Room);
+        }
+
+        // 若当前有上一轮仍在运行且允许插话打断，先快速停止并等待槽位释放
+        if (interrupt && IsCurrentRoomBusy())
+        {
+            string? activeId = _conversationRuns.LastOrDefault(r =>
+                (r["epoch"]?.GetValue<int>() ?? 0) == CurrentEpoch
+                && (r["status"]?.GetValue<string>() is "running" or "waiting_pc"))?["id"]?.GetValue<string>();
+            if (!string.IsNullOrEmpty(activeId))
+            {
+                try { await Engine.PostAsync("/api/cancel", new JsonObject { ["run_id"] = activeId }); } catch { }
+                for (int i = 0; i < 16; i++)
+                {
+                    await Task.Delay(80);
+                    try
+                    {
+                        var st = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(activeId)}");
+                        if (st["status"]?.GetValue<string>() is not ("running" or "waiting_pc")) break;
+                    }
+                    catch { break; }
+                }
+            }
+        }
+
+        string? prevId = _conversationRuns.LastOrDefault(r =>
+            (r["epoch"]?.GetValue<int>() ?? 0) == CurrentEpoch
+            && (r["status"]?.GetValue<string>() is "done" or "partial"))?["id"]?.GetValue<string>();
+
+        var payload = new JsonObject
+        {
+            ["request_id"] = "vreq_" + Guid.NewGuid().ToString("N"),
+            ["mode"] = "chat",
+            ["room"] = caller.Room,
+            ["role"] = caller.RoleId,
+            ["session"] = CurrentSession,
+            ["epoch"] = CurrentEpoch,
+            ["runtime"] = "configured",
+            ["local"] = _localModelCheck.IsChecked == true,
+            ["allow_cloud_tools"] = _cloudToolsCheck.IsChecked == true || _computerUseEnabled,
+            ["allow_workspace_edits"] = _allowEditsCheck.IsChecked == true || _computerUseEnabled,
+            ["web_search"] = _webSearchEnabled && _localModelCheck.IsChecked != true,
+            ["computer_use"] = _computerUseEnabled,
+            ["lead_routing"] = caller.Room == "role:lead",
+            ["voice_mode"] = true,
+            ["prompt"] = text,
+        };
+        if (!string.IsNullOrEmpty(prevId))
+        {
+            payload["previous"] = prevId;
+        }
+
+        _starfield.TriggerWarp(0.85);
+        JsonObject res;
+        try
+        {
+            res = await Engine.PostAsync("/api/runs", payload);
+        }
+        catch (Exception ex) when (ex.Message.Contains("上一回合包含本机工具结果"))
+        {
+            payload["allow_cloud_tools"] = true;
+            res = await Engine.PostAsync("/api/runs", payload);
+        }
+
+        string runId = res["id"]?.GetValue<string>() ?? "";
+        if (!string.IsNullOrEmpty(runId))
+        {
+            await AttachNewlyStartedRunAsync(runId);
+        }
+        return new VoiceTurnLaunchResult(runId, caller.RoleId, caller.DisplayName);
+    }
+
     private async Task PersistLastVoiceSummaryAsync()
     {
+        // 原生主管直连模式中每一轮都直接发生在真实聊天流里，不再生成割裂的「会议记录/通话纪要」
+        if (!VoiceEngine.ShouldPersistCallSummary) return;
         var (durSec, lines) = VoiceEngine.ConsumeCallRecord();
         if (lines.Count == 0) return;
         try
@@ -9554,6 +10352,7 @@ public sealed class MainWindow : Window
             cm.Items.Add(Item("设置中心…", () => OpenUnifiedSettings("general"), "Ctrl+,"));
             cm.Items.Add(Item("快捷指令面板", () => _ = OpenCommandPaletteAsync(), "Ctrl+K"));
             cm.Items.Add(new Separator());
+            cm.Items.Add(Item("新手引导与接入 AI 大脑…", () => OpenOnboardingWizard(0), null, UiTheme.Lagoon));
             cm.Items.Add(Item("使用指南", OpenQuickGuide));
             cm.Items.Add(Item("退出星穹小伴", ForceRealExit, null, UiTheme.DangerText));
             return cm;
@@ -9563,7 +10362,7 @@ public sealed class MainWindow : Window
         menus.Children.Add(MakeTopMenu("工作区", () =>
         {
             var cm = NewDarkMenu();
-            cm.Items.Add(Item("展开右侧云电脑画布", ToggleCloudPcView, null, UiTheme.Emerald));
+            cm.Items.Add(Item("打开 Bot 的电脑", ToggleCloudPcView, null, UiTheme.Emerald));
             cm.Items.Add(new Separator());
             cm.Items.Add(Item("选择工作目录…", () => _ = ChooseWorkspaceFolderAsync()));
             cm.Items.Add(Item("文件修改与回滚记录", () => OpenSafetyCenter("diff")));
@@ -9751,6 +10550,14 @@ public sealed class MainWindow : Window
             SetWebSearchEnabled = v => { _webSearchEnabled = v; UpdateScopeUi(); },
             GetComputerUseEnabled = () => _computerUseEnabled,
             SetComputerUseEnabled = v => { _computerUseEnabled = v; UpdateScopeUi(); },
+            OnConnectionsUpdated = (newRoles, newPresets) =>
+            {
+                if (newRoles != null) _roles = newRoles;
+                if (newPresets != null) _apiPresets = newPresets;
+                PopulateDispatchRoleCombo();
+                UpdateHeaderAndMentions();
+                RenderContacts();
+            },
         };
         var dlg = new UnifiedSettingsDialog(_roles, _apiPresets, _workspacePath, cb, initialTab, Engine) { Owner = this };
         ShowModalWithDepth(dlg);

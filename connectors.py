@@ -426,13 +426,76 @@ def _abort_http_conn(conn, resp_ref=None):
             pass
 
 
+def _post_api_request(server, path, body, headers, resp_ref, cancel_check, *, read_error=False):
+    while True:
+        if cancel_check and cancel_check():
+            raise ProviderError('任务已被用户手动停止。')
+        server.request('POST', path, json.dumps(body, ensure_ascii=False).encode('utf-8'), headers)
+        reply = server.getresponse()
+        resp_ref[0] = reply
+        if cancel_check and cancel_check():
+            raise ProviderError('任务已被用户手动停止。')
+        retryable = reply.status == 400 and 'stream_options' in body
+        error = ''
+        if retryable or (read_error and reply.status in (400, 422)):
+            try:
+                error = reply.read(4096).decode('utf-8', errors='replace').lower()
+            except (OSError, http.client.HTTPException):
+                pass
+        option_names = ('stream_options', 'streamoptions', 'stream options', 'include_usage')
+        if not retryable or not any(field in error for field in option_names):
+            return reply, error
+        close_reply = getattr(reply, 'close', None)
+        if close_reply:
+            close_reply()
+        server.close()
+        del body['stream_options']
+
+
+def _estimate_api_usage(messages, output_text, thought_text, calls=(), tool_schemas=None):
+    if metering.has_counts():
+        return
+    input_parts = []
+    for message in messages:
+        content = message.get('content')
+        if isinstance(content, str):
+            input_parts.append(content)
+        elif isinstance(content, list):
+            input_parts.extend(part['text'] for part in content
+                               if isinstance(part, dict) and isinstance(part.get('text'), str))
+        if message.get('tool_calls'):
+            input_parts.append(json.dumps(message['tool_calls'], ensure_ascii=False))
+    if tool_schemas:
+        input_parts.append(json.dumps(tool_schemas, ensure_ascii=False))
+    output_parts = [output_text] if isinstance(output_text, str) else []
+    output_parts.extend(call['name'] + '\n' + call['raw_arguments'] for call in calls)
+    metering.record_estimated_if_missing('\n'.join(input_parts), '\n'.join(output_parts), thought_text)
+
+
+def _consume_metered_sse(reply, messages, *, grok, on_delta, on_thought, cancel_check, capture_tools=False,
+                         tool_schemas=None):
+    thoughts = []
+
+    def collect_thought(chunk):
+        thoughts.append(chunk)
+        if on_thought:
+            on_thought(chunk)
+
+    result = _consume_sse_stream(
+        reply, grok=grok, on_delta=on_delta, on_thought=collect_thought,
+        capture_tools=capture_tools, cancel_check=cancel_check,
+    )
+    text, calls = result if capture_tools else (result, ())
+    _estimate_api_usage(messages, text, ''.join(thoughts), calls, tool_schemas)
+    return result
+
+
 def _consume_sse_stream(reply, *, grok=False, on_delta=None, on_thought=None, capture_tools=False, cancel_check=None):
     """解析 OpenAI / OpenCode / Grok SSE 流，边收边推流正文与深度思考，并汇总全文、tool_calls 与用量。"""
     splitter = ThinkTagSplitter(on_text=on_delta, on_thought=on_thought)
     thought_emitted = False
     tool_acc = {}  # index -> {'id': ..., 'name': ..., 'args': [...]}
     grok_calls = []
-    last_usage_obj = None
     completed_response = None
     total_bytes = 0
 
@@ -485,7 +548,7 @@ def _consume_sse_stream(reply, *, grok=False, on_delta=None, on_thought=None, ca
                 completed_response = evt['response']
         else:
             if evt.get('usage') or evt.get('model'):
-                last_usage_obj = {**(last_usage_obj or {}), **{k: v for k, v in evt.items() if k in ('model', 'usage') and v}}
+                metering.api_report(evt)
             choices = evt.get('choices') or []
             if choices and isinstance(choices[0], dict):
                 delta_obj = choices[0].get('delta') or {}
@@ -531,8 +594,6 @@ def _consume_sse_stream(reply, *, grok=False, on_delta=None, on_thought=None, ca
                         'raw_arguments': str(item.get('arguments') or '{}'),
                     })
         return (full_text, grok_calls) if capture_tools else full_text
-    if last_usage_obj:
-        metering.api_report(last_usage_obj)
     if not capture_tools:
         return full_text
     calls = []
@@ -582,6 +643,8 @@ def api_chat_step(role, messages, read_key, tool_schemas=None):
             ]
     else:
         body = {'model': role.model, 'messages': outbound, 'stream': want_stream}
+        if want_stream:
+            body['stream_options'] = {'include_usage': True}
         if tool_schemas:
             body['tools'] = tool_schemas
             body['tool_choice'] = 'auto'
@@ -604,19 +667,12 @@ def api_chat_step(role, messages, read_key, tool_schemas=None):
 
     def _exec():
         try:
-            server.request('POST', path, json.dumps(body, ensure_ascii=False).encode('utf-8'), headers)
-            reply = server.getresponse()
-            resp_ref[0] = reply
-            if cancel_check and cancel_check():
-                raise ProviderError('任务已被用户手动停止。')
+            reply, err_body = _post_api_request(
+                server, path, body, headers, resp_ref, cancel_check, read_error=bool(tool_schemas),
+            )
             if 300 <= reply.status < 400:
                 raise ProviderError('API 返回重定向，工作台已停止发送。')
             if reply.status != 200:
-                err_body = ''
-                try:
-                    err_body = reply.read(4096).decode('utf-8', errors='replace').lower()
-                except Exception:
-                    pass
                 if has_images and reply.status in (400, 415, 422):
                     raise VisionNotSupportedError(f'当前模型暂不支持直接识图（HTTP {reply.status}）。')
                 if tool_schemas and reply.status in (400, 422) and ('tool' in err_body or 'function' in err_body or 'unsupported' in err_body or 'invalid' in err_body):
@@ -626,9 +682,9 @@ def api_chat_step(role, messages, read_key, tool_schemas=None):
                 get_hdr = getattr(reply, 'getheader', lambda *_: '')
                 ctype = (get_hdr('Content-Type') or '').lower()
                 if 'text/event-stream' in ctype:
-                    text, calls = _consume_sse_stream(
-                        reply, grok=grok, on_delta=safe_delta, on_thought=safe_thought,
-                        capture_tools=True, cancel_check=cancel_check,
+                    text, calls = _consume_metered_sse(
+                        reply, messages, grok=grok, on_delta=safe_delta, on_thought=safe_thought,
+                        capture_tools=True, cancel_check=cancel_check, tool_schemas=tool_schemas,
                     )
                     return {'text': text, 'tool_calls': calls}
             data = json.loads(reply.read(4_000_000))
@@ -668,6 +724,7 @@ def api_chat_step(role, messages, read_key, tool_schemas=None):
                 safe_thought(full_thought)
             if want_stream and isinstance(text, str) and text and safe_delta:
                 safe_delta(text)
+            _estimate_api_usage(messages, clean_text, full_thought, calls, tool_schemas)
             return {'text': text if isinstance(text, str) else '', 'tool_calls': calls}
         except ProviderError:
             raise
@@ -708,8 +765,11 @@ def api_chat(role, messages, read_key):
     path = address.path.rstrip('/') + ('/responses' if grok else '/chat/completions')
     body = ({'model': role.model, 'input': outbound, 'store': False} if grok
             else {'model': role.model, 'messages': outbound, 'stream': want_stream})
-    if grok and want_stream:
-        body['stream'] = True
+    if want_stream:
+        if grok:
+            body['stream'] = True
+        else:
+            body['stream_options'] = {'include_usage': True}
     if role.thinking:
         if grok:
             body['reasoning'] = {'effort': role.thinking}
@@ -729,12 +789,7 @@ def api_chat(role, messages, read_key):
 
     def _exec():
         try:
-            server.request('POST', path, json.dumps(body, ensure_ascii=False).encode('utf-8'),
-                           headers)
-            reply = server.getresponse()
-            resp_ref[0] = reply
-            if cancel_check and cancel_check():
-                raise ProviderError('任务已被用户手动停止。')
+            reply, _ = _post_api_request(server, path, body, headers, resp_ref, cancel_check)
             if 300 <= reply.status < 400:
                 raise ProviderError('API 返回重定向，工作台已停止发送。')
             if reply.status != 200:
@@ -745,8 +800,8 @@ def api_chat(role, messages, read_key):
                 get_hdr = getattr(reply, 'getheader', lambda *_: '')
                 ctype = (get_hdr('Content-Type') or '').lower()
                 if 'text/event-stream' in ctype:
-                    return _consume_sse_stream(
-                        reply, grok=grok, on_delta=safe_delta, on_thought=safe_thought,
+                    return _consume_metered_sse(
+                        reply, messages, grok=grok, on_delta=safe_delta, on_thought=safe_thought,
                         cancel_check=cancel_check,
                     )
             data = json.loads(reply.read(4_000_000))
@@ -766,6 +821,7 @@ def api_chat(role, messages, read_key):
                 safe_thought(full_thought)
             if want_stream and isinstance(text, str) and text and safe_delta:
                 safe_delta(text)
+            _estimate_api_usage(messages, clean_text, full_thought)
             return text
         except ProviderError:
             raise
@@ -928,12 +984,11 @@ def codex_chat(role, messages, schema=None):
                 turn_args['outputSchema'] = schema
             completed = []
             messages_out = []
+            thoughts = []
             errors = []
             thought_cb = getattr(role, 'stream_thought', None)
-            codex_thought_streamed = False
 
             def watch(frame):
-                nonlocal codex_thought_streamed
                 method, params = frame.get('method'), frame.get('params', {})
                 if params.get('threadId') != thread:
                     return
@@ -942,15 +997,17 @@ def codex_chat(role, messages, schema=None):
                     # Each adapter invocation starts a fresh ephemeral thread. Notifications are snapshots.
                     metering.record(input=counts.get('inputTokens'), rate_base=counts.get('inputTokens'),
                                     output=counts.get('outputTokens'), read=counts.get('cachedInputTokens'),
-                                    write=counts.get('cacheWriteInputTokens'))
+                                    write=counts.get('cacheWriteInputTokens'),
+                                    thought=counts.get('reasoningOutputTokens'))
                 elif method == 'model/rerouted':
                     metering.reported_model(params.get('toModel'))
                 item = params.get('item', {})
                 if method in ('item/reasoning/summaryTextDelta', 'item/reasoning/textDelta', 'item/reasoning/delta'):
                     delta_r = params.get('delta')
-                    if isinstance(delta_r, str) and delta_r and thought_cb:
-                        codex_thought_streamed = True
-                        thought_cb(delta_r)
+                    if isinstance(delta_r, str) and delta_r:
+                        thoughts.append(delta_r)
+                        if thought_cb:
+                            thought_cb(delta_r)
                 if method == 'item/agentMessage/delta' and role.stream_reply and isinstance(params.get('delta'), str):
                     role.stream_reply(params['delta'])
                 if method == 'item/started' and role.native_event:
@@ -958,11 +1015,12 @@ def codex_chat(role, messages, schema=None):
                              'mcpToolCall': '调用 MCP', 'webSearch': '搜索网页'}.get(item.get('type'))
                     if label:
                         role.native_event('Codex · ' + label)
-                if method == 'item/completed' and item.get('type') == 'reasoning' and thought_cb and not codex_thought_streamed:
+                if method == 'item/completed' and item.get('type') == 'reasoning' and not thoughts:
                     extra = _extract_reasoning_items([item])
                     if extra:
-                        codex_thought_streamed = True
-                        thought_cb(extra)
+                        thoughts.append(extra)
+                        if thought_cb:
+                            thought_cb(extra)
                 if method == 'item/completed' and item.get('type') == 'agentMessage':
                     messages_out.append(item.get('text', ''))
                 if method == 'error' and params.get('willRetry') is not True:
@@ -987,6 +1045,8 @@ def codex_chat(role, messages, schema=None):
                 error = completed[0].get('error') or {}
                 message = error.get('message') or (errors[-1] if errors else '回合未完成')
                 raise ProviderError(f'Codex：{message[:240]}')
-            return next((part for part in reversed(messages_out) if part.strip()), '')
+            result = next((part for part in reversed(messages_out) if part.strip()), '')
+            metering.record_estimated_if_missing(text, '\n'.join(messages_out), ''.join(thoughts))
+            return result
         finally:
             client.close()

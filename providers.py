@@ -908,20 +908,25 @@ def _run_acp_prompt_turn(client, session_id, deliveries, role, messages, *, allo
                        '这个目录会在回合完成后收集图片和文本，其他文件按项目权限处理。')
 
     chunks = []
+    thoughts = []
     streaming = False
     pending = []
     thought_cb = getattr(role, 'stream_thought', None)
 
     def on_update(packet):
         nonlocal streaming
-        update = packet.get('update', {})
-        content = update.get('content', {})
         if packet.get('sessionId') != session_id:
             return
+        update = packet.get('update') or {}
+        content = update.get('content') or {}
+        metering.acp_report(update.get('tokenUsage'))
+        metering.acp_report(update.get('usage'))
         kind = update.get('sessionUpdate')
         if kind == 'agent_thought_chunk' and content.get('type') == 'text' and isinstance(content.get('text'), str):
-            if thought_cb and content['text']:
-                thought_cb(content['text'])
+            if content['text']:
+                thoughts.append(content['text'])
+                if thought_cb:
+                    thought_cb(content['text'])
         elif kind == 'agent_message_chunk' and content.get('type') == 'text' and isinstance(content.get('text'), str):
             chunks.append(content['text'])
             if role.stream_reply:
@@ -956,6 +961,7 @@ def _run_acp_prompt_turn(client, session_id, deliveries, role, messages, *, allo
         timeout=1800,
         idle_timeout=300 if allow_cu else 180,
     )
+    metering.acp_report(response.get('tokenUsage'))
     metering.acp_report(response.get('usage'))
     result = acp_result(chunks)
     if cancel_check and cancel_check():
@@ -977,6 +983,7 @@ def _run_acp_prompt_turn(client, session_id, deliveries, role, messages, *, allo
         role.stream_reply(''.join(pending))
     if role.output_dir and deliveries.is_dir():
         collect_deliveries(deliveries, role.output_dir, role.id)
+    metering.record_estimated_if_missing(transcript, result, ''.join(thoughts))
     return result
 
 
@@ -1271,10 +1278,10 @@ def opencode_serve_chat(role, messages):
     shown_reply_len = 0
     shown_thought_len = 0
     latest_reply = ''
+    latest_thought = ''
     deadline = time.monotonic() + 240.0
     idle_deadline = time.monotonic() + 180.0
     last_progress_sig = ''
-    reported_usage = False
 
     while time.monotonic() < deadline and time.monotonic() < idle_deadline:
         if cancel_check and cancel_check():
@@ -1288,6 +1295,7 @@ def opencode_serve_chat(role, messages):
             saw_completed_assistant = False
             all_replies = []
             all_thoughts = []
+            reported_usage = False
             for row in rows:
                 rtype = str(row.get('type') or '').lower()
                 if rtype == 'idle':
@@ -1303,20 +1311,23 @@ def opencode_serve_chat(role, messages):
                     t_obj = row.get('time') if isinstance(row.get('time'), dict) else {}
                     if fin and fin not in ('tool-calls', 'tool_calls') and t_obj.get('completed'):
                         saw_completed_assistant = True
+                    if not reported_usage:
+                        model_obj = row.get('model')
+                        if isinstance(model_obj, dict):
+                            model_obj = model_obj.get('modelID')
+                        metering.reported_model(model_obj)
                     if not reported_usage and isinstance(row.get('tokens'), dict):
                         tk = row['tokens']
+                        cache = tk['cache'] if isinstance(tk.get('cache'), dict) else {}
                         metering.record(
                             input=tk.get('input'),
                             output=tk.get('output'),
-                            read=(tk.get('cache') or {}).get('read') if isinstance(tk.get('cache'), dict) else None,
-                            write=(tk.get('cache') or {}).get('write') if isinstance(tk.get('cache'), dict) else None,
+                            read=cache.get('read'),
+                            write=cache.get('write'),
+                            thought=tk.get('reasoning'),
                         )
-                        model_obj = row.get('model')
-                        if isinstance(model_obj, dict) and model_obj.get('modelID'):
-                            metering.reported_model(str(model_obj['modelID']))
-                        elif isinstance(model_obj, str) and model_obj:
-                            metering.reported_model(model_obj)
-                        reported_usage = True
+                        reported_usage = any(type(tk.get(key)) is int and 0 <= tk[key] < 2**53
+                                             for key in ('input', 'output'))
 
             cur_thought = '\n\n'.join(all_thoughts)
             cur_reply = '\n\n'.join(all_replies)
@@ -1332,10 +1343,14 @@ def opencode_serve_chat(role, messages):
                 shown_reply_len = len(cur_reply)
             if cur_reply:
                 latest_reply = cur_reply
+            if cur_thought:
+                latest_thought = cur_thought
             if saw_idle or (saw_completed_assistant and cur_reply.strip()):
                 break
         time.sleep(0.35)
 
     if not latest_reply.strip():
         raise ProviderError('本机 OpenCode Serve 在超时前未返回回复内容，请重试。')
-    return latest_reply.strip()
+    result = latest_reply.strip()
+    metering.record_estimated_if_missing(prompt_text, result, latest_thought)
+    return result

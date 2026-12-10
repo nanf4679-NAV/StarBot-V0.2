@@ -171,7 +171,7 @@ public sealed class CloudPcConfigDialog : Window
 
     public CloudPcConfigDialog(CloudPcConfig current, HttpClient http)
     {
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "连接云电脑", 470, 355);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "连接 Bot 的电脑", 470, 355);
 
         body.Children.Add(new TextBlock
         {
@@ -442,7 +442,7 @@ public sealed class CloudPcWorkstationView : Grid
         var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         titleRow.Children.Add(new TextBlock
         {
-            Text = "7×24 云电脑",
+            Text = "Bot 的电脑",
             FontSize = 13.4,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -467,7 +467,7 @@ public sealed class CloudPcWorkstationView : Grid
 
         _activeWindowText = new TextBlock
         {
-            Text = "已融入主页全部助手 · 实时观看并支持键鼠接管",
+            Text = "24 小时在线 · 实时观看并支持键鼠接管",
             FontSize = 10.6,
             Foreground = UiTheme.InkMuted,
             TextTrimming = TextTrimming.CharacterEllipsis,
@@ -508,7 +508,7 @@ public sealed class CloudPcWorkstationView : Grid
 
         _takeoverBannerText = new TextBlock
         {
-            Text = "云端助手请求你手动操作（如登录、扫码或验证），完成后点击「交还给助手」。",
+            Text = "需要你手动完成登录或验证，完成后点击「交还给助手」。",
             FontSize = 12.2,
             Foreground = UiTheme.BrushHex("#FDE68A"),
             VerticalAlignment = VerticalAlignment.Center,
@@ -543,7 +543,7 @@ public sealed class CloudPcWorkstationView : Grid
         emptyStack.Children.Add(new AvatarControl("code_forge", 56) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 14) });
         emptyStack.Children.Add(new TextBlock
         {
-            Text = "尚未连接你的云电脑",
+            Text = "尚未连接 Bot 的电脑",
             FontSize = 17,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -551,14 +551,14 @@ public sealed class CloudPcWorkstationView : Grid
         });
         emptyStack.Children.Add(new TextBlock
         {
-            Text = "填入云电脑中转工作站地址和访问令牌后，即可在此直接观看 7×24 云端桌面、鼠标键盘接管操作，并在右侧实时指挥云端助手干活。",
+            Text = "填入远程工作站地址和访问令牌后，即可随时观看画面、接管键鼠，并让主页所有助手直接操控它完成任务。",
             FontSize = 12.4,
             Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
             Margin = new Thickness(0, 8, 0, 18),
         });
-        var setupBtn = UiTheme.CreatePillButton("配置云电脑连接", primary: true);
+        var setupBtn = UiTheme.CreatePillButton("连接设置", primary: true);
         setupBtn.HorizontalAlignment = HorizontalAlignment.Center;
         setupBtn.Padding = new Thickness(18, 7, 18, 7);
         setupBtn.Click += (_, _) => OpenConfigDialog();
@@ -593,7 +593,7 @@ public sealed class CloudPcWorkstationView : Grid
         _urlInput.Tag = "url";
         var urlHint = new TextBlock
         {
-            Text = "输入网址并在云电脑浏览器中打开（例如 https://www.baidu.com）…",
+            Text = "输入网址并在浏览器中打开…",
             FontSize = 11.8,
             Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
@@ -799,7 +799,7 @@ public sealed class CloudPcWorkstationView : Grid
             Margin = new Thickness(0, 7, 0, 0),
             Child = new TextBlock
             {
-                Text = "✦ 已融入主页全部助手 · 在左侧直接指挥「总管」等任意 Bot 即可自动操作本云电脑",
+                Text = "在左侧向总管或任意助手下达任务，即可自动操作这台电脑",
                 FontSize = 11,
                 Foreground = UiTheme.InkMuted,
                 TextTrimming = TextTrimming.CharacterEllipsis,
@@ -1152,7 +1152,7 @@ public sealed class CloudPcWorkstationView : Grid
             long seq = st["seq"]?.GetValue<long>() ?? 0;
 
             _statusDot.Fill = _pcOnline ? UiTheme.Emerald : UiTheme.AmberText;
-            _statusText.Text = _pcOnline ? "云电脑 7×24 在线" : "等待云电脑上线";
+            _statusText.Text = _pcOnline ? "在线" : "等待上线";
             _activeWindowText.Text = !string.IsNullOrWhiteSpace(activeWin)
                 ? $"当前窗口：{activeWin}"
                 : (_pcOnline ? "云电脑 Windows 桌面实时画面" : "云电脑暂时离线，上线后画面将自动恢复");

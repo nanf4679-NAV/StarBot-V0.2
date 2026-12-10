@@ -10,17 +10,26 @@
 
 Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
 
-[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+[Download Latest Release (v0.2.1)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.0 Archive](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
 
 ![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
 
+## What's New in v0.2.1
+
+- **First-Run Onboarding Wizard (OOBE) & In-Chat Recovery**: Automatically greets fresh PCs without a configured engine, scans local `Antigravity / Codex / Ollama`, offers one-click free/API portal links, and surfaces an inline "Connect AI Brain" action directly on unconfigured error cards.
+- **Per-Provider API Key Import & Safe Apply Scopes**: Click any provider card in Settings to save its API key directly into the Windows DPAPI vault (`vault_only`, `single`, `unconfigured`, or explicit `all`) without accidentally overwriting your whole team.
+- **Protagonist-First UI Overhaul**: New bespoke live-gaze StarBot Commander avatar & hero sidebar card for Lead, collapsible `Team` drawer, cleaner headings (`Bot's PC`, `Real Usage`), silent idle footer, and global removal of legacy dotted WPF focus rectangles.
+- **Direct Native Lead Voice Calls**: Real-time full-duplex voice calls routed directly to the active Lead/Agent with live tool execution and barge-in.
+- **Auto Long/Short-Term Memory, Next-Turn Prediction & Real Metering**: Automatic memory extraction with dual-tab Memory Book, `Tab`-to-accept next-prompt suggestions, and exact per-turn/session token & cache hit-rate telemetry.
+- **Hardened `build-desktop.ps1`**: Auto-detects Python with build dependencies and local `.dotnet` SDKs, builds `StarBot-v0.2.1-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
+
 ## Quick start
 
-### 1. Download v0.2.0
+### 1. Download v0.2.1
 
-[Windows x64](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-win-x64-standalone.exe) · [Android APK](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/StarBot-v0.2.0-android.apk) · [SHA-256](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.0/SHA256SUMS.txt)
+Visit [GitHub Releases](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) to grab the standalone Windows x64 EXE (or Android APK).
 
-On Windows 10/11 x64, run the standalone EXE. It includes Python and the .NET 8 desktop runtime. Configure a model in Settings to start chatting. Voice features use Microsoft Edge WebView2 Runtime. On Android 8 or later, install the APK and pair it with your PC. To verify either download, compare its SHA-256 with the checksum file using `Get-FileHash`.
+On Windows 10/11 x64, run the standalone EXE. It bundles Python and the .NET 8 desktop runtime. Follow the 1-minute Onboarding Wizard on first launch to connect a local engine or API key and start chatting. On Android 8 or later, install the APK and pair it with your PC.
 
 ### 2. Run the browser interface from source
 
@@ -34,7 +43,7 @@ cd starbot
 
 ### 3. Build the native clients
 
-For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script rebuilds the Python engine on each run and produces `dist/StarBot-v0.2.0-win-x64-standalone.exe`.
+For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.1-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
 
 ```powershell
 python -m pip install pyinstaller cryptography

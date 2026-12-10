@@ -176,8 +176,31 @@ public sealed class AvatarControl : Border
         ClipToBounds = true;
 
         var style = ResolveCharacter(CharacterKey);
-        Background = UiTheme.BrushHex(style.TileBgHex);
-        BorderBrush = UiTheme.BrushHex("#232735");
+        bool isCommander = style.Shape == "commander";
+        if (isCommander)
+        {
+            var haloBg = new RadialGradientBrush
+            {
+                Center = new Point(0.5, 0.32),
+                GradientOrigin = new Point(0.5, 0.25),
+                RadiusX = 0.78,
+                RadiusY = 0.78,
+                GradientStops =
+                {
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#1D2D4E"), 0.0),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#11192B"), 0.65),
+                    new GradientStop((Color)ColorConverter.ConvertFromString("#0B101C"), 1.0),
+                },
+            };
+            haloBg.Freeze();
+            Background = haloBg;
+            BorderBrush = UiTheme.BrushHex("#385182");
+        }
+        else
+        {
+            Background = UiTheme.BrushHex(style.TileBgHex);
+            BorderBrush = UiTheme.BrushHex("#232735");
+        }
 
         var rootCanvas = new Canvas { Width = 100, Height = 100 };
 
@@ -185,6 +208,10 @@ public sealed class AvatarControl : Border
         {
             BuildMiniCharacter(rootCanvas, "pebble", "#B8F7DF", "#34D399", "#047857", "#065F46", offsetX: -14, offsetY: 6, scale: 0.64, eyeY: 50);
             BuildMiniCharacter(rootCanvas, "squircle", "#EDE5FF", "#A78BFA", "#6D28D9", "#5B21B6", offsetX: 16, offsetY: -4, scale: 0.68, eyeY: 50);
+        }
+        else if (isCommander)
+        {
+            BuildCommanderBot(rootCanvas, showGlint: size >= 24);
         }
         else
         {
@@ -299,6 +326,178 @@ public sealed class AvatarControl : Border
                 };
                 Canvas.SetLeft(glint, ex + 2.3);
                 Canvas.SetTop(glint, eyeTop + 4.0);
+                eyesGroup.Children.Add(glint);
+            }
+        }
+
+        charGroup.Children.Add(eyesGroup);
+        host.Children.Add(charGroup);
+    }
+
+    /// <summary>
+    /// 星穹总管专属高辨识度 Bot 形象：
+    /// 珍珠钛金属流线头盔 + 双侧耳机光条 + 顶部发光四芒星天线徽章 + 深曜石曲面面罩 + 发光冰青双眸（实时视线追踪与自然眨眼）。
+    /// </summary>
+    private void BuildCommanderBot(Canvas host, bool showGlint)
+    {
+        var charGroup = new Canvas { Width = 100, Height = 100 };
+        var tg = new TransformGroup();
+        tg.Children.Add(_hoverScale);
+        tg.Children.Add(_bodyTx);
+        charGroup.RenderTransform = tg;
+
+        // 1. 底部柔光接触影
+        var contactShadow = new Ellipse
+        {
+            Width = 58,
+            Height = 10,
+            Fill = new SolidColorBrush(Color.FromArgb(115, 0, 0, 0)),
+        };
+        Canvas.SetLeft(contactShadow, 21);
+        Canvas.SetTop(contactShadow, 87);
+        charGroup.Children.Add(contactShadow);
+
+        // 2. 顶部星穹四芒星微天线底座 + 发光星标
+        var stem = new Rectangle
+        {
+            Width = 3.2,
+            Height = 7.5,
+            RadiusX = 1.6,
+            RadiusY = 1.6,
+            Fill = UiTheme.BrushHex("#7DD3FC"),
+        };
+        Canvas.SetLeft(stem, 48.4);
+        Canvas.SetTop(stem, 15.5);
+        charGroup.Children.Add(stem);
+
+        var starHalo = new Ellipse
+        {
+            Width = 22,
+            Height = 22,
+            Fill = new RadialGradientBrush(Color.FromArgb(120, 56, 189, 248), Color.FromArgb(0, 56, 189, 248)),
+        };
+        Canvas.SetLeft(starHalo, 39);
+        Canvas.SetTop(starHalo, 1);
+        charGroup.Children.Add(starHalo);
+
+        var starCrest = new Path
+        {
+            Data = Geometry.Parse("M50,3.5 Q51.4,10.5 58.2,12 Q51.4,13.5 50,20.5 Q48.6,13.5 41.8,12 Q48.6,10.5 50,3.5 Z"),
+            Fill = new LinearGradientBrush(
+                (Color)ColorConverter.ConvertFromString("#FFFFFF"),
+                (Color)ColorConverter.ConvertFromString("#38BDF8"),
+                90),
+        };
+        charGroup.Children.Add(starCrest);
+
+        // 3. 珍珠钛陶瓷机甲头盔轮廓（带对称双侧通讯耳罩）
+        var helmetPath = new Path
+        {
+            Data = Geometry.Parse("M14,46 C9.5,46 7.5,49.5 7.5,55.5 C7.5,61.5 9.5,65 14,65 L17,65 C20,80.5 32.5,89 50,89 C67.5,89 80,80.5 83,65 L86,65 C90.5,65 92.5,61.5 92.5,55.5 C92.5,49.5 90.5,46 86,46 L83,46 C80,30 67.5,21.5 50,21.5 C32.5,21.5 20,30 17,46 Z"),
+            Fill = MakeClayBrush("#FFFFFF", "#E6ECF7", "#9AA9C4"),
+            Stroke = UiTheme.BrushHex("#CBD5E1"),
+            StrokeThickness = 1.2,
+            StrokeLineJoin = PenLineJoin.Round,
+        };
+        charGroup.Children.Add(helmetPath);
+
+        // 双侧耳罩冰青发光条
+        foreach (double earX in new[] { 9.8, 87.4 })
+        {
+            var earGlow = new Rectangle
+            {
+                Width = 2.8,
+                Height = 11,
+                RadiusX = 1.4,
+                RadiusY = 1.4,
+                Fill = UiTheme.BrushHex("#38BDF8"),
+            };
+            Canvas.SetLeft(earGlow, earX);
+            Canvas.SetTop(earGlow, 50);
+            charGroup.Children.Add(earGlow);
+        }
+
+        // 4. 深曜石弧面光学面罩（科技感 Bot 核心辨识特征）
+        var visorBg = new LinearGradientBrush(
+            (Color)ColorConverter.ConvertFromString("#151C2F"),
+            (Color)ColorConverter.ConvertFromString("#070A12"),
+            90);
+        visorBg.Freeze();
+        var visor = new Path
+        {
+            Data = Geometry.Parse("M24,45 C24,35 34,31 50,31 C66,31 76,35 76,45 L76,64 C76,74 66,78.5 50,78.5 C34,78.5 24,74 24,64 Z"),
+            Fill = visorBg,
+            Stroke = UiTheme.BrushHex("#38BDF8"),
+            StrokeThickness = 1.15,
+        };
+        charGroup.Children.Add(visor);
+
+        // 面罩顶部柔和曲面反光弧
+        var visorSheen = new Ellipse
+        {
+            Width = 34,
+            Height = 9,
+            Fill = new SolidColorBrush(Color.FromArgb(46, 255, 255, 255)),
+        };
+        Canvas.SetLeft(visorSheen, 33);
+        Canvas.SetTop(visorSheen, 33.5);
+        charGroup.Children.Add(visorSheen);
+
+        // 5. 发光冰青双眸（33fps 跟随鼠标视线 + 自然眨眼）
+        var eyeTx = new TranslateTransform();
+        var blinkScale = new ScaleTransform(1.0, 1.0, 50, 55.5);
+        _eyeTxs.Add(eyeTx);
+        _blinkScales.Add(blinkScale);
+
+        var eyesGroup = new Canvas { Width = 100, Height = 100 };
+        var etg = new TransformGroup();
+        etg.Children.Add(blinkScale);
+        etg.Children.Add(eyeTx);
+        eyesGroup.RenderTransform = etg;
+
+        var eyeBrush = new LinearGradientBrush(
+            (Color)ColorConverter.ConvertFromString("#FFFFFF"),
+            (Color)ColorConverter.ConvertFromString("#7DD3FC"),
+            90);
+        eyeBrush.Freeze();
+
+        double eyeW = 10.6;
+        double eyeH = 20.5;
+        double eyeTop = 55.5 - eyeH * 0.5;
+        foreach (double cx in new[] { 38.5, 61.5 })
+        {
+            var glow = new Ellipse
+            {
+                Width = 22,
+                Height = 28,
+                Fill = new RadialGradientBrush(Color.FromArgb(90, 56, 189, 248), Color.FromArgb(0, 56, 189, 248)),
+            };
+            Canvas.SetLeft(glow, cx - 11);
+            Canvas.SetTop(glow, 55.5 - 14);
+            eyesGroup.Children.Add(glow);
+
+            var eye = new Rectangle
+            {
+                Width = eyeW,
+                Height = eyeH,
+                RadiusX = eyeW * 0.5,
+                RadiusY = eyeW * 0.5,
+                Fill = eyeBrush,
+            };
+            Canvas.SetLeft(eye, cx - eyeW * 0.5);
+            Canvas.SetTop(eye, eyeTop);
+            eyesGroup.Children.Add(eye);
+
+            if (showGlint)
+            {
+                var glint = new Ellipse
+                {
+                    Width = 3.2,
+                    Height = 3.2,
+                    Fill = Brushes.White,
+                };
+                Canvas.SetLeft(glint, cx - 2.6);
+                Canvas.SetTop(glint, eyeTop + 3.4);
                 eyesGroup.Children.Add(glint);
             }
         }
@@ -488,8 +687,8 @@ public sealed class AvatarControl : Border
 
     private static readonly CharacterStyle[] FallbackPalette =
     {
-        // 0: 珍珠白经典方仔 (lead / 🦊)
-        new("squircle", "#FFFFFF", "#EAEFF8", "#BAC6DB", "#9BA9C2", "#141620"),
+        // 0: 星穹总管专属机甲 Bot (lead / 🦊)
+        new("commander", "#FFFFFF", "#EAEFF8", "#BAC6DB", "#9BA9C2", "#11192B"),
         // 1: 冰蓝胶囊仔 (research / 🦉)
         new("capsule", "#E6F7FF", "#7DD3FC", "#0284C7", "#0369A1", "#101721"),
         // 2: 薄荷双耳机甲 (builder / 🐻)
