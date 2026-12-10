@@ -81,6 +81,20 @@ class ModelCatalog:
                         raise ProviderError('模型服务没有返回可选型号，请检查本机登录后重试。')
                     self.cache[key] = time.monotonic(), items
                 return self.cache[key][1]
+        if role.provider == 'claude_code':
+            curated = ['sonnet', 'opus', 'haiku', 'claude-sonnet-4-6', 'claude-opus-4-6']
+            models = [role.model, *[r.model for r in roles.values() if r.provider == 'claude_code'], *curated]
+            return [
+                {'id': m, 'label': m or '原厂默认', 'levels': ['low', 'medium', 'high', 'max']}
+                for m in dict.fromkeys(x for x in models if x is not None)
+            ]
+        if role.provider == 'deepseek_harness':
+            curated = ['default', 'deepseek-chat', 'deepseek-reasoner']
+            models = [role.model, *[r.model for r in roles.values() if r.provider == 'deepseek_harness'], *curated]
+            return [
+                {'id': m, 'label': ('原厂默认（跟随 DSH 登录配置）' if m in ('', 'default') else m), 'levels': ['low', 'medium', 'high']}
+                for m in dict.fromkeys(x for x in models if x is not None)
+            ]
         # Other connections retain configured model IDs plus curated official vendor preset models.
         levels = {'ollama':[False,True], 'openai':['low','medium','high'],
                   'grok':['low','high'], 'opencode':['low','medium','high']}.get(role.provider, [])

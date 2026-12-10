@@ -9631,6 +9631,8 @@ public sealed class MainWindow : Window
         {
             "acp" => OnboardingWizardDialog.IsCliInstalled("antigravity", "agy"),
             "codex" => OnboardingWizardDialog.IsCliInstalled("codex"),
+            "claude_code" => OnboardingWizardDialog.IsCliInstalled("claude"),
+            "deepseek_harness" => OnboardingWizardDialog.IsDshAvailable(),
             "ollama" or "lmstudio" or "llamacpp" or "opencode_serve" or "bundled" => true,
             "openai" or "grok" or "opencode" => leadKeyReady,
             _ => false,

@@ -10,11 +10,21 @@
 
 Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
 
-[Download Latest Release (v0.2.1)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.0 Archive](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
+[Download Latest Release (v0.2.2)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.1) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
 
 ![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
 
-## What's New in v0.2.1
+## What's New in v0.2.2
+
+- **Built-In Native Coding Agent Engines (Keep Your Own Subscriptions)**:
+  - Added native **`Claude Code`** (`claude_code`) adapter with live `stream-json` text/thinking streaming and exact token metering — directly reuses your Claude Pro/Max subscription without burning pay-as-you-go API credits.
+  - Added native **`DeepSeek Harness`** (`deepseek_harness`) adapter with auto-detection for both local DSH service and CLI — ideal zero-API-key onboarding path (new DSH accounts include starter trial credits).
+  - Joins existing native **`OpenAI Codex`** and **`Antigravity ACP`** engines.
+- **Optional Policy Hook & Ecosystem Sync (`--keep-provider` by Design)**:
+  - Settings → Subscriptions & Models now includes a **Native Coding Engines & Safety Hooks** panel with official download links, one-click install command copy, one-click sync for StarBot global rules, long-term memories, custom skills, Codex MCP, and Claude Code `PreToolUse` safety hooks — plus clean one-click rollback that never touches your subscriptions or API keys.
+- **4-Step Zero-Friction Onboarding Ladder**: DeepSeek Harness starter credits → [SiliconFlow](https://cloud.siliconflow.cn/i/DeG8SDq5) (*author referral link — both sides receive official free credits, completely optional*) & free API portals → Native Claude Code / Codex subscriptions → Optional 24/7 Cloud PC.
+
+### Earlier in v0.2.1
 
 - **First-Run Onboarding Wizard (OOBE) & In-Chat Recovery**: Automatically greets fresh PCs without a configured engine, scans local `Antigravity / Codex / Ollama`, offers one-click free/API portal links, and surfaces an inline "Connect AI Brain" action directly on unconfigured error cards.
 - **Per-Provider API Key Import & Safe Apply Scopes**: Click any provider card in Settings to save its API key directly into the Windows DPAPI vault (`vault_only`, `single`, `unconfigured`, or explicit `all`) without accidentally overwriting your whole team.
@@ -25,7 +35,7 @@ Give your AI assistant a task on Windows, keep a compact window beside your work
 
 ## Quick start
 
-### 1. Download v0.2.1
+### 1. Download v0.2.2
 
 Visit [GitHub Releases](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) to grab the standalone Windows x64 EXE (or Android APK).
 
@@ -43,7 +53,7 @@ cd starbot
 
 ### 3. Build the native clients
 
-For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.1-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
+For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.2-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
 
 ```powershell
 python -m pip install pyinstaller cryptography

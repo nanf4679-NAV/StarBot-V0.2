@@ -22,13 +22,22 @@ from uuid import uuid4
 import metering
 import verification
 from agent_extensions import KnowledgeBase, McpManager, RuleManager, SkillManager
+from agent_sync import AgentHookSyncManager
 from agent_loop import ALLOWED_TOOLS, Artifacts, ToolResultCache, Turn, object_from_text, response_schema, run_agent_toolbelt, run_turn
 from attachments import AttachmentError, AttachmentStore
 from automations import AutomationManager
 from browser_agent import BrowserAgent
 from checkpoints import CheckpointManager
 from cloud_pc_client import CLOUD_PC_TOOL_NAMES, CloudPcClient
-from connectors import PROVIDERS, api_chat, api_chat_step, codex_chat, https_endpoint
+from connectors import (
+    PROVIDERS,
+    api_chat,
+    api_chat_step,
+    claude_code_chat,
+    codex_chat,
+    deepseek_harness_chat,
+    https_endpoint,
+)
 from image_gen import ImageGenConfigStore, image_gen_public_status
 from machine import TOOL_NAMES, ToolError
 from permissions import PermissionManager, is_safe_shell_command
@@ -1344,6 +1353,10 @@ def invoke(role, phase, messages, local, runtime, key_lookup=lambda _: None):
         return acp_chat(role, messages)
     if role.provider == 'codex':
         return codex_chat(role, messages, response_schema(role, phase, messages))
+    if role.provider == 'claude_code':
+        return claude_code_chat(role, messages)
+    if role.provider == 'deepseek_harness':
+        return deepseek_harness_chat(role, messages)
     if role.provider in ('grok', 'openai', 'opencode'):
         return api_chat(role, messages, key_lookup)
     if role.provider == 'bundled':
@@ -1401,6 +1414,7 @@ class Workbench:
         self.knowledge_base = KnowledgeBase(data_root)
         self.browser_agent = BrowserAgent(data_root)
         self.cloud_pc = CloudPcClient(data_root)
+        self.agent_sync = AgentHookSyncManager(data_root)
         self.turbo_config = TurboConfigStore(data_root)
         self.batch_manager = BatchMapReduceManager(data_root)
         self.workflow_manager = WorkflowPipelineManager(data_root)
@@ -3432,7 +3446,7 @@ class Workbench:
                                 pass
                     reply = tool_re.sub('', oc_reply or '').strip() or (oc_reply or '').strip()
                     turn = Turn(reply)
-                elif (scope and artifacts and role.tools and role.provider not in ('demo', 'acp', 'codex', 'opencode_serve')
+                elif (scope and artifacts and role.tools and role.provider not in ('demo', 'acp', 'codex', 'claude_code', 'deepseek_harness', 'opencode_serve')
                         and phase not in ('plan', 'finish')):
                     role = replace(role, stream_thought=emit_thought)
                     turn = run_turn(role, phase, messages, measured, scope, self.toolbox, artifacts, run_id, log,

@@ -388,7 +388,7 @@ public sealed class QuickCreateBotDialog : Window
             string prov = r["provider"]?.GetValue<string>() ?? "";
             if (string.IsNullOrEmpty(prov) || prov == "demo") continue;
             bool keyOk = r["key_configured"]?.GetValue<bool>() == true;
-            bool isLocalReady = prov is "acp" or "codex" or "opencode_serve" or "ollama" or "lmstudio" or "llamacpp";
+            bool isLocalReady = prov is "acp" or "codex" or "claude_code" or "deepseek_harness" or "opencode_serve" or "ollama" or "lmstudio" or "llamacpp";
             if (!keyOk && !isLocalReady) continue;
 
             string ep = r["endpoint"]?.GetValue<string>() ?? "";
@@ -416,6 +416,33 @@ public sealed class QuickCreateBotDialog : Window
         if (list.Count == 0)
         {
             TryAdd(new ModelSourceOption(
+                "💻 DeepSeek Harness（原厂账号 · 登录领 2 元额度）",
+                "DeepSeek Harness",
+                "deepseek_harness",
+                null,
+                "default",
+                null,
+                new List<string> { "default", "deepseek-chat", "deepseek-reasoner" },
+                false));
+            TryAdd(new ModelSourceOption(
+                "💻 Claude Code（Claude 原厂订阅）",
+                "Claude Code",
+                "claude_code",
+                null,
+                "sonnet",
+                "high",
+                new List<string> { "sonnet", "opus", "haiku" },
+                false));
+            TryAdd(new ModelSourceOption(
+                "💻 Codex CLI（ChatGPT 原厂订阅）",
+                "Codex CLI",
+                "codex",
+                null,
+                "gpt-6.2-sol",
+                null,
+                new List<string> { "gpt-6.2-sol", "gpt-6.2-astra" },
+                false));
+            TryAdd(new ModelSourceOption(
                 "💻 Antigravity CLI（本机登录）",
                 "Antigravity CLI",
                 "acp",
@@ -423,15 +450,6 @@ public sealed class QuickCreateBotDialog : Window
                 "gemini-4-neon",
                 "high",
                 new List<string> { "gemini-4-neon", "gemini-4-carbon" },
-                false));
-            TryAdd(new ModelSourceOption(
-                "💻 Codex CLI（本机登录）",
-                "Codex CLI",
-                "codex",
-                null,
-                "gpt-6.2-sol",
-                null,
-                new List<string> { "gpt-6.2-sol", "gpt-6.2-astra" },
                 false));
         }
 
@@ -1250,6 +1268,209 @@ public sealed class UnifiedSettingsDialog : Window
         actionRow.Children.Add(jsonBtn);
         page.Children.Add(actionRow);
 
+        // 原生编码引擎与安全钩子（保留各家原厂订阅，支持一键下载指引、规则/Skills/钩子同步与无损撤回）
+        page.Children.Add(StarryDialogChrome.Label("原生编码引擎与安全钩子（保留各家原厂订阅，绝不改动账号与 API Key）"));
+        var nativeAgentsHost = new StackPanel { Margin = new Thickness(0, 2, 0, 12) };
+        var nativeStatusHint = new TextBlock
+        {
+            Text = "正在检测本机 DeepSeek Harness / Claude Code / Codex / Antigravity…",
+            FontSize = 11.4,
+            Foreground = UiTheme.InkMuted,
+            Margin = new Thickness(2, 4, 0, 6),
+        };
+        nativeAgentsHost.Children.Add(nativeStatusHint);
+        page.Children.Add(nativeAgentsHost);
+
+        void RenderNativeAgents(JsonObject data)
+        {
+            nativeAgentsHost.Children.Clear();
+            var arr = data["agents"]?.AsArray();
+            if (arr == null || arr.Count == 0)
+            {
+                nativeAgentsHost.Children.Add(new TextBlock { Text = "暂未获取到原生引擎清单。", FontSize = 11.4, Foreground = UiTheme.InkMuted });
+                return;
+            }
+            var opNotice = new TextBlock
+            {
+                FontSize = 11.3,
+                Foreground = UiTheme.BrushHex("#6EE7B7"),
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(2, 0, 0, 6),
+                Visibility = Visibility.Collapsed,
+            };
+            nativeAgentsHost.Children.Add(opNotice);
+
+            foreach (var ag in arr.OfType<JsonObject>())
+            {
+                string aid = ag["id"]?.GetValue<string>() ?? "";
+                string aname = ag["name"]?.GetValue<string>() ?? aid;
+                string badge = ag["badge"]?.GetValue<string>() ?? "";
+                string hint = ag["status_hint"]?.GetValue<string>() ?? "";
+                string prov = ag["provider"]?.GetValue<string>() ?? aid;
+                string defModel = ag["default_model"]?.GetValue<string>() ?? "";
+                string dlUrl = ag["download_url"]?.GetValue<string>() ?? "";
+                string installCmd = ag["install_cmd"]?.GetValue<string>() ?? "";
+                bool installed = ag["installed"]?.GetValue<bool>() == true;
+                bool synced = ag["synced"]?.GetValue<bool>() == true;
+                var syncedItems = (ag["synced_items"]?.AsArray() ?? new JsonArray())
+                    .Select(x => x?.GetValue<string>() ?? "")
+                    .Where(x => !string.IsNullOrEmpty(x))
+                    .ToList();
+
+                var card = new Border
+                {
+                    Background = installed ? UiTheme.BrushHex("#101A19") : UiTheme.CardWhite,
+                    BorderBrush = installed ? UiTheme.BrushHex("#1E5242") : UiTheme.LineBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(12, 9, 12, 9),
+                    Margin = new Thickness(0, 0, 0, 7),
+                };
+                var dock = new DockPanel();
+                var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+                if (installed && _engine != null)
+                {
+                    var useLeadBtn = UiTheme.CreatePillButton("设为总管");
+                    useLeadBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
+                    useLeadBtn.FontSize = 11;
+                    useLeadBtn.Margin = new Thickness(0, 0, 5, 0);
+                    useLeadBtn.Click += async (_, _) =>
+                    {
+                        useLeadBtn.IsEnabled = false;
+                        try
+                        {
+                            var res = await _engine.PostAsync("/api/connections", new JsonObject
+                            {
+                                ["role"] = "lead",
+                                ["provider"] = prov,
+                                ["endpoint"] = "",
+                                ["model"] = defModel,
+                                ["key"] = "",
+                                ["apply_scope"] = "single",
+                            });
+                            if (res["roles"] is JsonArray ur) _roles = ur;
+                            if (res["api_presets"] is JsonArray up) _apiPresets = up;
+                            cb.OnConnectionsUpdated?.Invoke(_roles, _apiPresets);
+                            opNotice.Foreground = UiTheme.BrushHex("#6EE7B7");
+                            opNotice.Text = $"✓ 已将「总管」切换为本机 {aname}（直接复用原厂订阅）。";
+                            opNotice.Visibility = Visibility.Visible;
+                        }
+                        catch (Exception ex)
+                        {
+                            opNotice.Foreground = UiTheme.DangerText;
+                            opNotice.Text = ex.Message;
+                            opNotice.Visibility = Visibility.Visible;
+                        }
+                        finally { useLeadBtn.IsEnabled = true; }
+                    };
+                    btns.Children.Add(useLeadBtn);
+
+                    var syncBtn = UiTheme.CreatePillButton(synced ? "撤回同步" : "同步钩子与规则", quiet: synced);
+                    syncBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
+                    syncBtn.FontSize = 11;
+                    syncBtn.Margin = new Thickness(0, 0, 5, 0);
+                    syncBtn.Foreground = synced ? UiTheme.AmberText : UiTheme.BrushHex("#93C5FD");
+                    syncBtn.Click += async (_, _) =>
+                    {
+                        syncBtn.IsEnabled = false;
+                        try
+                        {
+                            JsonObject updated = synced
+                                ? await _engine.PostAsync("/api/agent-hooks/remove", new JsonObject { ["agent_id"] = aid })
+                                : await _engine.PostAsync("/api/agent-hooks/sync", new JsonObject
+                                {
+                                    ["agent_id"] = aid,
+                                    ["sync_rules"] = true,
+                                    ["sync_skills"] = true,
+                                    ["sync_hooks"] = true,
+                                    ["sync_mcp"] = aid == "codex",
+                                });
+                            RenderNativeAgents(updated);
+                        }
+                        catch (Exception ex)
+                        {
+                            opNotice.Foreground = UiTheme.DangerText;
+                            opNotice.Text = ex.Message;
+                            opNotice.Visibility = Visibility.Visible;
+                            syncBtn.IsEnabled = true;
+                        }
+                    };
+                    btns.Children.Add(syncBtn);
+                }
+                else
+                {
+                    if (!string.IsNullOrEmpty(installCmd))
+                    {
+                        var copyBtn = UiTheme.CreatePillButton("复制安装命令");
+                        copyBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
+                        copyBtn.FontSize = 11;
+                        copyBtn.Margin = new Thickness(0, 0, 5, 0);
+                        copyBtn.Click += (_, _) =>
+                        {
+                            try { Clipboard.SetText(installCmd); } catch { }
+                            opNotice.Foreground = UiTheme.BrushHex("#6EE7B7");
+                            opNotice.Text = $"已复制安装命令：{installCmd}";
+                            opNotice.Visibility = Visibility.Visible;
+                        };
+                        btns.Children.Add(copyBtn);
+                    }
+                }
+
+                if (!string.IsNullOrEmpty(dlUrl))
+                {
+                    var dlBtn = UiTheme.CreatePillButton("官网 ↗", quiet: true);
+                    dlBtn.Padding = new Thickness(8, 3.5, 8, 3.5);
+                    dlBtn.FontSize = 11;
+                    dlBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+                    dlBtn.Click += (_, _) =>
+                    {
+                        try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dlUrl) { UseShellExecute = true }); }
+                        catch { }
+                    };
+                    btns.Children.Add(dlBtn);
+                }
+                DockPanel.SetDock(btns, Dock.Right);
+                dock.Children.Add(btns);
+
+                var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
+                titleRow.Children.Add(new TextBlock { Text = aname, FontSize = 12.8, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 6, 0) });
+                titleRow.Children.Add(UiTheme.CreateBadge(
+                    installed ? (synced ? $"✓ 已同步 ({string.Join("/", syncedItems)})" : "✓ 本机已装") : badge,
+                    installed ? UiTheme.BrushHex("#102926") : UiTheme.BrushHex("#172036"),
+                    installed ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD")));
+                info.Children.Add(titleRow);
+                info.Children.Add(new TextBlock
+                {
+                    Text = hint,
+                    FontSize = 11.2,
+                    Foreground = UiTheme.InkMuted,
+                    TextWrapping = TextWrapping.Wrap,
+                    Margin = new Thickness(0, 2.5, 0, 0),
+                });
+                dock.Children.Add(info);
+                card.Child = dock;
+                nativeAgentsHost.Children.Add(card);
+            }
+        }
+
+        if (_engine != null)
+        {
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    var data = await _engine.GetAsync("/api/agent-hooks");
+                    Dispatcher.Invoke(() => RenderNativeAgents(data));
+                }
+                catch
+                {
+                    Dispatcher.Invoke(() => nativeStatusHint.Text = "可在「新手引导」中查看 DeepSeek Harness / Claude Code / Codex 下载与接入指引。");
+                }
+            });
+        }
+
         // 展示已导入与可导入订阅清单（每张卡片均可直接点击单独导入 Key，绝不默认强行覆盖全队！）
         page.Children.Add(StarryDialogChrome.Label("点击任意模型平台即可单独导入或更新 API Key（互不影响，可为不同助手自由混搭）"));
         var presets = (apiPresets ?? new JsonArray()).OfType<JsonObject>().ToList();
@@ -1821,7 +2042,7 @@ public sealed class ImportProviderKeyDialog : Window
         ["moonshot"] = "https://platform.moonshot.cn/console/api-keys",
         ["zhipu"] = "https://open.bigmodel.cn/usercenter/apikeys",
         ["volcengine"] = "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey",
-        ["siliconflow"] = "https://cloud.siliconflow.cn/account/ak",
+        ["siliconflow"] = "https://cloud.siliconflow.cn/i/DeG8SDq5",
         ["minimax"] = "https://platform.minimaxi.com/user-center/basic-information/interface-key",
         ["stepfun"] = "https://platform.stepfun.com/interface-key",
         ["openai_official"] = "https://platform.openai.com/api-keys",
@@ -1869,6 +2090,18 @@ public sealed class ImportProviderKeyDialog : Window
             Margin = new Thickness(0, 0, 8, 0),
         });
         stack.Children.Add(topDock);
+
+        if (string.Equals(presetId, "siliconflow", StringComparison.OrdinalIgnoreCase))
+        {
+            stack.Children.Add(new TextBlock
+            {
+                Text = "提示：上方链接含作者邀请码，新用户注册双方均可获赠官方免费额度（完全自愿，也可自行前往官网）。",
+                FontSize = 11,
+                Foreground = UiTheme.InkMuted,
+                TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, -6, 0, 10),
+            });
+        }
 
         stack.Children.Add(StarryDialogChrome.Label("API Key"));
         var keyBox = new PasswordBox

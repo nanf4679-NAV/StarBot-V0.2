@@ -35,11 +35,43 @@ public sealed class OnboardingWizardDialog : Window
         string DefaultModel,
         string KeyUrl,
         string KeyHint,
-        string Group);
+        string Group,
+        string ReferralNote = "");
+
+    private sealed record NativeAgentGuide(
+        string Id,
+        string Name,
+        string Badge,
+        string Desc,
+        string Provider,
+        string DefaultModel,
+        string DownloadUrl,
+        string InstallCmd,
+        string LoginCmd);
+
+    private static readonly NativeAgentGuide[] NativeAgentGuides =
+    {
+        new("deepseek_harness", "DeepSeek Harness", "国内最简零 Key · 领 2 元额度",
+            "DeepSeek 官方开源代理：安装登录后即领 2 元体验额度，保留原厂账号直连 StarBot。",
+            "deepseek_harness", "default", "https://github.com/deepseek-ai/deepseek-harness",
+            "npm install -g @deepseek-ai/dsh", "npx @deepseek-ai/dsh web"),
+        new("claude_code", "Claude Code", "Claude 订阅原厂最佳",
+            "Anthropic 官方编码代理，直接复用本机 Claude Pro / Max 订阅，比按量 API 更省钱且满血。",
+            "claude_code", "sonnet", "https://docs.anthropic.com/en/docs/claude-code/overview",
+            "npm install -g @anthropic-ai/claude-code", "claude login"),
+        new("codex", "OpenAI Codex", "ChatGPT 订阅主力",
+            "OpenAI 官方 Codex CLI，复用本机 ChatGPT 订阅，深度代码工程与审查能力极强。",
+            "codex", "", "https://github.com/openai/codex",
+            "npm install -g @openai/codex", "codex login"),
+        new("acp", "Antigravity", "Google 原厂 ACP",
+            "内置深度集成 Antigravity ACP，保留原厂登录与流式思考体验。",
+            "acp", "gemini-4-neon", "https://antigravity.google",
+            "agy login", "agy login"),
+    };
 
     private static readonly BeginnerProviderOption[] BeginnerProviders =
     {
-        new("siliconflow", "硅基流动 SiliconFlow", "新用户送免费额度", "国内直连无需代理，支持 DeepSeek / Qwen 等主流模型。", "openai", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "https://cloud.siliconflow.cn/account/ak", "sk-...", "cn"),
+        new("siliconflow", "硅基流动 SiliconFlow", "注册送免费额度", "国内直连无需代理，支持 DeepSeek / Qwen 等主流模型，适合作为免配额扩充主力。", "openai", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "https://cloud.siliconflow.cn/i/DeG8SDq5", "sk-...", "cn", "提示：点击链接含作者邀请码，新用户注册双方均可获赠官方免费额度（完全自愿，也可自行前往官网注册）。"),
         new("zhipu", "智谱 AI", "GLM-4-Flash 免费", "国内直连，注册即可创建免费 API Key 立即开聊。", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", "https://open.bigmodel.cn/usercenter/apikeys", "xxxx.xxxx", "cn"),
         new("bailian", "阿里云百炼", "新用户免费额度", "通义千问官方平台，国内直连稳定，也支持语音通话。", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "https://bailian.console.aliyun.com/?apiKey=1", "sk-...", "cn"),
         new("volcengine", "火山方舟 · 豆包", "国内直连", "字节跳动豆包官方平台，也可调用 DeepSeek 等模型。", "openai", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-pro-32k-250115", "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", "填写方舟 Key", "cn"),
@@ -55,6 +87,7 @@ public sealed class OnboardingWizardDialog : Window
     private readonly string _dataDir;
 
     private int _step = 0; // 0 = Welcome, 1 = Connect Brain, 2 = Ready
+    private string _activeConnectTab = "cn";
     private readonly Border[] _stepPills = new Border[3];
     private readonly TextBlock[] _stepLabels = new TextBlock[3];
     private readonly ContentControl _stageHost = new();
@@ -169,19 +202,38 @@ public sealed class OnboardingWizardDialog : Window
         return false;
     }
 
+    public static bool IsDshAvailable()
+    {
+        if (IsCliInstalled("dsh")) return true;
+        try
+        {
+            string home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+            return File.Exists(System.IO.Path.Combine(home, ".dsh", "agent-token.txt"));
+        }
+        catch { return false; }
+    }
+
     private async Task ScanLocalEnginesAsync()
     {
         var hits = await Task.Run(async () =>
         {
             var found = new List<LocalEngineHit>();
 
-            if (IsCliInstalled("antigravity", "agy"))
+            if (IsDshAvailable())
             {
-                found.Add(new LocalEngineHit("acp", "Antigravity CLI", "已检测到本机登录，无需填 Key", "acp", "", "gemini-4-neon"));
+                found.Add(new LocalEngineHit("deepseek_harness", "DeepSeek Harness", "检测到本机 DSH，保留原厂账号（新账号含 2 元体验额度）", "deepseek_harness", "", "default"));
+            }
+            if (IsCliInstalled("claude"))
+            {
+                found.Add(new LocalEngineHit("claude_code", "Claude Code", "检测到本机 Claude Code，直接复用原厂 Claude 订阅", "claude_code", "", "sonnet"));
             }
             if (IsCliInstalled("codex"))
             {
-                found.Add(new LocalEngineHit("codex", "Codex CLI", "已检测到本机 Codex，可直接接管", "codex", "", ""));
+                found.Add(new LocalEngineHit("codex", "Codex CLI", "已检测到本机 Codex，直接复用 ChatGPT 原厂订阅", "codex", "", ""));
+            }
+            if (IsCliInstalled("antigravity", "agy"))
+            {
+                found.Add(new LocalEngineHit("acp", "Antigravity CLI", "已检测到本机登录，无需填 Key", "acp", "", "gemini-4-neon"));
             }
 
             // 探测本机 Ollama 服务（免 Key 免费离线）
@@ -424,8 +476,8 @@ public sealed class OnboardingWizardDialog : Window
             });
         }
 
-        // 2. 分组切换（国内免费/直连 | 国际与自定义 | 本机 Ollama）
-        string activeTab = "cn";
+        // 2. 分组切换（国内免费/直连 | 原厂编码引擎 | 国际与自定义 | 本机 Ollama）
+        string activeTab = _activeConnectTab;
         BeginnerProviderOption selectedOpt = BeginnerProviders[0];
 
         var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
@@ -448,6 +500,108 @@ public sealed class OnboardingWizardDialog : Window
             Padding = new Thickness(16, 14, 16, 14),
             Visibility = Visibility.Collapsed,
         };
+        var nativeEnginesCard = new Border
+        {
+            Background = UiTheme.BrushHex("#10131C"),
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(14, 12, 14, 12),
+            Visibility = Visibility.Collapsed,
+        };
+        var nativeStack = new StackPanel();
+        nativeStack.Children.Add(new TextBlock
+        {
+            Text = "原厂编码引擎（保留各家原装订阅 · 最省钱也最满血）",
+            FontSize = 13.6,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiTheme.InkPrimary,
+        });
+        nativeStack.Children.Add(new TextBlock
+        {
+            Text = "国内新手最快路径：装 DeepSeek Harness 登录领 2 元试用 → 不够用再去「国内免费与直连」领硅基流动等免费额度 → 重度开发接 Claude Code / Codex 原厂订阅。",
+            FontSize = 11.4,
+            Foreground = UiTheme.InkSecondary,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 10),
+        });
+        foreach (var ag in NativeAgentGuides)
+        {
+            var capAg = ag;
+            bool installed = _detectedLocal.Any(h => h.Id == ag.Id);
+            var rowCard = new Border
+            {
+                Background = installed ? UiTheme.BrushHex("#0E1D19") : UiTheme.BrushHex("#0C0F17"),
+                BorderBrush = installed ? UiTheme.BrushHex("#1E5745") : UiTheme.LineBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(10),
+                Padding = new Thickness(11, 8, 11, 8),
+                Margin = new Thickness(0, 0, 0, 7),
+            };
+            var rowDock = new DockPanel();
+            var btnStack = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            if (installed)
+            {
+                var bindBtn = UiTheme.CreatePillButton("直接接入 →", primary: true);
+                bindBtn.Padding = new Thickness(10, 4, 10, 4);
+                bindBtn.FontSize = 11.2;
+                bindBtn.Margin = new Thickness(0, 0, 5, 0);
+                bindBtn.Click += async (_, _) =>
+                {
+                    bindBtn.IsEnabled = false;
+                    await ApplyConnectionAsync(capAg.Provider, "", capAg.DefaultModel, "", capAg.Name, "unconfigured", noticeText);
+                    bindBtn.IsEnabled = true;
+                };
+                btnStack.Children.Add(bindBtn);
+            }
+            else
+            {
+                var copyCmdBtn = UiTheme.CreatePillButton("复制安装命令");
+                copyCmdBtn.Padding = new Thickness(9, 4, 9, 4);
+                copyCmdBtn.FontSize = 11;
+                copyCmdBtn.Margin = new Thickness(0, 0, 5, 0);
+                copyCmdBtn.Click += (_, _) =>
+                {
+                    try { Clipboard.SetText(capAg.InstallCmd); } catch { }
+                    noticeText.Foreground = UiTheme.BrushHex("#6EE7B7");
+                    noticeText.Text = $"已复制命令：{capAg.InstallCmd}（装完运行 `{capAg.LoginCmd}` 登录原厂账号后，点上方重新检测即可接入）";
+                    noticeText.Visibility = Visibility.Visible;
+                };
+                btnStack.Children.Add(copyCmdBtn);
+            }
+            var dlBtn = UiTheme.CreatePillButton("官方下载 ↗", quiet: true);
+            dlBtn.Padding = new Thickness(8, 4, 8, 4);
+            dlBtn.FontSize = 11;
+            dlBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+            dlBtn.Click += (_, _) => OpenUrlSafe(capAg.DownloadUrl);
+            btnStack.Children.Add(dlBtn);
+            DockPanel.SetDock(btnStack, Dock.Right);
+            rowDock.Children.Add(btnStack);
+
+            var infoCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
+            var headLine = new StackPanel { Orientation = Orientation.Horizontal };
+            headLine.Children.Add(new TextBlock { Text = ag.Name, FontSize = 12.6, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 6, 0) });
+            headLine.Children.Add(UiTheme.CreateBadge(
+                installed ? "✓ 已就绪" : ag.Badge,
+                installed ? UiTheme.BrushHex("#102926") : UiTheme.BrushHex("#172036"),
+                installed ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD")));
+            infoCol.Children.Add(headLine);
+            infoCol.Children.Add(new TextBlock { Text = ag.Desc, FontSize = 11, Foreground = UiTheme.InkMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+            rowDock.Children.Add(infoCol);
+            rowCard.Child = rowDock;
+            nativeStack.Children.Add(rowCard);
+        }
+        var rescanNativeBtn = UiTheme.CreatePillButton("重新检测本机引擎", quiet: true);
+        rescanNativeBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        rescanNativeBtn.FontSize = 11.4;
+        rescanNativeBtn.Click += async (_, _) =>
+        {
+            rescanNativeBtn.Content = "检测中…";
+            await ScanLocalEnginesAsync();
+            rescanNativeBtn.Content = "重新检测本机引擎";
+        };
+        nativeStack.Children.Add(rescanNativeBtn);
+        nativeEnginesCard.Child = nativeStack;
 
         // 表单控件
         var formStack = new StackPanel();
@@ -508,6 +662,16 @@ public sealed class OnboardingWizardDialog : Window
             Visibility = Visibility.Collapsed,
         };
         formStack.Children.Add(savedKeyHint);
+
+        var referralHint = new TextBlock
+        {
+            FontSize = 11,
+            Foreground = UiTheme.InkMuted,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 0),
+            Visibility = Visibility.Collapsed,
+        };
+        formStack.Children.Add(referralHint);
 
         var fillUnconfiguredCheck = new CheckBox
         {
@@ -587,9 +751,12 @@ public sealed class OnboardingWizardDialog : Window
             epInput.Text = selectedOpt.Endpoint;
             modelInput.Text = selectedOpt.DefaultModel;
             getKeyBtn.Visibility = string.IsNullOrEmpty(selectedOpt.KeyUrl) ? Visibility.Collapsed : Visibility.Visible;
+            getKeyBtn.Content = string.IsNullOrEmpty(selectedOpt.ReferralNote) ? "去官网免费领取 Key ↗" : "领免费额度并获取 Key ↗";
             bool hasSaved = IsPresetAlreadySaved(selectedOpt.Id);
             savedKeyHint.Visibility = hasSaved ? Visibility.Visible : Visibility.Collapsed;
             savedKeyHint.Text = hasSaved ? "✓ 本机已保存该平台 API Key，留空将直接复用。" : "";
+            referralHint.Visibility = string.IsNullOrEmpty(selectedOpt.ReferralNote) ? Visibility.Collapsed : Visibility.Visible;
+            referralHint.Text = selectedOpt.ReferralNote;
         }
 
         getKeyBtn.Click += (_, _) =>
@@ -662,6 +829,7 @@ public sealed class OnboardingWizardDialog : Window
         void SwitchTab(string key)
         {
             activeTab = key;
+            _activeConnectTab = key;
             foreach (var (k, b) in tabBtns)
             {
                 bool on = k == key;
@@ -670,19 +838,22 @@ public sealed class OnboardingWizardDialog : Window
                 b.Foreground = on ? UiTheme.InkPrimary : UiTheme.InkSecondary;
             }
             bool isOllama = key == "ollama";
-            providerCardsHost.Visibility = isOllama ? Visibility.Collapsed : Visibility.Visible;
-            formCard.Visibility = isOllama ? Visibility.Collapsed : Visibility.Visible;
+            bool isNative = key == "native";
+            bool isApi = !isOllama && !isNative;
+            providerCardsHost.Visibility = isApi ? Visibility.Visible : Visibility.Collapsed;
+            formCard.Visibility = isApi ? Visibility.Visible : Visibility.Collapsed;
             ollamaCard.Visibility = isOllama ? Visibility.Visible : Visibility.Collapsed;
+            nativeEnginesCard.Visibility = isNative ? Visibility.Visible : Visibility.Collapsed;
             noticeText.Visibility = Visibility.Collapsed;
-            if (!isOllama) RebuildProviderCards();
+            if (isApi) RebuildProviderCards();
         }
 
-        foreach (var (k, label) in new[] { ("cn", "国内免费与直连"), ("global", "国际与自定义 API"), ("ollama", "零 Key 本地离线") })
+        foreach (var (k, label) in new[] { ("cn", "国内免费与直连"), ("native", "原厂编码引擎（DSH / Claude / Codex）"), ("global", "国际与自定义 API"), ("ollama", "零 Key 本地离线") })
         {
             string cap = k;
             var btn = UiTheme.CreatePillButton(label);
-            btn.Padding = new Thickness(12, 5.5, 12, 5.5);
-            btn.FontSize = 12;
+            btn.Padding = new Thickness(11, 5.5, 11, 5.5);
+            btn.FontSize = 11.8;
             btn.Margin = new Thickness(0, 0, 6, 0);
             btn.Click += (_, _) => SwitchTab(cap);
             tabBtns[k] = btn;
@@ -692,10 +863,11 @@ public sealed class OnboardingWizardDialog : Window
         stack.Children.Add(tabBar);
         stack.Children.Add(providerCardsHost);
         stack.Children.Add(formCard);
+        stack.Children.Add(nativeEnginesCard);
         stack.Children.Add(ollamaCard);
         stack.Children.Add(noticeText);
 
-        SwitchTab("cn");
+        SwitchTab(_activeConnectTab);
 
         scroll.Content = stack;
         Grid.SetRow(scroll, 0);
@@ -720,6 +892,21 @@ public sealed class OnboardingWizardDialog : Window
         applyBtn.FontSize = 12.6;
         applyBtn.Click += async (_, _) =>
         {
+            if (activeTab == "native")
+            {
+                var firstNative = _detectedLocal.FirstOrDefault(h => h.Id is "deepseek_harness" or "claude_code" or "codex" or "acp");
+                if (firstNative == null)
+                {
+                    noticeText.Foreground = UiTheme.AmberText;
+                    noticeText.Text = "本机尚未检测到原厂编码引擎：推荐点击 DeepSeek Harness 的「复制安装命令」装好登录（送 2 元额度），或切回「国内免费与直连」领硅基流动免费额度。";
+                    noticeText.Visibility = Visibility.Visible;
+                    return;
+                }
+                applyBtn.IsEnabled = false;
+                await ApplyConnectionAsync(firstNative.Provider, firstNative.Endpoint, firstNative.Model, "", firstNative.Title, fillUnconfiguredCheck.IsChecked == true ? "unconfigured" : "single", noticeText);
+                applyBtn.IsEnabled = true;
+                return;
+            }
             if (activeTab == "ollama")
             {
                 var olHit = _detectedLocal.FirstOrDefault(h => h.Id == "ollama");

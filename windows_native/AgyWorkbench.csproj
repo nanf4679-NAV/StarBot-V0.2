@@ -6,7 +6,7 @@
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
     <AssemblyName>StarBot</AssemblyName>
-    <Version>0.2.0</Version>
+    <Version>0.2.2</Version>
     <AssemblyVersion>0.2.0.0</AssemblyVersion>
     <FileVersion>0.2.0.0</FileVersion>
     <Product>StarBot (星穹小伴)</Product>

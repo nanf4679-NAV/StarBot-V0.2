@@ -10,11 +10,26 @@
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
-[下载最新 Release (v0.2.1)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.0 历史包](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
+[下载最新 Release (v0.2.2)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.1) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
 
 ![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
 
-## v0.2.1 新特性与重点改进
+## v0.2.2 新特性：原厂编码引擎内置与四级零门槛上手阶梯
+
+> 不同模型的原厂客户端与订阅本就是体验最完整、性价比最高的方案。`v0.2.2` **绝不抢夺或替换你的原厂订阅**，而是直接把主流原厂编码代理作为一等公民内置到 StarBot 中，并提供清晰下载指引与可无损撤回的安全钩子同步：
+
+- **新增两大原厂订阅引擎适配器**：
+  - **`DeepSeek Harness`（`deepseek_harness`）**：国内最简零 Key 试用首选——安装并登录 DeepSeek Harness 即可领取官方 2 元新人体验额度，StarBot 自动检测直连（支持本机服务与 UTF-8 CLI 双通道）。
+  - **`Claude Code`（`claude_code`）**：直接复用本机 Claude Pro / Max 原厂订阅（流式正文 + 思考过程 + 真实 Token 计量），无需购买昂贵按量 API。
+  - 连同已内置的 **`OpenAI Codex`** 与 **`Antigravity ACP`**，凑齐四大原厂编码引擎。
+- **可选安全钩子与生态同步（保留原厂订阅 · 一键无损撤回）**：设置中心「订阅与模型」新增「原生编码引擎与安全钩子」面板，支持查看官网下载链接、一键复制安装命令、一键同步 StarBot 的全局规则、长期记忆、自定义 Skills、Codex MCP 与 Claude Code `PreToolUse` 安全拦截钩子，所有改动均写入显式受管区块，随时一键无损撤回。
+- **推荐新手四级上手阶梯**：
+  1. **国内最快零 Key 体验**：安装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`npm install -g @deepseek-ai/dsh`）登录即领 2 元额度直接开聊；
+  2. **免费额度扩充 / 多模型混搭**：前往 [硅基流动 SiliconFlow](https://cloud.siliconflow.cn/i/DeG8SDq5)（*注：含作者邀请码，新用户注册双方均可获赠官方免费额度，完全自愿，也可自行前往官网*）或智谱 `GLM-4-Flash` / 阿里云百炼 / 火山方舟领额度导入模型池；
+  3. **重度开发满血主力**：本机安装并登录 [Claude Code](https://docs.anthropic.com/en/docs/claude-code/overview) 或 [OpenAI Codex](https://github.com/openai/codex)，直接复用自己的原厂订阅；
+  4. **7×24 云电脑进阶**：需要电脑关机也能挂机看屏操控时，租一台 Windows 云主机（如 [雨云 Rainyun](https://www.rainyun.com/MTI4ODA4OQ==_)，*含作者邀请链接，完全自愿，任意同类云主机皆可*）接入「Bot 的电脑」。
+
+### v0.2.1 重点回顾
 
 - **首次启动新手引导（OOBE）与零 Key 友好上手**：全新电脑首次打开且尚未接入模型时，自动弹出三步引导——自动体检本机 `Antigravity / Codex / Ollama`，并提供硅基流动、智谱 `GLM-4-Flash`、阿里云百炼、火山方舟（豆包）、DeepSeek、Kimi 等一键直达免费/国内直连配置入口；未配置模型直接发言时，聊天报错卡片直接提供「一键接入 AI 大脑（1 分钟）→」按钮，配完自动重发。
 - **按平台单独导入 API Key，不再误覆盖全队**：设置中心「订阅与模型」每张厂商卡片均支持直接点击导入/管理 Key，默认「仅保存到模型池（不改动现有助手）」，并新增「只填补未配置助手」「仅修改当前助手」「统一应用给全部助手」四档精确作用域；角色编辑页取消默认全队覆盖，所有助手均可自由混搭不同模型。
@@ -47,7 +62,7 @@ cd starbot
 
 ### 3. 自行编译原生客户端
 
-Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.1-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.2-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
 python -m pip install pyinstaller cryptography

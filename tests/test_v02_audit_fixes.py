@@ -382,8 +382,8 @@ class V02AuditFixesTests(unittest.TestCase):
             fired1 = mgr.tick()
             self.assertEqual(len(fired1), 1)
             rid1 = fired1[0][1]
-            for _ in range(80):
-                if wb.store.get(rid1)['status'] == 'done':
+            for _ in range(120):
+                if wb.store.get(rid1)['status'] == 'done' and rid1 not in wb.running_ids:
                     break
                 time.sleep(0.03)
             job_after_1 = next(j for j in mgr.list_jobs() if j['id'] == jid)
@@ -396,8 +396,8 @@ class V02AuditFixesTests(unittest.TestCase):
             p2 = wb.store.get(rid2)['prompt']
             self.assertIn('doc_11.txt', p2)
             self.assertIn('doc_12.txt', p2)
-            for _ in range(80):
-                if wb.store.get(rid2)['status'] == 'done':
+            for _ in range(120):
+                if wb.store.get(rid2)['status'] == 'done' and rid2 not in wb.running_ids:
                     break
                 time.sleep(0.03)
             job_after_2 = next(j for j in mgr.list_jobs() if j['id'] == jid)
@@ -453,9 +453,10 @@ class V02AuditFixesTests(unittest.TestCase):
         manifest = (ROOT / 'android' / 'AndroidManifest.xml').read_text(encoding='utf-8')
         plugin = json.loads((ROOT / '.antigravity-plugin' / 'plugin.json').read_text(encoding='utf-8'))
         csproj = (ROOT / 'windows_native' / 'AgyWorkbench.csproj').read_text(encoding='utf-8')
-        self.assertIn('android:versionName="0.2.0"', manifest)
-        self.assertEqual(plugin['version'], '0.2.0')
-        self.assertIn('<Version>0.2.0</Version>', csproj)
+        ver = plugin['version']
+        self.assertRegex(ver, r'^0\.2\.\d+$')
+        self.assertIn(f'android:versionName="{ver}"', manifest)
+        self.assertIn(f'<Version>{ver}</Version>', csproj)
 
 
 if __name__ == '__main__':

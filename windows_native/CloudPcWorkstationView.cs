@@ -563,6 +563,26 @@ public sealed class CloudPcWorkstationView : Grid
         setupBtn.Padding = new Thickness(18, 7, 18, 7);
         setupBtn.Click += (_, _) => OpenConfigDialog();
         emptyStack.Children.Add(setupBtn);
+
+        var rentBtn = UiTheme.CreatePillButton("还没有云电脑？查看自建云主机推荐（雨云等） ↗", quiet: true);
+        rentBtn.HorizontalAlignment = HorizontalAlignment.Center;
+        rentBtn.FontSize = 11.4;
+        rentBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+        rentBtn.Margin = new Thickness(0, 10, 0, 0);
+        rentBtn.Click += (_, _) =>
+        {
+            try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo("https://www.rainyun.com/MTI4ODA4OQ==_") { UseShellExecute = true }); }
+            catch { }
+        };
+        emptyStack.Children.Add(rentBtn);
+        emptyStack.Children.Add(new TextBlock
+        {
+            Text = "任意 Windows 云主机均可接入；以上链接含作者邀请码，完全自愿选用。",
+            FontSize = 10.6,
+            Foreground = UiTheme.InkMuted,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 4, 0, 0),
+        });
         _unconfiguredCard.Child = emptyStack;
         bodyHost.Children.Add(_unconfiguredCard);
 

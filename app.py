@@ -164,6 +164,8 @@ class Handler(BaseHTTPRequestHandler):
                 skill_manager=app.skill_manager,
                 rule_manager=app.rule_manager,
             ))
+        if url.path == '/api/agent-hooks':
+            return self.json(200, app.agent_sync.list_agents())
         if url.path == '/api/subagents/config':
             return self.json(200, app.subagent_status(self.server.connections))
         if url.path == '/api/cloud-pc/status':
@@ -356,6 +358,7 @@ class Handler(BaseHTTPRequestHandler):
                 '/api/voice/summary', '/api/voice/transcribe', '/api/voice/tts', '/api/subagents/config', '/api/subagents/run',
                 '/api/cloud-pc/config', '/api/cloud-pc/tool',
                 '/api/image-gen/config', '/api/extensions/import', '/api/agent-rules',
+                '/api/agent-hooks/sync', '/api/agent-hooks/remove',
                 '/api/mcp', '/api/agent-skills', '/api/knowledge', '/api/automations',
                 '/api/permissions', '/api/checkpoints', '/api/browser',
                 '/api/turbo/config', '/api/turbo/scan-folder', '/api/turbo/batch',
@@ -428,6 +431,37 @@ class Handler(BaseHTTPRequestHandler):
                     skill_manager=app.skill_manager,
                     rule_manager=app.rule_manager,
                 )
+                return self.json(200, res)
+            if self.path == '/api/agent-hooks/sync':
+                p = payload if isinstance(payload, dict) else {}
+                aid = str(p.get('agent_id') or '').strip().lower()
+                if not aid:
+                    raise RequestError('请指定要同步的原生编码代理。')
+                ws = app.toolbox.current() if app.toolbox else ''
+                try:
+                    res = app.agent_sync.sync_agent(
+                        aid,
+                        rules=app.rule_manager.list_rules(ws),
+                        memories=app.store.list_memories(limit=40, scope='long_term'),
+                        skills=app.skill_manager.list_skills(ws),
+                        mcp_servers=app.mcp_manager.list_servers(),
+                        sync_rules=bool(p.get('sync_rules', True)),
+                        sync_skills=bool(p.get('sync_skills', True)),
+                        sync_hooks=bool(p.get('sync_hooks', True)),
+                        sync_mcp=bool(p.get('sync_mcp', False)),
+                    )
+                except ValueError as exc:
+                    raise RequestError(str(exc)) from exc
+                return self.json(200, res)
+            if self.path == '/api/agent-hooks/remove':
+                p = payload if isinstance(payload, dict) else {}
+                aid = str(p.get('agent_id') or '').strip().lower()
+                if not aid:
+                    raise RequestError('请指定要撤回同步的原生编码代理。')
+                try:
+                    res = app.agent_sync.remove_sync(aid)
+                except ValueError as exc:
+                    raise RequestError(str(exc)) from exc
                 return self.json(200, res)
             if self.path == '/api/image-gen/config':
                 try:

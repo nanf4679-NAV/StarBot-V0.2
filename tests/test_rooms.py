@@ -13,7 +13,12 @@ from engine import RequestError, Store, Workbench, read_roles
 class RoomTests(unittest.TestCase):
     def setUp(self):
         directory = tempfile.TemporaryDirectory()
-        self.addCleanup(directory.cleanup)
+        def _cleanup_dir():
+            deadline = time.monotonic() + 2.0
+            while getattr(self, 'app', None) and self.app.running_ids and time.monotonic() < deadline:
+                time.sleep(0.01)
+            directory.cleanup()
+        self.addCleanup(_cleanup_dir)
         self.data = Path(directory.name)
         self.config = Path(__file__).parents[1] / 'roles.json'
         self.store = Store(self.data / 'chat.db')

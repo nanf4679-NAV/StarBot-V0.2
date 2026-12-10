@@ -232,13 +232,17 @@ class ConnectionSettings:
             return self._cli_exists('antigravity', 'agy')
         if prov == 'codex':
             return self._cli_exists('codex')
+        if prov == 'claude_code':
+            return self._cli_exists('claude')
+        if prov == 'deepseek_harness':
+            return self._cli_exists('dsh') or (Path.home() / '.dsh' / 'agent-token.txt').is_file()
         if prov in ('ollama', 'lmstudio', 'llamacpp', 'opencode_serve', 'bundled'):
             return True
         return False
 
     def _save_vault_key(self, provider, endpoint, key):
         if provider not in ('grok', 'openai', 'opencode'):
-            raise RequestError('Codex 和 Antigravity 使用各自的本机登录，无需填写 API Key。')
+            raise RequestError('Codex、Claude Code、DeepSeek Harness 与 Antigravity 使用各自的原厂登录订阅，无需填写 API Key。')
         self.vault.mkdir(parents=True, exist_ok=True)
         path = self.key_path_for(provider, endpoint or '')
         encrypted = protect(key.encode('utf-8'))

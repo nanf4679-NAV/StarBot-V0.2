@@ -1057,7 +1057,7 @@ public sealed class RoleEditorDialog : Window
         var localProvPanel = new StackPanel { Visibility = Visibility.Collapsed };
         localProvPanel.Children.Add(StarryDialogChrome.Label("选择本机或本地离线后端"));
         var providerCombo = new ComboBox { Padding = new Thickness(8, 6, 8, 6) };
-        string[] localOrder = { "acp", "codex", "opencode", "ollama", "lmstudio", "llamacpp", "bundled", "demo" };
+        string[] localOrder = { "deepseek_harness", "claude_code", "codex", "acp", "opencode", "ollama", "lmstudio", "llamacpp", "bundled", "demo" };
         foreach (string pKey in localOrder)
         {
             string pLabel = providers[pKey]?["name"]?.GetValue<string>() ?? pKey;
