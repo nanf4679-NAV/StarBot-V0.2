@@ -24,7 +24,7 @@ $pubDir = Join-Path $Build 'wpf-publish'
 dotnet publish (Join-Path $wpfDir 'AgyWorkbench.csproj') `
     -c Release -r win-x64 --self-contained true `
     -p:Version=0.2.0 -p:DebugType=None -p:DebugSymbols=false `
-    -p:PublishSingleFile=true `
+    -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -o $pubDir --nologo
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
