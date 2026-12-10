@@ -716,14 +716,24 @@ public sealed class MainWindow : Window
         };
         _recentBox = recentBox;
         var recentOuter = new StackPanel();
-        recentOuter.Children.Add(new TextBlock
+        var recentHead = new DockPanel { Margin = new Thickness(2, 0, 0, 4) };
+        var importSessMiniBtn = UiTheme.CreatePillButton("导入", quiet: true);
+        importSessMiniBtn.Padding = new Thickness(6, 1.5, 6, 1.5);
+        importSessMiniBtn.FontSize = 10.4;
+        importSessMiniBtn.Foreground = UiTheme.InkMuted;
+        importSessMiniBtn.ToolTip = "从本机 Codex / Claude Code / DeepSeek / Antigravity 导入历史会话";
+        importSessMiniBtn.Click += (_, _) => OpenSessionImportDialog();
+        DockPanel.SetDock(importSessMiniBtn, Dock.Right);
+        recentHead.Children.Add(importSessMiniBtn);
+        recentHead.Children.Add(new TextBlock
         {
             Text = "最近会话",
             FontSize = 11,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkMuted,
-            Margin = new Thickness(2, 0, 0, 4),
+            VerticalAlignment = VerticalAlignment.Center,
         });
+        recentOuter.Children.Add(recentHead);
         _recentList = new StackPanel();
         recentOuter.Children.Add(_recentList);
         recentBox.Child = recentOuter;
@@ -10372,6 +10382,7 @@ public sealed class MainWindow : Window
             cm.Items.Add(Item("定时任务管理", OpenAutomationCenter));
             cm.Items.Add(new Separator());
             cm.Items.Add(Item("扩展工具、技能与项目规则", () => OpenExtensionsCenter("mcp")));
+            cm.Items.Add(Item("导入本地会话（Codex / Claude / DSH / Antigravity）…", OpenSessionImportDialog, null, UiTheme.Lagoon));
             cm.Items.Add(Item("一键导入其他 Agent 插件…", () => OpenExtensionsCenter("import"), null, UiTheme.Lagoon));
             cm.Items.Add(Item("后台浏览器自动化", OpenBrowserCenter));
             cm.Items.Add(Item("自动测试与验证", OpenAutoVerifyCenter));
@@ -10515,6 +10526,24 @@ public sealed class MainWindow : Window
         }
     }
 
+    public void OpenSessionImportDialog()
+    {
+        var dlg = new SessionImportDialog(Engine, _roles) { Owner = this };
+        ShowModalWithDepth(dlg);
+        if (dlg.ImportedAny)
+        {
+            ShowNotice(string.IsNullOrWhiteSpace(dlg.ResultMessage) ? "已完成本地会话导入。" : dlg.ResultMessage, "success");
+            _ = Dispatcher.InvokeAsync(async () =>
+            {
+                await RefreshSidebarAsync();
+                if (!string.IsNullOrWhiteSpace(dlg.FirstRoom) && !string.IsNullOrWhiteSpace(dlg.FirstSession))
+                {
+                    await OpenConversationAsync(dlg.FirstRoom, dlg.FirstSession);
+                }
+            });
+        }
+    }
+
     private void OpenUnifiedSettings(string initialTab = "subscriptions")
     {
         var cb = new UnifiedSettingsDialog.Callbacks
@@ -10528,6 +10557,7 @@ public sealed class MainWindow : Window
             OpenCloudPcPane = OpenCloudPcView,
             OpenExtensions = () => OpenExtensionsCenter("mcp"),
             OpenPluginImporter = () => OpenExtensionsCenter("import"),
+            OpenSessionImporter = OpenSessionImportDialog,
             OnSubagentSaved = updated =>
             {
                 _subagentConfig = updated;

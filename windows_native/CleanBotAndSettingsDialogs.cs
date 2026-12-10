@@ -474,6 +474,7 @@ public sealed class UnifiedSettingsDialog : Window
         public Action? OpenCloudPcPane { get; init; }
         public required Action OpenExtensions { get; init; }
         public Action? OpenPluginImporter { get; init; }
+        public Action? OpenSessionImporter { get; init; }
         public Action<JsonObject>? OnSubagentSaved { get; init; }
         public required Action OpenAutomations { get; init; }
         public required Action OpenSafetyCenter { get; init; }
@@ -1821,6 +1822,10 @@ public sealed class UnifiedSettingsDialog : Window
         page.Children.Add(ActionCard("📂 当前工作目录", string.IsNullOrEmpty(workspacePath) ? "未选择目录" : workspacePath, "切换工作目录", () => { Close(); cb.OpenWorkspacePicker(); }));
         page.Children.Add(ActionCard("🛡️ 文件变更 Diff、权限白名单与审计日志", "查看每次代码修改的高亮 Diff、一键回滚与安全执行策略。", "打开安全中心", () => { Close(); cb.OpenSafetyCenter(); }));
         page.Children.Add(ActionCard("🔌 扩展中心（MCP · 技能 · 项目规则 · 知识库）", "挂载 Stdio / HTTP / SSE 工具服务、自定义技能、CLAUDE.md 规则与本地知识库。", "打开扩展中心", () => { Close(); cb.OpenExtensions(); }));
+        if (cb.OpenSessionImporter != null)
+        {
+            page.Children.Add(ActionCard("💬 导入本地会话", "自动扫描本机 Codex、Claude Code、DeepSeek 与 Antigravity 的历史对话，勾选一键导入并支持增量刷新续聊。", "扫描并导入", () => { Close(); cb.OpenSessionImporter(); }));
+        }
         if (cb.OpenPluginImporter != null)
         {
             page.Children.Add(ActionCard("📥 跨 Agent 插件一键导入", "自动扫描本机 Claude Code、Claude Desktop、Cursor、Codex、Antigravity、OpenCode 与 OpenClaw 的 MCP、技能与规则，一键安全迁入。", "一键扫描导入", () => { Close(); cb.OpenPluginImporter(); }));

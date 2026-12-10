@@ -166,6 +166,15 @@ class Handler(BaseHTTPRequestHandler):
             ))
         if url.path == '/api/agent-hooks':
             return self.json(200, app.agent_sync.list_agents())
+        if url.path == '/api/sessions/import/scan':
+            params = parse_qs(url.query)
+            job_id = params.get('job_id', [''])[0].strip()
+            if not job_id:
+                return self.json(400, {'error': '缺少扫描任务 ID。'})
+            try:
+                return self.json(200, app.session_importer.get_scan_status(job_id))
+            except ValueError as exc:
+                return self.json(404, {'error': str(exc)})
         if url.path == '/api/subagents/config':
             return self.json(200, app.subagent_status(self.server.connections))
         if url.path == '/api/cloud-pc/status':
@@ -359,6 +368,7 @@ class Handler(BaseHTTPRequestHandler):
                 '/api/cloud-pc/config', '/api/cloud-pc/tool',
                 '/api/image-gen/config', '/api/extensions/import', '/api/agent-rules',
                 '/api/agent-hooks/sync', '/api/agent-hooks/remove',
+                '/api/sessions/import/scan', '/api/sessions/import/apply',
                 '/api/mcp', '/api/agent-skills', '/api/knowledge', '/api/automations',
                 '/api/permissions', '/api/checkpoints', '/api/browser',
                 '/api/turbo/config', '/api/turbo/scan-folder', '/api/turbo/batch',
@@ -460,6 +470,28 @@ class Handler(BaseHTTPRequestHandler):
                     raise RequestError('请指定要撤回同步的原生编码代理。')
                 try:
                     res = app.agent_sync.remove_sync(aid)
+                except ValueError as exc:
+                    raise RequestError(str(exc)) from exc
+                return self.json(200, res)
+            if self.path == '/api/sessions/import/scan':
+                p = payload if isinstance(payload, dict) else {}
+                lim = max(10, min(150, int(p.get('limit_per_source') or 60)))
+                sync_flag = bool(p.get('sync', False))
+                return self.json(200, app.session_importer.start_scan(limit_per_source=lim, sync=sync_flag))
+            if self.path == '/api/sessions/import/apply':
+                p = payload if isinstance(payload, dict) else {}
+                job_id = str(p.get('job_id') or '').strip()
+                keys = p.get('keys') if isinstance(p.get('keys'), list) else []
+                target_role = str(p.get('target_role') or 'lead').strip() or 'lead'
+                refresh_existing = bool(p.get('refresh_existing', True))
+                try:
+                    res = app.session_importer.import_sessions(
+                        app,
+                        job_id=job_id,
+                        keys=keys,
+                        target_role=target_role,
+                        refresh_existing=refresh_existing,
+                    )
                 except ValueError as exc:
                     raise RequestError(str(exc)) from exc
                 return self.json(200, res)

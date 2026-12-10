@@ -23,6 +23,7 @@ import metering
 import verification
 from agent_extensions import KnowledgeBase, McpManager, RuleManager, SkillManager
 from agent_sync import AgentHookSyncManager
+from session_importers import LocalSessionImportManager
 from agent_loop import ALLOWED_TOOLS, Artifacts, ToolResultCache, Turn, object_from_text, response_schema, run_agent_toolbelt, run_turn
 from attachments import AttachmentError, AttachmentStore
 from automations import AutomationManager
@@ -310,6 +311,8 @@ class Store:
                 db.execute('ALTER TABLE sessions ADD COLUMN sync_rev INTEGER NOT NULL DEFAULT 0')
             if 'local_only' not in session_cols:
                 db.execute('ALTER TABLE sessions ADD COLUMN local_only INTEGER NOT NULL DEFAULT 0')
+            if 'title' not in session_cols:
+                db.execute("ALTER TABLE sessions ADD COLUMN title TEXT NOT NULL DEFAULT ''")
             group_cols = {row['name'] for row in db.execute('PRAGMA table_info(groups)')}
             if 'sync_rev' not in group_cols:
                 db.execute('ALTER TABLE groups ADD COLUMN sync_rev INTEGER NOT NULL DEFAULT 0')
@@ -822,7 +825,7 @@ class Store:
 
     def sessions(self, room):
         with self.connect() as db:
-            rows = list(db.execute("SELECT id, epoch, created, local_only FROM sessions WHERE room=? ORDER BY (id='main'), rowid DESC", (room,)))
+            rows = list(db.execute("SELECT id, epoch, created, local_only, title FROM sessions WHERE room=? ORDER BY (id='main'), rowid DESC", (room,)))
             titles = dict(db.execute(f"""SELECT session, substr(prompt,1,38) FROM runs WHERE {self.ROOM_COLUMN}=?
                 AND rowid IN (SELECT min(rowid) FROM runs WHERE {self.ROOM_COLUMN}=? GROUP BY session)""", (room, room)))
             local_run_sessions = {
@@ -830,12 +833,74 @@ class Store:
             }
         entries = [dict(row) for row in rows]
         if not any(row['id'] == 'main' for row in entries) and ('main' in titles or not entries):
-            entries.append({'id':'main', 'epoch':0, 'created':'', 'local_only':0})
+            entries.append({'id':'main', 'epoch':0, 'created':'', 'local_only':0, 'title':''})
         for row in entries:
             row['local_only'] = bool(row.get('local_only') or row['id'] in local_run_sessions)
             row['has_messages'] = row['id'] in titles
-            row['title'] = titles.get(row['id']) or ('最初的会话' if row['id']=='main' else '新会话')
+            custom_title = str(row.get('title') or '').strip()
+            row['title'] = custom_title or titles.get(row['id']) or ('最初的会话' if row['id']=='main' else '新会话')
         return entries
+
+    def import_external_turns(self, *, room, session, role_id, title, turns, source_label='', start_index=0):
+        """将外部智能体历史回合幂等写入或增量追加到指定会话，支持后续直接续聊。"""
+        if not turns:
+            return 0
+        added = 0
+        with self.connect() as db:
+            db.execute("DELETE FROM sync_tombstones WHERE kind='session' AND target_key=?", (f'{room}::{session}',))
+            srow = db.execute('SELECT epoch FROM sessions WHERE room=? AND id=?', (room, session)).fetchone()
+            rev = self._bump_rev(db)
+            if srow is None:
+                epoch = 0
+                db.execute(
+                    'INSERT INTO sessions (room, id, created, epoch, sync_rev, local_only, title) VALUES (?, ?, ?, 0, ?, 0, ?)',
+                    (room, session, turns[0].get('created') or now(), rev, str(title or '')[:64]),
+                )
+            else:
+                epoch = int(srow['epoch'])
+                if title:
+                    db.execute('UPDATE sessions SET title=?, sync_rev=? WHERE room=? AND id=?', (str(title)[:64], rev, room, session))
+
+            existing = db.execute(
+                f'SELECT id FROM runs WHERE {self.ROOM_COLUMN}=? AND session=? AND epoch=? ORDER BY rowid ASC',
+                (room, session, epoch),
+            ).fetchall()
+            # 若目标会话曾被用户删除清空，则从第 0 轮重新全量导入
+            actual_start = 0 if len(existing) == 0 else max(len(existing), int(start_index or 0))
+            prev_id = existing[-1]['id'] if existing else None
+
+            for turn in turns[actual_start:]:
+                run_id = uuid4().hex
+                created = str(turn.get('created') or now())
+                prompt = str(turn.get('prompt') or '')
+                reply = str(turn.get('reply') or '')
+                thinking = str(turn.get('thinking') or '')
+                mdl = str(turn.get('model') or '').strip()
+                exec_label = f'导入自 {source_label}' + (f' · {mdl}' if mdl else '') if source_label else mdl
+                rev = self._bump_rev(db)
+                db.execute(
+                    'INSERT INTO runs (id, created, mode, prompt, runtime, local, roles, previous, status, result, error, '
+                    'cloud_tools, room, session, epoch, origin_host, execution_host, execution_label, sync_rev) '
+                    'VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?)',
+                    (run_id, created, 'chat', prompt, 'configured', 0, json.dumps([role_id]), prev_id,
+                     'done', reply, '', room, session, epoch, 'desktop', 'desktop', exec_label, rev),
+                )
+                db.execute(
+                    'INSERT INTO events (run_id, time, role, phase, text) VALUES (?, ?, ?, ?, ?)',
+                    (run_id, created, 'user', 'task', prompt),
+                )
+                if thinking:
+                    db.execute(
+                        'INSERT INTO events (run_id, time, role, phase, text) VALUES (?, ?, ?, ?, ?)',
+                        (run_id, created, role_id, 'thought', thinking),
+                    )
+                db.execute(
+                    'INSERT INTO events (run_id, time, role, phase, text) VALUES (?, ?, ?, ?, ?)',
+                    (run_id, created, role_id, 'chat', reply),
+                )
+                prev_id = run_id
+                added += 1
+        return added
 
     @staticmethod
     def _extract_att_ids(raw_json):
@@ -1415,6 +1480,7 @@ class Workbench:
         self.browser_agent = BrowserAgent(data_root)
         self.cloud_pc = CloudPcClient(data_root)
         self.agent_sync = AgentHookSyncManager(data_root)
+        self.session_importer = LocalSessionImportManager(data_root)
         self.turbo_config = TurboConfigStore(data_root)
         self.batch_manager = BatchMapReduceManager(data_root)
         self.workflow_manager = WorkflowPipelineManager(data_root)

@@ -412,7 +412,7 @@ class V02AuditFixesTests(unittest.TestCase):
 
             saved = mgr.upsert_job({
                 'name': '早报', 'trigger_type': 'daily', 'time_hhmm': '8:30',
-                'role_id': 'lead', 'prompt': '输出早报', 'enabled': True,
+                'role_id': 'lead', 'prompt': '输出早报', 'enabled': True, 'web_search': False,
             })
             self.assertEqual(saved['job']['time_hhmm'], '08:30')
             fired = mgr.tick(now_dt=datetime(2026, 12, 10, 8, 30, 0))

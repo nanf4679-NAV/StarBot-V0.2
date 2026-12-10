@@ -10,11 +10,18 @@
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
-[下载最新 Release (v0.2.2)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.1) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
+[下载最新 Release (v0.2.3)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.2](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.2) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
 
 ![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
 
-## v0.2.2 新特性：原厂编码引擎内置与四级零门槛上手阶梯
+## v0.2.3 新特性：一键导入本地智能体会话 + 原厂编码引擎内置
+
+- **导入本地智能体会话（Codex / Claude Code / DeepSeek / Antigravity）**：
+  - 全程只读并发扫描本机 **Codex**（`~/.codex/sessions`）、**Claude Code**（`~/.claude/projects`）、**DeepSeek Harness**（`~/.dsh/sessions`，支持多帧 `.jsonl.zstd` 批处理解压）与 **Antigravity**（`transcript.jsonl` + 会话标题库）历史对话，扫描界面实时跳动四家条数。
+  - 支持按来源筛选、关键词搜索、指定导入目标助手与多选一键导入；重复导入同一外部会话时自动**增量追加新回合（「顺带刷新已导入会话」）**，导入后直接在 StarBot 中无缝续聊。
+  - 可从左侧栏「最近会话 → 导入」、顶部菜单「工作区 → 导入本地会话」或「设置 → 插件、规则与记忆」随时打开。
+
+### v0.2.2 核心亮点：原厂编码引擎内置与四级零门槛上手阶梯
 
 > 不同模型的原厂客户端与订阅本就是体验最完整、性价比最高的方案。`v0.2.2` **绝不抢夺或替换你的原厂订阅**，而是直接把主流原厂编码代理作为一等公民内置到 StarBot 中，并提供清晰下载指引与可无损撤回的安全钩子同步：
 
@@ -62,7 +69,7 @@ cd starbot
 
 ### 3. 自行编译原生客户端
 
-Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.2-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.3-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
 python -m pip install pyinstaller cryptography
