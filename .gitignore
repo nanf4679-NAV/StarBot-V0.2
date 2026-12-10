@@ -1,0 +1,81 @@
+# Python 运行与缓存
+__pycache__/
+*.py[cod]
+*$py.class
+.venv/
+venv/
+env/
+.pytest_cache/
+.coverage
+
+# .NET 8 / WPF 构建产物
+bin/
+obj/
+*.user
+*.suo
+windows_native/EmbeddedEngine/
+
+# 打包与发布二进制
+build/
+dist/
+*.spec
+*.exe
+*.dll
+*.apk
+*.aab
+*.zip
+
+# Node / QA 临时依赖
+node_modules/
+qa/node_modules/
+
+# 运行期用户数据、数据库、日志与本地凭据（绝对禁止提交！）
+data/
+credentials/
+uploads/
+checkpoints/
+browser-profile/
+artifacts/
+logs/
+*.sqlite3
+*.sqlite3-wal
+*.sqlite3-shm
+*.db
+*.jsonl
+*.log
+*.dpapi
+
+# 密钥、证书与环境变量（绝对禁止提交！）
+.env
+.env.*
+*.key
+*.pem
+*.crt
+*.cer
+*.pfx
+*.p12
+*.jks
+*.keystore
+
+# 本机个性化运行配置文件（由程序在数据目录自动生成）
+subagent-config.json
+turbo-config.json
+turbo-batches.json
+turbo-workflows.json
+mcp-servers.json
+automations.json
+permissions.json
+skills.json
+machine.json
+relay_client.json
+server_model.json
+voice.json
+tablet.json
+roles.override.json
+
+# 操作系统与编辑器缓存
+.DS_Store
+Thumbs.db
+Desktop.ini
+.vscode/
+.idea/

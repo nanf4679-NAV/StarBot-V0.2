@@ -1,0 +1,220 @@
+# StarBot（星穹小伴）
+
+**简体中文** | [English](README_EN.md)
+
+> **纯原生桌面 + 移动端多角色 AI Agent 工作台** · `.NET 8 WPF` 纯原生星空客户端 × 零框架 Python 引擎 × 强模型并发 `deepseek-v4.1-flash` 子代理池 × 完整 6 大 Agent OS 核心引擎
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-7c3aed.svg)](LICENSE)
+[![Windows](https://img.shields.io/badge/Windows-.NET%208%20WPF%20Native-3b82f6.svg)](windows_native/)
+[![Backend](https://img.shields.io/badge/Engine-Python%203.11+%20Stdlib-10b981.svg)](app.py)
+[![Android](https://img.shields.io/badge/Android-100%25%20Native%20Java%20Views-f59e0b.svg)](android/)
+
+**StarBot（星穹小伴）** 是一款开源、本地优先（Local-First）的多模型 AI Agent 操作系统级工作台。  
+它摒弃臃肿的 Electron / WebView 壳，采用 **`.NET 8 WPF` 自绘星空粒子原生桌面端** 与 **100% 原生 Android 客户端**，并在后端以极简 Python 标准库完整实现了 **高并发子代理池、外部 Stdio MCP 挂载、Skills SOP 技能系统、本地 SQLite FTS5 知识库 RAG、真实浏览器 CDP 操控、文件写前快照 Diff 与一键回滚、分级权限白名单审计、后台定时/文件夹值守自动化、以及电脑关机云端离线接力**。
+
+---
+
+## 核心特性一览
+
+### 1. 100X 极速吞吐引擎：32 路子代理池 × 批量百路 Map-Reduce × 零延迟底座
+- **批量百路 Map-Reduce 工作台（一次吞几十上百份文件 / 网页 / 清单）**：支持直接拖放整个文件夹或几十份 PDF/Word/Excel/代码文件、批量粘贴多达 100 个网页 URL 或 CSV 清单行；以 **4~32 路 `deepseek-v4.1-flash` 真并发** 执行 Map（含 429 自动指数退避重试与 SSRF 防护），完成后由旗舰主脑 Reduce 生成横向对比报告，一键导出 **Excel CSV（UTF-8 BOM）/ Markdown / JSON**。
+- **底层全链路零阻塞提速**：单轮多个只读/搜索/RAG 工具自动 `ThreadPoolExecutor` 真并行 + 会话/批次共享零毫秒缓存；外部 Stdio MCP 升级为**常驻温热进程池**（后续调用从 `3500ms → 15ms`）；全局任务并发槽扩至 8 路。
+- **智能极速分流（Auto-Router）**：底部栏一键开启「⚡ 分流」，轻量问答/翻译自动秒切 `dsv4.1` 直出，复杂工程/重构保留旗舰大脑，每条极速回复附带 **「🧠 用旗舰重答」** 一键升档。
+- **`Ctrl+K` 极速指令面板 & 多角色串联流水线 & 自愈验证闭环**：任意界面按 `Ctrl+K` 模糊呼出 **剪贴板闪电处理**（秒译/秒解报错/总结并一键回写）、4 套内置 **多角色串联流水线**（调研→拆解→报告 / 拆解→实施→审查等），以及改完代码自动跑单测、失败自动读报错修复至绿灯的 **自动验证自愈闭环（Auto-Verify Loop）**。
+- **三条子代理调度通道全打通**：Antigravity ACP 原生 stdio MCP 自动挂载、OpenAI Function Calling (`spawn_subagents`)、通用显式高并发模式（`⚡ 高并发子代理`），支持最高 **32 路**并行且共享本地 RAG 与缓存。
+
+### 2. 完整 6 大 Agent OS 核心引擎
+| 能力支柱 | 核心模块 | 关键亮点 |
+| --- | --- | --- |
+| **外部 MCP 生态中心** | [`agent_extensions.py`](agent_extensions.py) | 图形化挂载任意外部 Stdio MCP Server（GitHub / Filesystem / SQLite / Fetch / 自定义脚本），支持实时 `tools/list` 探测与跨通道同步。 |
+| **Skills 标准化技能 SOP** | [`agent_extensions.py`](agent_extensions.py) | 内置 5 套高频工程 SOP（`/code-review`、`/bug-hunt`、`/research-brief`、`/doc-extract`、`/daily-digest`），支持中文 `/技能名` 快捷调用、常驻注入与工作区 `.agent/skills/*/SKILL.md` 自动发现。 |
+| **零依赖本地知识库 (RAG)** | [`agent_extensions.py`](agent_extensions.py) | 基于内置 **SQLite FTS5 + 中英文混合分词 + BM25 检索**，无需外部向量数据库即可导入本地代码库与文档目录，支持 `@引用` 与 Agent 自动检索。 |
+| **真实浏览器操控 (CDP)** | [`browser_agent.py`](browser_agent.py) | 零第三方依赖的纯原生 **RFC 6455 WebSocket + Edge/Chrome CDP** 引擎；支持可视化/无头切换、DOM 元素编号快照交互（点击/填表/滚动/JS 求值）、持久化登录态与手动关窗自愈。 |
+| **写前快照 Diff 与分级安全** | [`checkpoints.py`](checkpoints.py) / [`permissions.py`](permissions.py) | `严格审批 / 平衡模式 / 工作区自治` 三档权限策略；安全只读/测试命令白名单；破坏性高危命令硬拦截；每次文件改写自动留存快照、生成 Unified Diff 并支持**一键撤销整轮改动**；全链路写入 `audit.jsonl`。 |
+| **后台自动化与目录值守** | [`automations.py`](automations.py) | 支持**每日定时 / 固定间隔 / 5 段 Cron 表达式 / 本机文件夹新增变更监听**；内置任务槽位忙自动重试与桌面完成弹窗提醒。 |
+
+### 3. 纯原生多端体验与离线接力
+- **Windows 纯原生三态桌面形态**：主工作台窗口、置顶悬浮迷你小窗、透明像素胶囊桌面小伴三态无缝切换，切换期间不丢草稿、不断任务、不断实时语音。
+- **多角色小队协作 & 上下文管理**：内置 8 位可自定义专家角色，支持私聊、群聊、总管路由派单、多角色 Swarm 协同、`@ 引用` 上下文注入、`🗜 压缩` 长对话摘要压缩、以及任务运行期**排队续发**。
+- **Android 纯原生客户端 + 云端离线接力**：
+  - 电脑在线时，手机/平板经局域网固定证书 TLS 直连本机工作台，远程委派电脑执行本机任务。
+  - 电脑关机或离网时，自动无缝切换至自托管接力服务（[`relay_server.py`](relay_server.py)）继续对话；涉及本机文件的任务自动挂起为「等待电脑上线」，电脑重连后按原角色单次精准执行。
+
+---
+
+## 系统架构
+
+```mermaid
+flowchart TD
+    subgraph Clients["纯原生客户端层"]
+        Win[".NET 8 WPF 桌面端<br/>主工作台 / 置顶小窗 / 像素小伴"]
+        And["Android 100% 原生客户端<br/>局域网 TLS 直连 + 离线自动故障切换"]
+        Side["Antigravity Sidecar 插件<br/>IDE 侧栏嵌入"]
+    end
+
+    subgraph Core["本地 Agent OS 引擎（Python 3.11+ 标准库）"]
+        API["app.py / native_engine.py<br/>回环 HTTP + 会话令牌鉴权"]
+        Orch["engine.py / agent_loop.py<br/>多角色路由 · Swarm · 上下文压缩"]
+        Pool["subagent_pool.py<br/>强模型 × dsv4.1 2~10 路并发池"]
+        Ext["agent_extensions.py<br/>外部 Stdio MCP · Skills SOP · FTS5 RAG"]
+        Safe["permissions.py / checkpoints.py<br/>三档权限 · 高危拦截 · Diff 快照回滚 · 审计"]
+        Auto["browser_agent.py / automations.py<br/>Edge/Chrome CDP · Cron/文件夹值守"]
+    end
+
+    subgraph Models["多大脑后端 & 离线接力"]
+        ACP["Antigravity ACP / Codex"]
+        Cloud["OpenCode Go / xAI Grok / OpenAI 兼容 API"]
+        Local["Ollama / LM Studio / llama.cpp"]
+        Relay["relay_server.py（可选自托管）<br/>电脑关机云端离线续聊"]
+    end
+
+    Win --> API
+    And -->|在线局域网 TLS| API
+    And -->|电脑离线自动切换| Relay
+    Side --> API
+    API --> Orch
+    Orch --> Pool
+    Orch --> Ext
+    Orch --> Safe
+    Orch --> Auto
+    Orch --> ACP
+    Orch --> Cloud
+    Orch --> Local
+    Pool --> Cloud
+    API <-->|增量同步与离线任务回补| Relay
+```
+
+---
+
+## 界面实拍预览
+
+> 以下全部截图均在空白隔离测试目录中采集，不包含任何个人数据、真实路径或凭据信息。
+
+| Agent 主工作台（三栏原生星空界面） | 批量百路 Map-Reduce 流水线工作台（最高 32 路） |
+| :---: | :---: |
+| ![Agent 主工作台](docs/screenshots/01-agent-workspace.png) | ![批量百路 Map-Reduce 工作台](docs/screenshots/09-batch-mapreduce.png) |
+
+| `Ctrl+K` 极速指令与流水线面板 | 强模型 × `deepseek-v4.1-flash` 高并发子代理池 |
+| :---: | :---: |
+| ![Ctrl+K 极速指令面板](docs/screenshots/10-command-palette.png) | ![高并发子代理池](docs/screenshots/02-dsv41-subagent-pool.png) |
+
+| 外部 Stdio MCP 服务挂载中心 | Skills 标准化技能 SOP 库 |
+| :---: | :---: |
+| ![MCP 扩展中心](docs/screenshots/03-mcp-extensions.png) | ![Skills 技能 SOP](docs/screenshots/04-skills-sop.png) |
+
+| 文件写前快照 Unified Diff 与一键回滚 | 三档分级权限策略与命令白名单 |
+| :---: | :---: |
+| ![Diff 与一键回滚](docs/screenshots/05-diff-rollback.png) | ![权限策略与白名单](docs/screenshots/06-permissions-policy.png) |
+
+| 后台自动化调度与目录值守 | 真实浏览器操控引擎（Edge / Chrome CDP） |
+| :---: | :---: |
+| ![自动化值守中心](docs/screenshots/07-automations.png) | ![浏览器 CDP 引擎](docs/screenshots/08-browser-cdp.png) |
+
+---
+
+## 快速开始
+
+### 环境要求
+- **Python 3.11+**（运行核心引擎与全套单元测试零强制第三方依赖）
+- **Windows 10 / 11 + .NET 8.0 SDK**（编译纯原生 WPF 桌面端时必需）
+- 可选：`PyInstaller` + `cryptography`（打包单文件桌面 EXE 与局域网 TLS 证书）
+- 可选：JDK 17 + Android SDK Build-Tools（编译 Android 原生 APK）
+
+### 方式一：源码直接启动（最快体验）
+
+```powershell
+# 1. 克隆仓库
+git clone <你的仓库地址> starbot
+cd starbot
+
+# 2. 使用独立数据目录启动本地引擎并在浏览器预览
+python -B app.py --open --data-dir "$env:TEMP\starbot-data"
+
+# 或直接双击根目录 START.cmd
+```
+
+### 方式二：编译 Windows 纯原生单文件桌面端（推荐）
+
+```powershell
+# 准备打包依赖（仅编译 EXE 时需要）
+python -m pip install pyinstaller cryptography
+
+# 一键编译嵌入 Python 引擎的 .NET 8 WPF 单文件应用
+.\build-desktop.ps1
+
+# 产物位置：.\dist\StarBot.exe（同步提供中文名副本 .\dist\星穹小伴.exe）
+.\dist\StarBot.exe
+```
+
+### 方式三：运行全量自动化测试（124 项单测）
+
+```powershell
+python -B -m unittest discover -s tests -v
+```
+
+### 方式四：可选部署云端离线接力服务 & 编译 Android 原生端
+
+```powershell
+# 1. 启动云端离线接力服务（建议配合 HTTPS 反向代理）
+python -B relay_server.py --host 127.0.0.1 --port 8787 --data-dir ./relay-data
+
+# 2. 编译 Android 纯原生 APK（需配置 Android SDK 与本地签名库环境变量）
+python -B .\android\build.py `
+  --build-tools "$env:AGY_BUILD_TOOLS" `
+  --android-jar "$env:AGY_ANDROID_JAR" `
+  --keystore "$env:AGY_KEYSTORE" `
+  --alias starbot `
+  --output .\dist\StarBot-Android.apk
+```
+
+---
+
+## 首次使用配置与隐私安全保证
+
+1. **零内置账号与零硬编码密钥**：本源码仓库不包含任何个人 API Key、OAuth 登录态、服务器地址或历史对话。首次运行后，请在界面右上角「**成员与模型配置**」或「**更多 → 设置**」中按需填入您自己的模型 API Key（或连接本机已登录的 Antigravity ACP / Codex / Ollama）。
+2. **本地加密隔离存储**：Windows 上所有敏感 API Key 与语音密钥均通过系统级 **Windows DPAPI**（绑定当前登录用户）加密存储于 `%LOCALAPPDATA%\Agy Workbench\credentials\`，绝不写入源码目录或日志。
+3. **更多安全细节**：请参阅 [SECURITY.md](SECURITY.md) 与 [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md)。
+
+---
+
+## 项目目录结构
+
+```text
+.
+├── app.py                   # 回环 HTTP API 网关与 Web 静态服务
+├── native_engine.py         # 供 .NET 8 WPF 嵌入的无头原生引擎入口（含 --mcp-subagent）
+├── engine.py                # 核心任务编排器、会话存储、多角色派单与 Swarm 调度
+├── agent_loop.py            # 通用 Agent 工具调用循环（支持 Function Calling 与高并发子代理）
+├── subagent_pool.py         # 强模型 × deepseek-v4.1-flash 32 路高并发子代理池（含 429 重试与 MCP 桥接）
+├── turbo_engine.py          # 100X 极速引擎：批量百路 Map-Reduce、智能分流、多角色流水线与剪贴板闪电处理
+├── agent_extensions.py      # 外部 Stdio MCP 管理、Skills SOP 技能库、SQLite FTS5 本地知识库
+├── browser_agent.py         # 零依赖 RFC 6455 WebSocket + Edge/Chrome CDP 浏览器引擎
+├── permissions.py           # 三档权限策略、安全命令白名单、高危硬拦截与 audit.jsonl 审计
+├── checkpoints.py           # 文件写前快照、Unified Diff 生成与一键撤销回滚
+├── automations.py           # 定时 / 间隔 / 5 段 Cron / 文件夹监听后台值守调度器
+├── providers.py             # Antigravity ACP / 本地模型 (Ollama/LM Studio/llama.cpp) 适配
+├── connectors.py            # Codex / OpenCode Go / xAI Grok / OpenAI 兼容 API 连接器
+├── computer_use.py          # Windows 本机文件、命令、桌面键鼠操控与安全边界
+├── voice.py                 # 实时语音 SDP 交换与语音派单桥接
+├── tablet.py                # Android 局域网固定证书 TLS 代理与设备配对
+├── relay_server.py          # 可选自托管云端离线接力服务
+├── relay_sync.py            # 电脑端离线接力增量同步与断线续传任务回补
+├── roles.json               # 默认 8 位专家角色模板（无密钥、无端点）
+├── windows_native/          # .NET 8 WPF 纯原生 Windows 客户端源码（C#）
+├── android/                 # 100% 原生 Android 客户端源码（Java）与零 Gradle 构建脚本
+├── sidecars/                # Antigravity IDE 侧栏 Sidecar 插件
+├── web/                     # 轻量浏览器预览端静态资源
+├── tests/                   # 124 项端到端与模块单元测试套件
+├── tools/pack_source.py     # 自动脱敏源码打包工具
+├── docs/                    # 架构手册与脱敏界面截图
+├── SECURITY.md              # 安全模型与隐私说明
+├── CONTRIBUTING.md          # 贡献与开发指南
+└── LICENSE                  # MIT 开源许可证
+```
+
+---
+
+## 开源协议与独立声明
+
+- 本项目基于 **[MIT License](LICENSE)** 开源，欢迎自由使用、二次开发与社区贡献（请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+- **独立项目声明**：本项目为独立的开源客户端与编排工具，与 Google、Antigravity、OpenAI、DeepSeek、xAI、阿里云百炼或任何第三方模型厂商均无官方隶属或背书关系。各第三方服务与 CLI 工具的使用均受其各自服务条款约束。
