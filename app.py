@@ -104,13 +104,21 @@ class Handler(BaseHTTPRequestHandler):
                                    'surface': 'sidecar' if self.server.bridge else 'desktop' if app.toolbox else 'browser',
                                    'workspace': app.toolbox.current() if app.toolbox else '',
                                    'host_state': self._host_state()})
+        if url.path == '/api/pointer-markers':
+            qs = parse_qs(url.query)
+            try:
+                since = int((qs.get('since') or ['0'])[0])
+            except Exception:
+                since = 0
+            import computer_use as _cu
+            return self.json(200, _cu.list_pointer_markers(since))
         if url.path == '/api/relay' and getattr(self.server, 'relay', None):
             return self.json(200, self.server.relay.status())
         if url.path == '/api/voice/status':
             try:
                 svc = self.server.voice or VoiceService(app.store.database.parent)
                 return self.json(200, {
-                    **svc.settings(connections=self.server.connections),
+                    **svc.settings(connections=self.server.connections, workbench=app),
                     'memory_prompt': app.store.memory_prompt_block(),
                     'members': [
                         {'id': role.id, 'name': role.name, 'description': role.description} for role in app.roles.values()
@@ -364,7 +372,7 @@ class Handler(BaseHTTPRequestHandler):
         app = self.server.workbench
         if (self.path not in (
                 '/api/runs', '/api/groups', '/api/sessions', '/api/attachments', '/api/memories', '/api/predict-next',
-                '/api/voice/summary', '/api/voice/transcribe', '/api/voice/tts', '/api/subagents/config', '/api/subagents/run',
+                '/api/voice/summary', '/api/voice/transcribe', '/api/voice/tts', '/api/voice/fast-turn', '/api/subagents/config', '/api/subagents/run',
                 '/api/cloud-pc/config', '/api/cloud-pc/tool',
                 '/api/image-gen/config', '/api/extensions/import', '/api/agent-rules',
                 '/api/agent-hooks/sync', '/api/agent-hooks/remove',
@@ -632,6 +640,12 @@ class Handler(BaseHTTPRequestHandler):
             if self.path == '/api/voice/tts':
                 svc = self.server.voice or VoiceService(app.store.database.parent)
                 return self.json(200, svc.synthesize(payload, connections=self.server.connections))
+            if self.path == '/api/voice/fast-turn':
+                svc = self.server.voice or VoiceService(app.store.database.parent)
+                res = svc.fast_voice_turn(payload, workbench=app, connections=self.server.connections)
+                if getattr(self.server, 'relay', None) and res.get('run_id'):
+                    self.server.relay.nudge()
+                return self.json(200, res)
             if self.path == '/api/attachments':
                 if not isinstance(payload, dict) or not isinstance(payload.get('data_b64'), str):
                     raise RequestError('请提供有效的文件或图片内容。')
@@ -656,7 +670,7 @@ class Handler(BaseHTTPRequestHandler):
                 action = payload.get('action', 'status') if isinstance(payload, dict) else 'status'
                 return self.json(200, self.server.relay.control(action, payload))
             if self.path == '/api/voice/settings':
-                return self.json(200, self.server.voice.configure(payload, connections=self.server.connections))
+                return self.json(200, self.server.voice.configure(payload, connections=self.server.connections, workbench=app))
             if self.path == '/api/voice/task':
                 res = app.voice_task(payload)
                 if getattr(self.server, 'relay', None):

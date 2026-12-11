@@ -140,6 +140,17 @@ class VoiceError(ValueError):
     pass
 
 
+FAST_LLM_MODES = ('auto', 'custom')
+FAST_LLM_PROVIDERS = ('opencode', 'openai', 'grok', 'ollama', 'lmstudio')
+FAST_LLM_DEFAULT_ENDPOINTS = {
+    'opencode': 'https://opencode.ai/inference/go/openai/v1',
+    'openai': 'https://api.openai.com/v1',
+    'grok': 'https://api.x.ai/v1',
+    'ollama': 'http://127.0.0.1:11434/v1',
+    'lmstudio': 'http://127.0.0.1:1234/v1',
+}
+
+
 class VoiceService:
     def __init__(self, data):
         self.data = Path(data)
@@ -158,6 +169,11 @@ class VoiceService:
             'custom_tts_url': '',
             'custom_tts_model': 'kokoro',
             'custom_tts_voice': 'zf_xiaoxiao',
+            'fast_llm_enabled': True,
+            'fast_llm_mode': 'auto',
+            'fast_llm_provider': 'opencode',
+            'fast_llm_endpoint': '',
+            'fast_llm_model': '',
         }
         if not self.prefs_path.exists():
             return defaults
@@ -167,6 +183,8 @@ class VoiceService:
                 return defaults
             vname = raw.get('voice_name', 'Tina')
             emode = raw.get('engine_mode', 'native_agent')
+            fmode = raw.get('fast_llm_mode', 'auto')
+            fprov = str(raw.get('fast_llm_provider') or 'opencode').strip().lower()
             return {
                 'voice_name': vname if vname in VOICE_IDS else 'Tina',
                 'ptt_mode': bool(raw.get('ptt_mode', False)),
@@ -176,6 +194,11 @@ class VoiceService:
                 'custom_tts_url': str(raw.get('custom_tts_url') or '').strip(),
                 'custom_tts_model': str(raw.get('custom_tts_model') or 'kokoro').strip() or 'kokoro',
                 'custom_tts_voice': str(raw.get('custom_tts_voice') or 'zf_xiaoxiao').strip() or 'zf_xiaoxiao',
+                'fast_llm_enabled': bool(raw.get('fast_llm_enabled', True)),
+                'fast_llm_mode': fmode if fmode in FAST_LLM_MODES else 'auto',
+                'fast_llm_provider': fprov if fprov in FAST_LLM_PROVIDERS else 'opencode',
+                'fast_llm_endpoint': str(raw.get('fast_llm_endpoint') or '').strip(),
+                'fast_llm_model': str(raw.get('fast_llm_model') or '').strip(),
             }
         except (OSError, ValueError):
             return defaults
@@ -186,18 +209,26 @@ class VoiceService:
 
     def _read_custom_keys(self):
         if not self.custom_keys_path.exists():
-            return {'stt_key': '', 'tts_key': ''}
+            return {'stt_key': '', 'tts_key': '', 'fast_llm_key': ''}
         try:
             raw = json.loads(protect(base64.b64decode(self.custom_keys_path.read_bytes()), decrypt=True))
             if isinstance(raw, dict):
-                return {'stt_key': str(raw.get('stt_key') or ''), 'tts_key': str(raw.get('tts_key') or '')}
+                return {
+                    'stt_key': str(raw.get('stt_key') or ''),
+                    'tts_key': str(raw.get('tts_key') or ''),
+                    'fast_llm_key': str(raw.get('fast_llm_key') or ''),
+                }
         except (ValueError, OSError):
             pass
-        return {'stt_key': '', 'tts_key': ''}
+        return {'stt_key': '', 'tts_key': '', 'fast_llm_key': ''}
 
-    def _save_custom_keys(self, stt_key, tts_key):
+    def _save_custom_keys(self, stt_key, tts_key, fast_llm_key=''):
         self.custom_keys_path.parent.mkdir(exist_ok=True, parents=True)
-        encrypted = protect(json.dumps({'stt_key': stt_key, 'tts_key': tts_key}).encode('utf-8'))
+        encrypted = protect(json.dumps({
+            'stt_key': stt_key,
+            'tts_key': tts_key,
+            'fast_llm_key': fast_llm_key,
+        }).encode('utf-8'))
         atomic_write(self.custom_keys_path, base64.b64encode(encrypted).decode('ascii'), True)
 
     def _read(self):
@@ -260,7 +291,132 @@ class VoiceService:
             'openai_key': openai_key,
         }
 
-    def _public(self, config, prefs=None, connections=None):
+    def _resolve_fast_llm(self, prefs=None, connections=None, workbench=None, role_id=''):
+        """解析前置极速快答语言模型（自定义配置 → 子智能体高速池 → 已导入轻量快模型 → 当前角色端点）。"""
+        p = self._read_prefs() if prefs is None else prefs
+        if not p.get('fast_llm_enabled', True):
+            return None
+
+        ck = self._read_custom_keys()
+        keys = self._resolve_provider_keys(connections)
+
+        def _is_local_url(url_str: str) -> bool:
+            try:
+                host = (urlsplit(url_str).hostname or '').lower()
+                return host in ('127.0.0.1', 'localhost', '::1')
+            except ValueError:
+                return False
+
+        def _read_conn_key(prov: str, endpoint: str) -> str:
+            if connections is not None:
+                try:
+                    k = connections.read_key_for(prov, endpoint) or ''
+                    if k:
+                        return k
+                except OSError:
+                    pass
+            if prov == 'opencode':
+                return keys.get('opencode_key') or ''
+            low_ep = (endpoint or '').lower()
+            if 'dashscope.aliyuncs.com' in low_ep:
+                return keys.get('bailian_key') or ''
+            if 'generativelanguage.googleapis.com' in low_ep:
+                return keys.get('gemini_key') or ''
+            if 'api.openai.com' in low_ep:
+                return keys.get('openai_key') or ''
+            if 'api.deepseek.com' in low_ep:
+                return os.environ.get('DEEPSEEK_API_KEY', '').strip()
+            if 'api.x.ai' in low_ep or prov == 'grok':
+                return os.environ.get('XAI_API_KEY', '').strip()
+            return ''
+
+        # 1) 用户自定义前置快答模型
+        if p.get('fast_llm_mode') == 'custom' and p.get('fast_llm_model'):
+            prov = p.get('fast_llm_provider') or 'openai'
+            endpoint = (p.get('fast_llm_endpoint') or FAST_LLM_DEFAULT_ENDPOINTS.get(prov) or 'https://api.openai.com/v1').rstrip('/')
+            model = p['fast_llm_model'].strip()
+            api_key = ck.get('fast_llm_key') or _read_conn_key(prov, endpoint)
+            if api_key or prov in ('ollama', 'lmstudio') or _is_local_url(endpoint):
+                return {
+                    'provider': prov,
+                    'endpoint': endpoint,
+                    'model': model,
+                    'api_key': api_key or 'local',
+                    'source': 'custom',
+                    'label': model,
+                }
+
+        # 2) 自动优先：复用子智能体高速模型池（如 deepseek-v4.1-flash）
+        if workbench is not None and getattr(workbench, 'subagent_store', None) is not None:
+            try:
+                sub_cfg = workbench.subagent_store.read() or {}
+                s_prov = str(sub_cfg.get('provider') or '').strip().lower()
+                s_ep = str(sub_cfg.get('endpoint') or FAST_LLM_DEFAULT_ENDPOINTS.get(s_prov) or '').strip().rstrip('/')
+                s_mdl = str(sub_cfg.get('model') or '').strip()
+                if s_prov in ('opencode', 'openai', 'grok', 'ollama', 'lmstudio') and s_mdl and s_ep:
+                    s_key = _read_conn_key(s_prov, s_ep)
+                    if s_key or s_prov in ('ollama', 'lmstudio') or _is_local_url(s_ep):
+                        return {
+                            'provider': s_prov,
+                            'endpoint': s_ep,
+                            'model': s_mdl,
+                            'api_key': s_key or 'local',
+                            'source': 'subagent',
+                            'label': s_mdl,
+                        }
+            except Exception:
+                pass
+
+        # 3) 自动遍历已导入的最快非思考模型
+        fast_presets = (
+            ('opencode', 'https://opencode.ai/inference/go/openai/v1', 'deepseek-v4.1-flash'),
+            ('openai', 'https://dashscope.aliyuncs.com/compatible-mode/v1', 'qwen-turbo'),
+            ('openai', 'https://generativelanguage.googleapis.com/v1beta/openai', 'gemini-2.5-flash'),
+            ('openai', 'https://api.deepseek.com/v1', 'deepseek-chat'),
+            ('openai', 'https://api.siliconflow.cn/v1', 'Qwen/Qwen2.5-7B-Instruct'),
+            ('openai', 'https://open.bigmodel.cn/api/paas/v4', 'glm-4-flash'),
+            ('openai', 'https://api.moonshot.cn/v1', 'moonshot-v1-8k'),
+            ('openai', 'https://api.openai.com/v1', 'gpt-4o-mini'),
+            ('grok', 'https://api.x.ai/v1', 'grok-3-mini'),
+        )
+        for prov, ep, mdl in fast_presets:
+            k = _read_conn_key(prov, ep)
+            if k:
+                return {
+                    'provider': prov,
+                    'endpoint': ep,
+                    'model': mdl,
+                    'api_key': k,
+                    'source': 'auto',
+                    'label': mdl,
+                }
+
+        # 4) 兜底：若只配置了某个自定义兼容角色（如火山豆包/自建反代），复用该角色接口关闭思考参数快答
+        if workbench is not None and getattr(workbench, 'roles', None):
+            role_candidates = []
+            if role_id and role_id in workbench.roles:
+                role_candidates.append(workbench.roles[role_id])
+            for r in workbench.roles.values():
+                if r not in role_candidates:
+                    role_candidates.append(r)
+            for r in role_candidates:
+                r_prov = str(getattr(r, 'provider', '') or '').strip().lower()
+                r_ep = str(getattr(r, 'endpoint', '') or FAST_LLM_DEFAULT_ENDPOINTS.get(r_prov) or '').strip().rstrip('/')
+                r_mdl = str(getattr(r, 'model', '') or '').strip()
+                if r_prov in ('openai', 'opencode', 'grok', 'ollama', 'lmstudio') and r_ep and r_mdl:
+                    k = _read_conn_key(r_prov, r_ep)
+                    if k or r_prov in ('ollama', 'lmstudio') or _is_local_url(r_ep):
+                        return {
+                            'provider': r_prov,
+                            'endpoint': r_ep,
+                            'model': r_mdl,
+                            'api_key': k or 'local',
+                            'source': 'role_fallback',
+                            'label': r_mdl,
+                        }
+        return None
+
+    def _public(self, config, prefs=None, connections=None, workbench=None):
         p = self._read_prefs() if prefs is None else prefs
         ck = self._read_custom_keys()
         keys = self._resolve_provider_keys(connections)
@@ -281,6 +437,7 @@ class VoiceService:
             else 'Windows 本机语音'
         )
         native_ready = bool(stt_engine)
+        fast_resolved = self._resolve_fast_llm(p, connections=connections, workbench=workbench)
         return {
             'workspace': config['workspace'],
             'region': config['region'],
@@ -301,13 +458,22 @@ class VoiceService:
             'custom_tts_model': p['custom_tts_model'],
             'custom_tts_voice': p['custom_tts_voice'],
             'has_custom_tts_key': bool(ck['tts_key']),
+            'fast_llm_enabled': bool(p.get('fast_llm_enabled', True)),
+            'fast_llm_mode': p.get('fast_llm_mode', 'auto'),
+            'fast_llm_provider': p.get('fast_llm_provider', 'opencode'),
+            'fast_llm_endpoint': p.get('fast_llm_endpoint', ''),
+            'fast_llm_model': p.get('fast_llm_model', ''),
+            'has_fast_llm_key': bool(ck.get('fast_llm_key')),
+            'fast_llm_ready': bool(fast_resolved),
+            'fast_llm_resolved': (fast_resolved['label'] if fast_resolved else ''),
+            'fast_llm_source': (fast_resolved['source'] if fast_resolved else ''),
             'voices': [{'id': vid, 'label': lbl} for vid, lbl in VOICES],
         }
 
-    def settings(self, connections=None):
-        return self._public(self._read(), connections=connections)
+    def settings(self, connections=None, workbench=None):
+        return self._public(self._read(), connections=connections, workbench=workbench)
 
-    def configure(self, values, connections=None):
+    def configure(self, values, connections=None, workbench=None):
         if not isinstance(values, dict):
             raise VoiceError('语音配置格式无效。')
         with self.lock:
@@ -326,6 +492,16 @@ class VoiceService:
             custom_tts_model = (str(values.get('custom_tts_model') or '').strip() or 'kokoro') if 'custom_tts_model' in values else prefs['custom_tts_model']
             custom_tts_voice = (str(values.get('custom_tts_voice') or '').strip() or 'zf_xiaoxiao') if 'custom_tts_voice' in values else prefs['custom_tts_voice']
 
+            fast_llm_enabled = bool(values['fast_llm_enabled']) if 'fast_llm_enabled' in values else prefs['fast_llm_enabled']
+            fast_llm_mode = str(values.get('fast_llm_mode', prefs['fast_llm_mode']) or 'auto').strip().lower()
+            if fast_llm_mode not in FAST_LLM_MODES:
+                fast_llm_mode = prefs['fast_llm_mode']
+            fast_llm_provider = str(values.get('fast_llm_provider', prefs['fast_llm_provider']) or 'opencode').strip().lower()
+            if fast_llm_provider not in FAST_LLM_PROVIDERS:
+                fast_llm_provider = prefs['fast_llm_provider']
+            fast_llm_endpoint = _normalize_http_base(values['fast_llm_endpoint']) if 'fast_llm_endpoint' in values else prefs['fast_llm_endpoint']
+            fast_llm_model = str(values.get('fast_llm_model') or '').strip() if 'fast_llm_model' in values else prefs['fast_llm_model']
+
             new_prefs = {
                 'voice_name': voice_name,
                 'ptt_mode': ptt_mode,
@@ -335,13 +511,19 @@ class VoiceService:
                 'custom_tts_url': custom_tts_url,
                 'custom_tts_model': custom_tts_model,
                 'custom_tts_voice': custom_tts_voice,
+                'fast_llm_enabled': fast_llm_enabled,
+                'fast_llm_mode': fast_llm_mode,
+                'fast_llm_provider': fast_llm_provider,
+                'fast_llm_endpoint': fast_llm_endpoint,
+                'fast_llm_model': fast_llm_model,
             }
             self._save_prefs(new_prefs)
 
-            if 'custom_stt_key' in values or 'custom_tts_key' in values:
+            if any(k in values for k in ('custom_stt_key', 'custom_tts_key', 'fast_llm_key')):
                 ck = self._read_custom_keys()
                 stt_k = str(values.get('custom_stt_key') or '').strip() if 'custom_stt_key' in values else ck['stt_key']
                 tts_k = str(values.get('custom_tts_key') or '').strip() if 'custom_tts_key' in values else ck['tts_key']
+                fast_k = str(values.get('fast_llm_key') or '').strip() if 'fast_llm_key' in values else ck['fast_llm_key']
                 if 'custom_stt_key' in values and not stt_k and values.get('clear_custom_stt_key'):
                     stt_k = ''
                 elif 'custom_stt_key' in values and not stt_k:
@@ -350,11 +532,15 @@ class VoiceService:
                     tts_k = ''
                 elif 'custom_tts_key' in values and not tts_k:
                     tts_k = ck['tts_key']
-                self._save_custom_keys(stt_k, tts_k)
+                if 'fast_llm_key' in values and not fast_k and values.get('clear_fast_llm_key'):
+                    fast_k = ''
+                elif 'fast_llm_key' in values and not fast_k:
+                    fast_k = ck['fast_llm_key']
+                self._save_custom_keys(stt_k, tts_k, fast_k)
 
-            # 如果仅调整模式/音色/开源端点且未提交百炼密钥相关字段，直接返回
+            # 如果仅调整模式/音色/快答模型/开源端点且未提交百炼密钥相关字段，直接返回
             if not any(k in values for k in ('workspace', 'region', 'key')):
-                return self._public(self._read(), new_prefs, connections=connections)
+                return self._public(self._read(), new_prefs, connections=connections, workbench=workbench)
 
             config = self._read()
             region = values.get('region', config['region'])
@@ -374,7 +560,7 @@ class VoiceService:
             self.path.parent.mkdir(exist_ok=True, parents=True)
             encrypted = protect(json.dumps(config).encode('utf8'))
             atomic_write(self.path, base64.b64encode(encrypted).decode('ascii'), True)
-            return self._public(config, new_prefs, connections=connections)
+            return self._public(config, new_prefs, connections=connections, workbench=workbench)
 
     @staticmethod
     def _open_conn(base_url: str, timeout: int = 24):
@@ -930,3 +1116,206 @@ class VoiceService:
         if errors:
             raise VoiceError('语音转文字失败：' + '；'.join(errors[:2]))
         raise VoiceError('尚未配置语音识别密钥：请在右上角「语音 → 设置」填入百炼/开源 STT 地址，或先在设置里配置官方 API（OpenCode / 百炼 / Gemini / OpenAI）。')
+
+    def fast_voice_turn(self, values, workbench=None, connections=None):
+        """双脑低延迟语音前置路由：简单对话 1 秒直答并落盘，复杂/工具任务秒回过渡语并交由深度总管执行。"""
+        if not isinstance(values, dict):
+            return {'ok': False, 'available': False, 'route': 'escalate', 'reply': ''}
+        user_text = str(values.get('text') or '').strip()
+        if not user_text:
+            return {'ok': False, 'available': False, 'route': 'escalate', 'reply': ''}
+
+        prefs = self._read_prefs()
+        if not prefs.get('fast_llm_enabled', True):
+            return {'ok': True, 'available': False, 'route': 'escalate', 'reply': '', 'reason': 'disabled'}
+
+        room = str(values.get('room') or 'role:lead').strip() or 'role:lead'
+        role_id = str(values.get('role') or (room[5:] if room.startswith('role:') else 'lead')).strip() or 'lead'
+        session = str(values.get('session') or 'main').strip() or 'main'
+        role_name = str(values.get('role_name') or '总管').strip() or '总管'
+        role_desc = ''
+
+        if workbench is not None and getattr(workbench, 'roles', None):
+            r_obj = workbench.roles.get(role_id)
+            if r_obj is not None:
+                role_name = getattr(r_obj, 'name', '') or role_name
+                role_desc = str(getattr(r_obj, 'description', '') or '')[:160]
+
+        resolved = self._resolve_fast_llm(prefs, connections=connections, workbench=workbench, role_id=role_id)
+        if not resolved:
+            return {'ok': True, 'available': False, 'route': 'escalate', 'reply': '', 'reason': 'no_fast_model'}
+
+        # 拉取最近 4 轮会话摘要与置顶长期记忆，保证前置快答和深度总管上下文连贯
+        history_lines = []
+        mem_lines = []
+        if workbench is not None and getattr(workbench, 'store', None) is not None:
+            try:
+                epoch = workbench.store.epoch(room, session)
+                turns = workbench.store.recent_turns(room, session=session, epoch=epoch, limit=4)
+                for t in turns:
+                    u_q = re.sub(r'\s+', ' ', str(t.get('user') or t.get('prompt') or '')).strip()[:120]
+                    a_r = re.sub(r'\s+', ' ', str(t.get('assistant') or t.get('result') or '')).strip()[:160]
+                    if u_q:
+                        history_lines.append(f'用户：{u_q}')
+                    if a_r:
+                        history_lines.append(f'{role_name}：{a_r}')
+            except Exception:
+                pass
+            try:
+                mems = workbench.store.list_memories(limit=6, scope='long_term') or []
+                for m in mems[:5]:
+                    c = str(m.get('content') or '').strip()[:80]
+                    if c:
+                        mem_lines.append(f'- {c}')
+            except Exception:
+                pass
+
+        sys_prompt = (
+            f'你是「{role_name}」的语音极速对话入口（身份与口吻完全等同于「{role_name}」，绝不提及自己是前置模型、快答模型或系统路由）。\n'
+            + (f'角色简介：{role_desc}\n' if role_desc else '')
+            + '请在 1 秒内判断用户这句话是否需要调用工具或深度思考，并严格只返回一个合法 JSON 对象（严禁输出 Markdown 代码块或任何额外解释）：\n'
+            + '{"route":"direct"|"escalate","reply":"自然中文口语回复"}\n'
+            + '路由规则：\n'
+            + '1. route="direct"：打招呼、日常闲聊、简短问答、常识概念、快速建议、情绪回应、简短追问确认（无需读改本地文件、写代码、跑终端、联网搜最新资料、操浏览器、操云电脑、生图、批量处理、或深度长推演）。\n'
+            + '   此时 reply 用第一人称给出亲切、干脆、适合朗读的回答（1~3 句，最多 95 字，禁止 Markdown 符号/列表号）。\n'
+            + '2. route="escalate"：需要看/改工作区文件、写或审代码、执行命令、联网检索、操作网页/电脑/云电脑、生成图片、批量处理文档、调用子智能体，或明显需要深度分析规划的复杂问题。\n'
+            + '   此时 reply 立刻给出一句自然简短的过渡应答（10~28 字，例如「好嘞，我马上帮你查一下工作区文件，稍等几秒。」或「收到，我这就深入分析一下，你稍等片刻。」），绝不编造未核实的结果。'
+        )
+        user_sections = []
+        if mem_lines:
+            user_sections.append('用户长期偏好：\n' + '\n'.join(mem_lines))
+        if history_lines:
+            user_sections.append('最近对话：\n' + '\n'.join(history_lines[-6:]))
+        user_sections.append(f'用户刚刚口头说：{user_text}')
+        user_prompt = '\n\n'.join(user_sections)
+
+        started = time.monotonic()
+        endpoint = resolved['endpoint'].rstrip('/')
+        prov = resolved['provider']
+        model = resolved['model']
+        api_key = resolved['api_key']
+
+        headers = {'Content-Type': 'application/json'}
+        if api_key and api_key != 'local':
+            headers['Authorization'] = 'Bearer ' + api_key
+        if prov == 'opencode':
+            headers['User-Agent'] = 'AgyWorkbench/0.7'
+            headers['x-opencode-session'] = 'starry-voice-fast-brain'
+
+        body = {
+            'model': model,
+            'messages': [
+                {'role': 'system', 'content': sys_prompt},
+                {'role': 'user', 'content': user_prompt},
+            ],
+            'temperature': 0.25,
+            'max_tokens': 240,
+            'stream': False,
+        }
+        if 'dashscope.aliyuncs.com' in endpoint.lower():
+            body['enable_thinking'] = False
+
+        raw_reply = ''
+        try:
+            conn, base_path = self._open_conn(endpoint, timeout=7)
+            path = base_path if base_path.endswith('/chat/completions') else f'{base_path}/chat/completions'
+            try:
+                conn.request('POST', path, json.dumps(body, ensure_ascii=False).encode('utf-8'), headers)
+                resp = conn.getresponse()
+                raw = resp.read(131_072)
+            finally:
+                conn.close()
+            if resp.status != 200:
+                return {
+                    'ok': False, 'available': True, 'route': 'escalate', 'reply': '',
+                    'model': model, 'error': f'HTTP {resp.status}',
+                    'elapsed_ms': int((time.monotonic() - started) * 1000),
+                }
+            data = json.loads(raw.decode('utf-8', errors='replace'))
+            msg = ((data.get('choices') or [{}])[0]).get('message') or {}
+            content = msg.get('content')
+            if isinstance(content, list):
+                raw_reply = ''.join(str(p.get('text', '')) for p in content if isinstance(p, dict)).strip()
+            else:
+                raw_reply = str(content or '').strip()
+        except Exception as exc:
+            return {
+                'ok': False, 'available': True, 'route': 'escalate', 'reply': '',
+                'model': model, 'error': str(exc)[:120],
+                'elapsed_ms': int((time.monotonic() - started) * 1000),
+            }
+
+        # 清洗思考标签与代码块，稳健解析 JSON
+        cleaned = re.sub(r'<think>[\s\S]*?</think>', '', raw_reply, flags=re.IGNORECASE).strip()
+        cleaned = re.sub(r'^```(?:json)?\s*', '', cleaned, flags=re.IGNORECASE)
+        cleaned = re.sub(r'\s*```$', '', cleaned).strip()
+
+        route = ''
+        reply = ''
+        parsed_obj = None
+        l_idx = cleaned.find('{')
+        r_idx = cleaned.rfind('}')
+        if l_idx >= 0 and r_idx > l_idx:
+            try:
+                parsed_obj = json.loads(cleaned[l_idx:r_idx + 1])
+            except ValueError:
+                parsed_obj = None
+
+        if isinstance(parsed_obj, dict):
+            r_val = str(parsed_obj.get('route') or '').strip().lower()
+            route = 'direct' if r_val == 'direct' else 'escalate'
+            reply = strip_markdown_for_speech(str(parsed_obj.get('reply') or ''))[:220]
+        else:
+            # 容错：若模型直接说了自然口语而未包 JSON
+            spoken = strip_markdown_for_speech(cleaned)[:180]
+            tool_hints = ('文件', '代码', '目录', '运行', '命令', '网页', '浏览器', '搜索', '联网', '云电脑', '截图', '画图', '生图', '批量', '分析一下', '帮我改', '帮我写', '帮我查')
+            if spoken and not any(k in user_text for k in tool_hints) and len(spoken) <= 120:
+                route = 'direct'
+                reply = spoken
+            else:
+                route = 'escalate'
+                reply = '好嘞，我马上帮你处理，稍等几秒。'
+
+        if route == 'escalate' and not reply:
+            reply = '收到，我马上帮你处理，稍等几秒。'
+        if route == 'direct' and not reply:
+            route = 'escalate'
+            reply = '收到，我马上帮你看一下，稍等几秒。'
+
+        run_id = ''
+        if route == 'direct' and values.get('save_to_history', True) and workbench is not None and getattr(workbench, 'store', None) is not None:
+            try:
+                target_room = room
+                try:
+                    workbench.room(target_room)
+                except Exception:
+                    target_room = 'role:lead'
+                epoch = workbench.store.epoch(target_room, session)
+                label = f'语音快答 · {model}'
+                run_id = workbench.store.create(
+                    'chat', user_text, 'configured', False, [role_id], None, False,
+                    target_room, session, epoch,
+                    origin_host=workbench.host_kind, execution_host=workbench.host_kind,
+                    execution_label=label, status='done',
+                )
+                workbench.store.event(run_id, 'user', 'task', user_text)
+                workbench.store.event(run_id, role_id, 'chat', reply)
+                workbench.store.finish(
+                    run_id, 'done', result=reply,
+                    execution_host=workbench.host_kind,
+                    execution_label=label,
+                )
+                workbench.store.maybe_capture_explicit_memory(user_text)
+            except Exception:
+                run_id = ''
+
+        return {
+            'ok': True,
+            'available': True,
+            'route': route,
+            'reply': reply,
+            'model': model,
+            'source': resolved.get('source', 'auto'),
+            'run_id': run_id,
+            'elapsed_ms': int((time.monotonic() - started) * 1000),
+        }

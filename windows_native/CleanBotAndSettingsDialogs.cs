@@ -37,15 +37,15 @@ public sealed class QuickCreateBotDialog : Window
         JsonObject providers,
         JsonArray? apiPresets = null)
     {
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "新建 Bot", 540, 710);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "新建 Bot", 548, 748);
 
         var sources = BuildAvailableSources(roles, providers, apiPresets);
 
-        // 1. 顶部订阅复用状态提示条
+        // 1. 顶部订阅复用状态提示条（极简中性灰条 + 6px 翡翠圆点，告别整片绿框）
         var readyHintBanner = new Border
         {
-            Background = UiTheme.BrushHex("#10221C"),
-            BorderBrush = UiTheme.BrushHex("#1F5A46"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(12, 8, 12, 8),
@@ -54,7 +54,7 @@ public sealed class QuickCreateBotDialog : Window
         var readyHintDock = new DockPanel();
         var manageSubLink = UiTheme.CreatePillButton("管理订阅 →", quiet: true);
         manageSubLink.FontSize = 11.4;
-        manageSubLink.Foreground = UiTheme.Lagoon;
+        manageSubLink.Foreground = UiTheme.InkSecondary;
         manageSubLink.Padding = new Thickness(8, 2, 8, 2);
         manageSubLink.Click += (_, _) =>
         {
@@ -62,25 +62,36 @@ public sealed class QuickCreateBotDialog : Window
             Close();
         };
         DockPanel.SetDock(manageSubLink, Dock.Right);
+        var readyHintDot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 6.5,
+            Height = 6.5,
+            Fill = UiTheme.Emerald,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 7, 0),
+        };
+        DockPanel.SetDock(readyHintDot, Dock.Left);
         var readyHintText = new TextBlock
         {
             FontSize = 12,
-            Foreground = UiTheme.BrushHex("#6EE7B7"),
+            Foreground = UiTheme.InkSecondary,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         };
         readyHintDock.Children.Add(manageSubLink);
+        readyHintDock.Children.Add(readyHintDot);
         readyHintDock.Children.Add(readyHintText);
         readyHintBanner.Child = readyHintDock;
         body.Children.Add(readyHintBanner);
 
         // 2. 实时预览卡通形象 + Bot 名称
         string selectedAvatarKey = AvatarControl.PickerPresets[0].AvatarKey;
+        string selectedColorHex = "";
         var previewHost = new Border
         {
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 12, 0),
-            Child = new AvatarControl(selectedAvatarKey, 46),
+            Child = new AvatarControl(selectedAvatarKey, 56, previewColorHex: selectedColorHex),
         };
 
         var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -95,21 +106,49 @@ public sealed class QuickCreateBotDialog : Window
         topRow.Children.Add(nameStack);
         body.Children.Add(topRow);
 
-        // 2b. 可视化 Grok Bot 卡通形象选择器（实时跟随鼠标转眼睛）
-        body.Children.Add(StarryDialogChrome.Label("选择卡通形象（小眼睛会实时跟着你的鼠标转动）"));
-        var avatarGrid = new UniformGrid { Columns = 6, Margin = new Thickness(0, 2, 0, 8) };
-        var avatarTiles = new Dictionary<string, Border>(StringComparer.Ordinal);
+        // 2b. 可视化雕塑小伴形象 + 专属陶瓷色选择器（实时跟随鼠标转眼睛）
+        body.Children.Add(StarryDialogChrome.Label("选择雕塑形象与专属配色（60fps 跟随鼠标转眼睛）"));
+        var avatarGrid = new UniformGrid { Columns = 6, Margin = new Thickness(0, 2, 0, 6) };
+        var avatarTiles = new Dictionary<string, (Border Tile, Border AvHost)>(StringComparer.Ordinal);
+        var colorRings = new List<(string Token, Border Ring)>();
+        var customHexInput = UiTheme.CreateInputBox();
+        customHexInput.Width = 96;
+        customHexInput.Padding = new Thickness(7, 3.5, 7, 3.5);
+        customHexInput.FontSize = 11.2;
+        customHexInput.ToolTip = "可输入任意 #HEX 十六进制色值，例如 #FF6B8B";
+        bool syncingColorText = false;
+
+        void RefreshAvatarSelection()
+        {
+            previewHost.Child = new AvatarControl(selectedAvatarKey, 56, previewColorHex: selectedColorHex);
+            foreach (var kv in avatarTiles)
+            {
+                bool active = kv.Key == selectedAvatarKey;
+                kv.Value.Tile.Background = active ? UiTheme.CardHover : UiTheme.CardSoft;
+                kv.Value.Tile.BorderBrush = active ? UiTheme.InkPrimary : UiTheme.LineBorder;
+                kv.Value.AvHost.Child = new AvatarControl(kv.Key, 40, previewColorHex: selectedColorHex)
+                {
+                    HorizontalAlignment = HorizontalAlignment.Center,
+                };
+            }
+            foreach (var (tok, ring) in colorRings)
+            {
+                bool active = string.Equals(tok, selectedColorHex, StringComparison.OrdinalIgnoreCase);
+                ring.BorderBrush = active ? UiTheme.InkPrimary : Brushes.Transparent;
+                ring.BorderThickness = new Thickness(active ? 1.8 : 1.0);
+            }
+            if (!syncingColorText)
+            {
+                syncingColorText = true;
+                customHexInput.Text = selectedColorHex.StartsWith("#") ? selectedColorHex.ToUpperInvariant() : "";
+                syncingColorText = false;
+            }
+        }
 
         void SelectAvatar(string key)
         {
             selectedAvatarKey = key;
-            previewHost.Child = new AvatarControl(key, 46);
-            foreach (var kv in avatarTiles)
-            {
-                bool active = kv.Key == key;
-                kv.Value.Background = active ? UiTheme.BrushHex("#182032") : UiTheme.BrushHex("#10121A");
-                kv.Value.BorderBrush = active ? UiTheme.BrushHex("#5EEAD4") : UiTheme.LineBorder;
-            }
+            RefreshAvatarSelection();
         }
 
         foreach (var preset in AvatarControl.PickerPresets)
@@ -125,7 +164,8 @@ public sealed class QuickCreateBotDialog : Window
                 ToolTip = preset.Label,
             };
             var tileStack = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center };
-            tileStack.Children.Add(new AvatarControl(capKey, 34) { HorizontalAlignment = HorizontalAlignment.Center });
+            var avHost = new Border { Width = 40, Height = 40, HorizontalAlignment = HorizontalAlignment.Center };
+            tileStack.Children.Add(avHost);
             tileStack.Children.Add(new TextBlock
             {
                 Text = preset.Label,
@@ -136,11 +176,87 @@ public sealed class QuickCreateBotDialog : Window
             });
             tile.Child = tileStack;
             tile.MouseLeftButtonUp += (_, _) => SelectAvatar(capKey);
-            avatarTiles[capKey] = tile;
+            avatarTiles[capKey] = (tile, avHost);
             avatarGrid.Children.Add(tile);
         }
-        SelectAvatar(selectedAvatarKey);
         body.Children.Add(avatarGrid);
+
+        // 2c. 专属陶瓷色圆点条 + 自定义 HEX 输入
+        var colorRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
+        DockPanel.SetDock(customHexInput, Dock.Right);
+        colorRow.Children.Add(customHexInput);
+        var swatchPanel = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        foreach (var sw in AvatarAppearanceStore.ColorSwatches.Take(12))
+        {
+            string capVal = sw.Value;
+            var ring = new Border
+            {
+                Width = 24,
+                Height = 24,
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(2.2),
+                Margin = new Thickness(0, 0, 4, 2),
+                Cursor = Cursors.Hand,
+                ToolTip = string.IsNullOrEmpty(capVal) ? "默认多彩陶瓷色" : $"{sw.Name}（{capVal}）",
+            };
+            Brush dotBg;
+            if (string.IsNullOrEmpty(capVal))
+            {
+                var lg = new LinearGradientBrush(
+                    (Color)ColorConverter.ConvertFromString("#4888D8"),
+                    (Color)ColorConverter.ConvertFromString("#E05B81"),
+                    45);
+                lg.Freeze();
+                dotBg = lg;
+            }
+            else if (capVal == "mono")
+            {
+                dotBg = UiTheme.InkPrimary;
+            }
+            else
+            {
+                dotBg = UiTheme.BrushHex(sw.PreviewHex);
+            }
+            ring.Child = new Border
+            {
+                CornerRadius = new CornerRadius(10),
+                Background = dotBg,
+                BorderBrush = UiTheme.LineBorder,
+                BorderThickness = new Thickness(0.7),
+            };
+            ring.MouseLeftButtonUp += (_, _) =>
+            {
+                selectedColorHex = capVal;
+                RefreshAvatarSelection();
+            };
+            colorRings.Add((capVal, ring));
+            swatchPanel.Children.Add(ring);
+        }
+        colorRow.Children.Add(swatchPanel);
+        body.Children.Add(colorRow);
+
+        customHexInput.TextChanged += (_, _) =>
+        {
+            if (syncingColorText) return;
+            string t = customHexInput.Text.Trim();
+            if (string.IsNullOrEmpty(t))
+            {
+                selectedColorHex = "";
+                syncingColorText = true;
+                RefreshAvatarSelection();
+                syncingColorText = false;
+                return;
+            }
+            if (AvatarAppearanceStore.TryParseHexColor(t, out var col))
+            {
+                selectedColorHex = $"#{col.R:X2}{col.G:X2}{col.B:X2}";
+                syncingColorText = true;
+                RefreshAvatarSelection();
+                syncingColorText = false;
+            }
+        };
+
+        RefreshAvatarSelection();
 
         // 3. 快捷人设模板胶囊（一键填入简介与提示词）
         body.Children.Add(StarryDialogChrome.Label("快捷定位模板（点选即可，也可自由修改）"));
@@ -164,7 +280,7 @@ public sealed class QuickCreateBotDialog : Window
             chip.FontSize = 11.4;
             chip.Padding = new Thickness(10, 4, 10, 4);
             chip.Margin = new Thickness(0, 0, 6, 6);
-            chip.Background = UiTheme.BrushHex("#141722");
+            chip.Background = UiTheme.CardSoft;
             chip.BorderBrush = UiTheme.LineBorder;
             chip.Click += (_, _) =>
             {
@@ -245,15 +361,13 @@ public sealed class QuickCreateBotDialog : Window
             }
             if (opt.IsImportedSub)
             {
-                readyHintBanner.Background = UiTheme.BrushHex("#10221C");
-                readyHintBanner.BorderBrush = UiTheme.BrushHex("#1F5A46");
-                readyHintText.Foreground = UiTheme.BrushHex("#6EE7B7");
-                readyHintText.Text = $"✓ 已复用你在设置中导入的「{opt.SubscriptionName}」，无需再填 API Key";
+                readyHintDot.Fill = UiTheme.Emerald;
+                readyHintText.Foreground = UiTheme.InkPrimary;
+                readyHintText.Text = $"已复用「{opt.SubscriptionName}」，无需再填 API Key";
             }
             else
             {
-                readyHintBanner.Background = UiTheme.BrushHex("#141928");
-                readyHintBanner.BorderBrush = UiTheme.LineStrong;
+                readyHintDot.Fill = UiTheme.InkMuted;
                 readyHintText.Foreground = UiTheme.InkSecondary;
                 readyHintText.Text = $"当前使用「{opt.SubscriptionName}」，如需换其他订阅可点右侧管理";
             }
@@ -331,6 +445,10 @@ public sealed class QuickCreateBotDialog : Window
                     ["key"] = "",
                 };
                 var res = await engine.PostAsync("/api/connections", payload);
+                if (!string.IsNullOrWhiteSpace(selectedColorHex))
+                {
+                    AvatarAppearanceStore.SetRoleAppearance(autoId, selectedColorHex, null);
+                }
                 UpdatedRoles = res["roles"] as JsonArray;
                 CreatedRoleId = autoId;
                 Close();
@@ -520,38 +638,42 @@ public sealed class UnifiedSettingsDialog : Window
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(178) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
-        // 左侧导航栏
+        // 左侧导航栏（纯中性灰侧栏，深浅双模自动融合）
         var navBorder = new Border
         {
-            Background = UiTheme.BrushHex("#0C0E14"),
+            Background = UiTheme.LinenSidebar,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(0, 0, 1, 0),
-            Padding = new Thickness(0, 4, 12, 4),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(6, 6, 6, 6),
             Margin = new Thickness(0, 0, 16, 0),
         };
         var navStack = new StackPanel();
         navBorder.Child = navStack;
         Grid.SetColumn(navBorder, 0);
 
-        // 右侧内容区
+        // 右侧内容区（接入 60~144fps 惯性顺滑滚轮）
         var contentHost = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
-            Padding = new Thickness(0, 0, 6, 0),
+            Padding = new Thickness(0, 0, 8, 0),
         };
+        UiMotion.AttachSmoothScroll(contentHost);
         Grid.SetColumn(contentHost, 1);
 
-        var tabBorders = new Dictionary<string, (Border Card, TextBlock Label)>();
+        var tabBorders = new Dictionary<string, (Border Card, Border IconHost, TextBlock Label, string IconKey)>();
+        string currentTabKey = "";
         void SelectTab(string key)
         {
+            currentTabKey = key;
             foreach (var (k, pair) in tabBorders)
             {
                 bool active = k == key;
-                pair.Card.Background = active ? UiTheme.BrushHex("#1A1F2E") : Brushes.Transparent;
-                pair.Card.BorderBrush = active ? UiTheme.LineStrong : Brushes.Transparent;
+                pair.Card.Background = active ? UiTheme.CardHover : Brushes.Transparent;
                 pair.Label.Foreground = active ? UiTheme.InkPrimary : UiTheme.InkSecondary;
                 pair.Label.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+                pair.IconHost.Child = UiTheme.CreateVectorIcon(pair.IconKey, active ? UiTheme.InkPrimary : UiTheme.InkMuted, 13.5);
             }
             contentHost.Content = key switch
             {
@@ -567,19 +689,27 @@ public sealed class UnifiedSettingsDialog : Window
         }
         _selectTabAction = SelectTab;
 
-        var tabs = new (string Key, string Label)[]
+        var tabs = new (string Key, string IconKey, string Label)[]
         {
-            ("subscriptions", "🔑  订阅与模型"),
-            ("subagents", "⚡  子智能体"),
-            ("image_gen", "🎨  图片生成"),
-            ("bots", "🤖  助手管理"),
-            ("cloud", "🖥️  Bot 的电脑"),
-            ("workspace", "🛡️  工作区与安全"),
-            ("general", "⚙️  通用与系统"),
+            ("subscriptions", "key", "订阅与模型"),
+            ("subagents", "bolt", "子智能体"),
+            ("image_gen", "image", "图片生成"),
+            ("bots", "team", "助手管理"),
+            ("cloud", "monitor", "Bot 的电脑"),
+            ("workspace", "shield", "工作区与安全"),
+            ("general", "settings", "通用与系统"),
         };
-        foreach (var (key, label) in tabs)
+        foreach (var (key, iconKey, label) in tabs)
         {
             string cap = key;
+            var iconHost = new Border
+            {
+                Width = 18,
+                Height = 18,
+                Margin = new Thickness(0, 0, 8, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkMuted, 13.5),
+            };
             var tb = new TextBlock
             {
                 Text = label,
@@ -587,19 +717,24 @@ public sealed class UnifiedSettingsDialog : Window
                 Foreground = UiTheme.InkSecondary,
                 VerticalAlignment = VerticalAlignment.Center,
             };
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(iconHost);
+            row.Children.Add(tb);
+
             var itemBorder = new Border
             {
                 CornerRadius = new CornerRadius(8),
-                BorderThickness = new Thickness(1),
-                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
                 Background = Brushes.Transparent,
-                Padding = new Thickness(11, 8, 11, 8),
-                Margin = new Thickness(0, 0, 0, 4),
+                Padding = new Thickness(10, 8, 10, 8),
+                Margin = new Thickness(0, 0, 0, 3),
                 Cursor = Cursors.Hand,
-                Child = tb,
+                Child = row,
             };
+            itemBorder.MouseEnter += (_, _) => { if (currentTabKey != cap) itemBorder.Background = UiTheme.CardSoft; };
+            itemBorder.MouseLeave += (_, _) => { if (currentTabKey != cap) itemBorder.Background = Brushes.Transparent; };
             itemBorder.MouseLeftButtonUp += (_, _) => SelectTab(cap);
-            tabBorders[key] = (itemBorder, tb);
+            tabBorders[key] = (itemBorder, iconHost, tb, iconKey);
             navStack.Children.Add(itemBorder);
         }
 
@@ -619,21 +754,34 @@ public sealed class UnifiedSettingsDialog : Window
 
         var statusBanner = new Border
         {
-            Background = UiTheme.BrushHex("#101D1A"),
-            BorderBrush = UiTheme.BrushHex("#1E5242"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 8, 12, 8),
+            Padding = new Thickness(12, 9, 12, 9),
             Margin = new Thickness(0, 0, 0, 12),
         };
+        var statusRow = new DockPanel();
+        var statusDot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 6.5,
+            Height = 6.5,
+            Fill = UiTheme.Emerald,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        DockPanel.SetDock(statusDot, Dock.Left);
         var statusText = new TextBlock
         {
             Text = "正在读取当前子智能体调度策略…",
             FontSize = 12,
-            Foreground = UiTheme.BrushHex("#6EE7B7"),
+            Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        statusBanner.Child = statusText;
+        statusRow.Children.Add(statusDot);
+        statusRow.Children.Add(statusText);
+        statusBanner.Child = statusRow;
         page.Children.Add(statusBanner);
 
         // 1. 四挡策略卡片（默认不调用 / 默认少调用 / 优先高调用 / 自定义策略）
@@ -652,7 +800,7 @@ public sealed class UnifiedSettingsDialog : Window
 
         // 控件前向声明以便挡位切换时联动更新
         var concSlider = new Slider { Minimum = 1, Maximum = 32, IsSnapToTickEnabled = true, TickFrequency = 1, Value = 8 };
-        var concValTb = new TextBlock { FontSize = 12.5, FontWeight = FontWeights.Bold, Foreground = UiTheme.Lagoon, VerticalAlignment = VerticalAlignment.Center };
+        var concValTb = new TextBlock { FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, VerticalAlignment = VerticalAlignment.Center };
         var callsSlider = new Slider { Minimum = 0, Maximum = 20, IsSnapToTickEnabled = true, TickFrequency = 1, Value = 6 };
         var callsValTb = new TextBlock { FontSize = 12.2, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, VerticalAlignment = VerticalAlignment.Center };
         var batchSlider = new Slider { Minimum = 1, Maximum = 32, IsSnapToTickEnabled = true, TickFrequency = 1, Value = 12 };
@@ -699,10 +847,10 @@ public sealed class UnifiedSettingsDialog : Window
             foreach (var (k, ui) in modeCards)
             {
                 bool active = k == selectedMode;
-                ui.Card.Background = active ? UiTheme.BrushHex("#171E32") : UiTheme.CardWhite;
-                ui.Card.BorderBrush = active ? UiTheme.BrushHex("#6366F1") : UiTheme.LineBorder;
+                ui.Card.Background = active ? UiTheme.CardHover : UiTheme.CardWhite;
+                ui.Card.BorderBrush = active ? UiTheme.InkPrimary : UiTheme.LineBorder;
                 ui.Title.Foreground = active ? UiTheme.InkPrimary : UiTheme.InkSecondary;
-                ui.Badge.Foreground = active ? UiTheme.BrushHex("#A5B4FC") : UiTheme.InkMuted;
+                ui.Badge.Foreground = active ? UiTheme.InkPrimary : UiTheme.InkMuted;
             }
             bool isOff = selectedMode == "off";
             limitsCard.Opacity = isOff ? 0.48 : 1.0;
@@ -982,22 +1130,25 @@ public sealed class UnifiedSettingsDialog : Window
                 {
                     statusBanner.Background = UiTheme.CardSoft;
                     statusBanner.BorderBrush = UiTheme.LineBorder;
+                    statusDot.Fill = UiTheme.InkMuted;
                     statusText.Foreground = UiTheme.InkSecondary;
                     statusText.Text = "当前处于「默认不调用」模式：主模型将独立完成任务。";
                 }
                 else if (ready || fp)
                 {
-                    statusBanner.Background = UiTheme.BrushHex("#101D1A");
-                    statusBanner.BorderBrush = UiTheme.BrushHex("#1E5242");
-                    statusText.Foreground = UiTheme.BrushHex("#6EE7B7");
+                    statusBanner.Background = UiTheme.CardSoft;
+                    statusBanner.BorderBrush = UiTheme.LineBorder;
+                    statusDot.Fill = UiTheme.Emerald;
+                    statusText.Foreground = UiTheme.InkPrimary;
                     statusText.Text = ready
-                        ? $"✓ 已就绪：当前挡位「{modeLabel}」· 最大 {(int)concSlider.Value} 路并发 · 专用高速池 {modelInput.Text} 已连通"
-                        : $"✓ 已就绪：当前挡位「{modeLabel}」· 最大 {(int)concSlider.Value} 路并发 · 自动跟随当前 Bot 模型运行";
+                        ? $"已就绪 · 当前挡位「{modeLabel}」· 最大 {(int)concSlider.Value} 路并发 · 专用池 {modelInput.Text}"
+                        : $"已就绪 · 当前挡位「{modeLabel}」· 最大 {(int)concSlider.Value} 路并发 · 自动跟随当前 Bot 模型";
                 }
                 else
                 {
                     statusBanner.Background = UiTheme.AmberSoft;
                     statusBanner.BorderBrush = UiTheme.AmberBorder;
+                    statusDot.Fill = UiTheme.AmberText;
                     statusText.Foreground = UiTheme.AmberText;
                     statusText.Text = "未检测到专用子智能体 Key，且已关闭「跟随当前 Bot 模型」：请勾选自动跟随或先导入对应 API 订阅。";
                 }
@@ -1032,7 +1183,7 @@ public sealed class UnifiedSettingsDialog : Window
                 var updated = await _engine.PostAsync("/api/subagents/config", payload);
                 ApplyServerPayload(updated);
                 cb.OnSubagentSaved?.Invoke(updated);
-                saveHint.Foreground = UiTheme.BrushHex("#6EE7B7");
+                saveHint.Foreground = UiTheme.Emerald;
                 saveHint.Text = "✓ 子智能体调度策略已保存并立即生效。";
             }
             catch (Exception ex)
@@ -1073,14 +1224,27 @@ public sealed class UnifiedSettingsDialog : Window
             Padding = new Thickness(12, 8, 12, 8),
             Margin = new Thickness(0, 0, 0, 12),
         };
+        var imgStatusRow = new DockPanel();
+        var imgStatusDot = new System.Windows.Shapes.Ellipse
+        {
+            Width = 6.5,
+            Height = 6.5,
+            Fill = UiTheme.InkMuted,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 8, 0),
+        };
+        DockPanel.SetDock(imgStatusDot, Dock.Left);
         var statusText = new TextBlock
         {
             Text = "正在检测图片生成服务配置…",
             FontSize = 12,
             Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
+            VerticalAlignment = VerticalAlignment.Center,
         };
-        statusBanner.Child = statusText;
+        imgStatusRow.Children.Add(imgStatusDot);
+        imgStatusRow.Children.Add(statusText);
+        statusBanner.Child = imgStatusRow;
         page.Children.Add(statusBanner);
 
         var card = new Border
@@ -1186,15 +1350,17 @@ public sealed class UnifiedSettingsDialog : Window
             string rm = data["resolved_model"]?.GetValue<string>() ?? "";
             if (ready)
             {
-                statusBanner.Background = UiTheme.BrushHex("#101D1A");
-                statusBanner.BorderBrush = UiTheme.BrushHex("#1E5242");
-                statusText.Foreground = UiTheme.BrushHex("#6EE7B7");
-                statusText.Text = $"✓ 图片生成已就绪：当前生效后端为「{rp}」" + (string.IsNullOrEmpty(rm) ? "" : $" · 模型 {rm}");
+                statusBanner.Background = UiTheme.CardSoft;
+                statusBanner.BorderBrush = UiTheme.LineBorder;
+                imgStatusDot.Fill = UiTheme.Emerald;
+                statusText.Foreground = UiTheme.InkPrimary;
+                statusText.Text = $"图片生成已就绪 · 生效后端「{rp}」" + (string.IsNullOrEmpty(rm) ? "" : $" · 模型 {rm}");
             }
             else
             {
                 statusBanner.Background = UiTheme.AmberSoft;
                 statusBanner.BorderBrush = UiTheme.AmberBorder;
+                imgStatusDot.Fill = UiTheme.AmberText;
                 statusText.Foreground = UiTheme.AmberText;
                 statusText.Text = "暂未检测到可用的图片生成订阅 Key：请前往左侧「订阅与模型」导入 OpenAI / Grok / 硅基流动 / Gemini，或在此选择「自定义接口」填入本机/代理端点。";
             }
@@ -1225,8 +1391,8 @@ public sealed class UnifiedSettingsDialog : Window
                     ["quality"] = (qualityCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "standard",
                 });
                 ApplyImageGenPayload(updated);
-                hint.Foreground = UiTheme.BrushHex("#6EE7B7");
-                hint.Text = "✓ 图片生成配置已保存。";
+                hint.Foreground = UiTheme.Emerald;
+                hint.Text = "图片生成配置已保存。";
             }
             catch (Exception ex)
             {
@@ -1251,16 +1417,19 @@ public sealed class UnifiedSettingsDialog : Window
         var page = new StackPanel();
         page.Children.Add(SectionHeading("订阅与模型", "一次性导入订阅或自定义模型接口，后续新建任何助手都会自动复用，无需重复填写密钥。"));
 
-        var actionRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 12) };
-        var cfgApiBtn = UiTheme.CreatePillButton("🔑 导入订阅 / 自定义 API 接口", primary: true);
+        var actionRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+        var cfgApiBtn = UiTheme.CreatePillButton("", primary: true);
+        cfgApiBtn.Content = UiTheme.CreateIconText("key", "导入订阅 / 自定义 API", UiTheme.PrimaryBtnFg, UiTheme.PrimaryBtnFg, 12.5, 12, FontWeights.Medium);
         cfgApiBtn.Margin = new Thickness(0, 0, 8, 6);
         cfgApiBtn.Click += (_, _) => { Close(); cb.OpenSubscriptionApiEditor(); };
 
-        var subagentBtn = UiTheme.CreatePillButton("⚡ 子智能体并发调度设置");
+        var subagentBtn = UiTheme.CreatePillButton("");
+        subagentBtn.Content = UiTheme.CreateIconText("bolt", "子智能体并发设置", UiTheme.InkSecondary, UiTheme.InkPrimary, 12.5, 12);
         subagentBtn.Margin = new Thickness(0, 0, 8, 6);
         subagentBtn.Click += (_, _) => _selectTabAction?.Invoke("subagents");
 
-        var jsonBtn = UiTheme.CreatePillButton("📄 打开 roles.json", quiet: true);
+        var jsonBtn = UiTheme.CreatePillButton("", quiet: true);
+        jsonBtn.Content = UiTheme.CreateIconText("file", "打开 roles.json", UiTheme.InkMuted, UiTheme.InkSecondary, 12.5, 11.8);
         jsonBtn.Margin = new Thickness(0, 0, 0, 6);
         jsonBtn.Click += (_, _) => cb.OpenRolesJson();
 
@@ -1269,9 +1438,9 @@ public sealed class UnifiedSettingsDialog : Window
         actionRow.Children.Add(jsonBtn);
         page.Children.Add(actionRow);
 
-        // 原生编码引擎与安全钩子（保留各家原厂订阅，支持一键下载指引、规则/Skills/钩子同步与无损撤回）
+        // 1. 原生编码引擎与安全钩子（Apple / Linear 极简分组列表，零绿框色噪，6px 翡翠点表达就绪态）
         page.Children.Add(StarryDialogChrome.Label("原生编码引擎与安全钩子（保留各家原厂订阅，绝不改动账号与 API Key）"));
-        var nativeAgentsHost = new StackPanel { Margin = new Thickness(0, 2, 0, 12) };
+        var nativeAgentsHost = new StackPanel { Margin = new Thickness(0, 4, 0, 16) };
         var nativeStatusHint = new TextBlock
         {
             Text = "正在检测本机 DeepSeek Harness / Claude Code / Codex / Antigravity…",
@@ -1293,16 +1462,29 @@ public sealed class UnifiedSettingsDialog : Window
             }
             var opNotice = new TextBlock
             {
-                FontSize = 11.3,
-                Foreground = UiTheme.BrushHex("#6EE7B7"),
+                FontSize = 11.5,
+                Foreground = UiTheme.Emerald,
                 TextWrapping = TextWrapping.Wrap,
-                Margin = new Thickness(2, 0, 0, 6),
+                Margin = new Thickness(2, 0, 0, 8),
                 Visibility = Visibility.Collapsed,
             };
             nativeAgentsHost.Children.Add(opNotice);
 
-            foreach (var ag in arr.OfType<JsonObject>())
+            // 统一 Apple 分组容器（1 张干净中性卡片 + 1px 发丝内部分割线，彻底告别满屏墨绿砖块）
+            var groupBox = new Border
             {
+                Background = UiTheme.CardWhite,
+                BorderBrush = UiTheme.LineBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
+                ClipToBounds = true,
+            };
+            var groupStack = new StackPanel();
+            var list = arr.OfType<JsonObject>().ToList();
+
+            for (int idx = 0; idx < list.Count; idx++)
+            {
+                var ag = list[idx];
                 string aid = ag["id"]?.GetValue<string>() ?? "";
                 string aname = ag["name"]?.GetValue<string>() ?? aid;
                 string badge = ag["badge"]?.GetValue<string>() ?? "";
@@ -1318,24 +1500,25 @@ public sealed class UnifiedSettingsDialog : Window
                     .Where(x => !string.IsNullOrEmpty(x))
                     .ToList();
 
-                var card = new Border
+                var rowItem = new Border
                 {
-                    Background = installed ? UiTheme.BrushHex("#101A19") : UiTheme.CardWhite,
-                    BorderBrush = installed ? UiTheme.BrushHex("#1E5242") : UiTheme.LineBorder,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(10),
-                    Padding = new Thickness(12, 9, 12, 9),
-                    Margin = new Thickness(0, 0, 0, 7),
+                    Background = Brushes.Transparent,
+                    BorderBrush = UiTheme.LineBorder,
+                    BorderThickness = idx < list.Count - 1 ? new Thickness(0, 0, 0, 1) : new Thickness(0),
+                    Padding = new Thickness(14, 10, 12, 10),
                 };
+                rowItem.MouseEnter += (_, _) => rowItem.Background = UiTheme.CardHover;
+                rowItem.MouseLeave += (_, _) => rowItem.Background = Brushes.Transparent;
+
                 var dock = new DockPanel();
                 var btns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
                 if (installed && _engine != null)
                 {
                     var useLeadBtn = UiTheme.CreatePillButton("设为总管");
-                    useLeadBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
-                    useLeadBtn.FontSize = 11;
-                    useLeadBtn.Margin = new Thickness(0, 0, 5, 0);
+                    useLeadBtn.Padding = new Thickness(10, 4, 10, 4);
+                    useLeadBtn.FontSize = 11.2;
+                    useLeadBtn.Margin = new Thickness(0, 0, 6, 0);
                     useLeadBtn.Click += async (_, _) =>
                     {
                         useLeadBtn.IsEnabled = false;
@@ -1353,8 +1536,8 @@ public sealed class UnifiedSettingsDialog : Window
                             if (res["roles"] is JsonArray ur) _roles = ur;
                             if (res["api_presets"] is JsonArray up) _apiPresets = up;
                             cb.OnConnectionsUpdated?.Invoke(_roles, _apiPresets);
-                            opNotice.Foreground = UiTheme.BrushHex("#6EE7B7");
-                            opNotice.Text = $"✓ 已将「总管」切换为本机 {aname}（直接复用原厂订阅）。";
+                            opNotice.Foreground = UiTheme.Emerald;
+                            opNotice.Text = $"已将「总管」切换为本机 {aname}（直接复用原厂订阅）。";
                             opNotice.Visibility = Visibility.Visible;
                         }
                         catch (Exception ex)
@@ -1367,11 +1550,12 @@ public sealed class UnifiedSettingsDialog : Window
                     };
                     btns.Children.Add(useLeadBtn);
 
-                    var syncBtn = UiTheme.CreatePillButton(synced ? "撤回同步" : "同步钩子与规则", quiet: synced);
-                    syncBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
-                    syncBtn.FontSize = 11;
-                    syncBtn.Margin = new Thickness(0, 0, 5, 0);
-                    syncBtn.Foreground = synced ? UiTheme.AmberText : UiTheme.BrushHex("#93C5FD");
+                    var syncBtn = UiTheme.CreatePillButton(synced ? "撤回同步" : "同步规则", quiet: true);
+                    syncBtn.Padding = new Thickness(9, 4, 9, 4);
+                    syncBtn.FontSize = 11.2;
+                    syncBtn.Margin = new Thickness(0, 0, 4, 0);
+                    syncBtn.Foreground = synced ? UiTheme.AmberText : UiTheme.InkSecondary;
+                    syncBtn.ToolTip = synced ? "撤回同步到此引擎的钩子与规则" : "将工作区规则、Skills 与安全钩子同步给此编码引擎";
                     syncBtn.Click += async (_, _) =>
                     {
                         syncBtn.IsEnabled = false;
@@ -1399,31 +1583,28 @@ public sealed class UnifiedSettingsDialog : Window
                     };
                     btns.Children.Add(syncBtn);
                 }
-                else
+                else if (!string.IsNullOrEmpty(installCmd))
                 {
-                    if (!string.IsNullOrEmpty(installCmd))
+                    var copyBtn = UiTheme.CreatePillButton("复制安装命令");
+                    copyBtn.Padding = new Thickness(10, 4, 10, 4);
+                    copyBtn.FontSize = 11.2;
+                    copyBtn.Margin = new Thickness(0, 0, 4, 0);
+                    copyBtn.Click += (_, _) =>
                     {
-                        var copyBtn = UiTheme.CreatePillButton("复制安装命令");
-                        copyBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
-                        copyBtn.FontSize = 11;
-                        copyBtn.Margin = new Thickness(0, 0, 5, 0);
-                        copyBtn.Click += (_, _) =>
-                        {
-                            try { Clipboard.SetText(installCmd); } catch { }
-                            opNotice.Foreground = UiTheme.BrushHex("#6EE7B7");
-                            opNotice.Text = $"已复制安装命令：{installCmd}";
-                            opNotice.Visibility = Visibility.Visible;
-                        };
-                        btns.Children.Add(copyBtn);
-                    }
+                        try { Clipboard.SetText(installCmd); } catch { }
+                        opNotice.Foreground = UiTheme.InkSecondary;
+                        opNotice.Text = $"已复制安装命令：{installCmd}";
+                        opNotice.Visibility = Visibility.Visible;
+                    };
+                    btns.Children.Add(copyBtn);
                 }
 
                 if (!string.IsNullOrEmpty(dlUrl))
                 {
                     var dlBtn = UiTheme.CreatePillButton("官网 ↗", quiet: true);
-                    dlBtn.Padding = new Thickness(8, 3.5, 8, 3.5);
-                    dlBtn.FontSize = 11;
-                    dlBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+                    dlBtn.Padding = new Thickness(7, 4, 7, 4);
+                    dlBtn.FontSize = 11.2;
+                    dlBtn.Foreground = UiTheme.InkMuted;
                     dlBtn.Click += (_, _) =>
                     {
                         try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(dlUrl) { UseShellExecute = true }); }
@@ -1434,13 +1615,26 @@ public sealed class UnifiedSettingsDialog : Window
                 DockPanel.SetDock(btns, Dock.Right);
                 dock.Children.Add(btns);
 
-                var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-                var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
-                titleRow.Children.Add(new TextBlock { Text = aname, FontSize = 12.8, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 6, 0) });
-                titleRow.Children.Add(UiTheme.CreateBadge(
-                    installed ? (synced ? $"✓ 已同步 ({string.Join("/", syncedItems)})" : "✓ 本机已装") : badge,
-                    installed ? UiTheme.BrushHex("#102926") : UiTheme.BrushHex("#172036"),
-                    installed ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD")));
+                var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
+                var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                titleRow.Children.Add(new TextBlock
+                {
+                    Text = aname,
+                    FontSize = 13,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = UiTheme.InkPrimary,
+                    Margin = new Thickness(0, 0, 9, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+                if (installed)
+                {
+                    string stTxt = synced ? $"已同步 ({string.Join("/", syncedItems)})" : "本机已装";
+                    titleRow.Children.Add(UiTheme.CreateStatusDotLabel(stTxt, UiTheme.Emerald, UiTheme.InkMuted, 11.0));
+                }
+                else if (!string.IsNullOrWhiteSpace(badge))
+                {
+                    titleRow.Children.Add(UiTheme.CreateStatusDotLabel(badge, UiTheme.InkMuted, UiTheme.InkMuted, 11.0));
+                }
                 info.Children.Add(titleRow);
                 info.Children.Add(new TextBlock
                 {
@@ -1451,9 +1645,11 @@ public sealed class UnifiedSettingsDialog : Window
                     Margin = new Thickness(0, 2.5, 0, 0),
                 });
                 dock.Children.Add(info);
-                card.Child = dock;
-                nativeAgentsHost.Children.Add(card);
+                rowItem.Child = dock;
+                groupStack.Children.Add(rowItem);
             }
+            groupBox.Child = groupStack;
+            nativeAgentsHost.Children.Add(groupBox);
         }
 
         if (_engine != null)
@@ -1472,66 +1668,86 @@ public sealed class UnifiedSettingsDialog : Window
             });
         }
 
-        // 展示已导入与可导入订阅清单（每张卡片均可直接点击单独导入 Key，绝不默认强行覆盖全队！）
-        page.Children.Add(StarryDialogChrome.Label("点击任意模型平台即可单独导入或更新 API Key（互不影响，可为不同助手自由混搭）"));
+        // 2. 模型平台分组清单（纯净中性卡片 + 1px 发丝线 + 6px 翡翠点，彻底去绿油油）
+        page.Children.Add(StarryDialogChrome.Label("模型平台接口（点击任意一行导入或管理 API Key，各助手可自由混搭）"));
         var presets = (apiPresets ?? new JsonArray()).OfType<JsonObject>().ToList();
         var ordered = presets.OrderByDescending(p => p["key_configured"]?.GetValue<bool>() == true).ToList();
-        foreach (var p in ordered)
-        {
-            var capPreset = p;
-            bool configured = p["key_configured"]?.GetValue<bool>() == true;
-            string pname = p["name"]?.GetValue<string>() ?? "";
-            string defM = p["default_model"]?.GetValue<string>() ?? "";
-            string ep = p["endpoint"]?.GetValue<string>() ?? "自定义兼容地址";
 
-            var rowCard = new Border
+        var platformsCard = new Border
+        {
+            Background = UiTheme.CardWhite,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Margin = new Thickness(0, 4, 0, 8),
+            ClipToBounds = true,
+        };
+        var platformsStack = new StackPanel();
+
+        for (int i = 0; i < ordered.Count; i++)
+        {
+            var capPreset = ordered[i];
+            bool configured = capPreset["key_configured"]?.GetValue<bool>() == true;
+            string pname = capPreset["name"]?.GetValue<string>() ?? "";
+            string defM = capPreset["default_model"]?.GetValue<string>() ?? "";
+            string ep = capPreset["endpoint"]?.GetValue<string>() ?? "自定义兼容地址";
+
+            var rowItem = new Border
             {
-                Background = configured ? UiTheme.BrushHex("#101D1A") : UiTheme.CardWhite,
-                BorderBrush = configured ? UiTheme.BrushHex("#1E5242") : UiTheme.LineBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(12, 9, 12, 9),
-                Margin = new Thickness(0, 0, 0, 7),
+                Background = Brushes.Transparent,
+                BorderBrush = UiTheme.LineBorder,
+                BorderThickness = i < ordered.Count - 1 ? new Thickness(0, 0, 0, 1) : new Thickness(0),
+                Padding = new Thickness(14, 10, 14, 10),
                 Cursor = Cursors.Hand,
                 ToolTip = configured ? $"点击更新「{pname}」密钥或分配模型" : $"点击直接导入「{pname}」API Key",
             };
-            UiMotion.AttachSmoothHover(
-                rowCard,
-                configured ? Color.FromRgb(0x10, 0x1D, 0x1A) : Color.FromRgb(0x11, 0x13, 0x1B),
-                configured ? Color.FromRgb(0x14, 0x26, 0x22) : Color.FromRgb(0x19, 0x1E, 0x2C));
+            rowItem.MouseEnter += (_, _) => rowItem.Background = UiTheme.CardHover;
+            rowItem.MouseLeave += (_, _) => rowItem.Background = Brushes.Transparent;
 
             var dock = new DockPanel();
-            var statusPill = new Border
+            var rightStatus = new StackPanel
             {
-                Background = configured ? UiTheme.BrushHex("#14352A") : UiTheme.BrushHex("#182136"),
-                BorderBrush = configured ? UiTheme.BrushHex("#256B54") : UiTheme.BrushHex("#324773"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(10, 3.5, 10, 3.5),
+                Orientation = Orientation.Horizontal,
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = new TextBlock
-                {
-                    Text = configured ? "✓ 已导入 · 管理" : "导入 Key →",
-                    FontSize = 11.2,
-                    FontWeight = FontWeights.SemiBold,
-                    Foreground = configured ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD"),
-                },
             };
-            DockPanel.SetDock(statusPill, Dock.Right);
-            var info = new StackPanel();
+            if (configured)
+            {
+                rightStatus.Children.Add(UiTheme.CreateStatusDotLabel("已导入", UiTheme.Emerald, UiTheme.InkSecondary, 11.4));
+                rightStatus.Children.Add(new TextBlock
+                {
+                    Text = "管理 ›",
+                    FontSize = 11.4,
+                    Foreground = UiTheme.InkMuted,
+                    Margin = new Thickness(10, 0, 0, 0),
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            }
+            else
+            {
+                rightStatus.Children.Add(new TextBlock
+                {
+                    Text = "导入 Key ›",
+                    FontSize = 11.4,
+                    Foreground = UiTheme.InkMuted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            }
+            DockPanel.SetDock(rightStatus, Dock.Right);
+
+            var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
             info.Children.Add(new TextBlock { Text = pname, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary });
             info.Children.Add(new TextBlock
             {
-                Text = string.IsNullOrEmpty(defM) ? ep : $"默认型号：{defM} · {ep}",
-                FontSize = 11.3,
+                Text = string.IsNullOrEmpty(defM) ? ep : $"{defM}  ·  {ep}",
+                FontSize = 11.2,
                 Foreground = UiTheme.InkMuted,
                 TextTrimming = TextTrimming.CharacterEllipsis,
-                Margin = new Thickness(0, 2, 10, 0),
+                Margin = new Thickness(0, 2, 0, 0),
             });
-            dock.Children.Add(statusPill);
+            dock.Children.Add(rightStatus);
             dock.Children.Add(info);
-            rowCard.Child = dock;
-            rowCard.MouseLeftButtonUp += (_, _) =>
+            rowItem.Child = dock;
+            rowItem.MouseLeftButtonUp += (_, _) =>
             {
                 if (_engine == null)
                 {
@@ -1549,8 +1765,10 @@ public sealed class UnifiedSettingsDialog : Window
                     _selectTabAction?.Invoke("subscriptions");
                 }
             };
-            page.Children.Add(rowCard);
+            platformsStack.Children.Add(rowItem);
         }
+        platformsCard.Child = platformsStack;
+        page.Children.Add(platformsCard);
         return page;
     }
 
@@ -1559,7 +1777,8 @@ public sealed class UnifiedSettingsDialog : Window
         var page = new StackPanel();
         page.Children.Add(SectionHeading("助手管理", "每位助手都可以单独指定不同厂商与模型，互不干扰。"));
 
-        var addBtn = UiTheme.CreatePillButton("＋ 新建助手", primary: true);
+        var addBtn = UiTheme.CreatePillButton("", primary: true);
+        addBtn.Content = UiTheme.CreateIconText("plus", "新建助手", UiTheme.PrimaryBtnFg, UiTheme.PrimaryBtnFg, 12.5, 12, FontWeights.Medium);
         addBtn.HorizontalAlignment = HorizontalAlignment.Left;
         addBtn.Margin = new Thickness(0, 0, 0, 12);
         addBtn.Click += (_, _) => { Close(); cb.OpenQuickCreateBot(); };
@@ -1584,15 +1803,43 @@ public sealed class UnifiedSettingsDialog : Window
             };
             var dock = new DockPanel();
             string ravKey = r["avatar"]?.GetValue<string>() ?? rid;
-            var av = new AvatarControl(ravKey, 34) { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+            string capRid = rid;
+            string capRname = rname;
+            string capRav = ravKey;
+            var av = new AvatarControl(ravKey, 34, roleId: rid)
+            {
+                Margin = new Thickness(0, 0, 10, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Cursor = Cursors.Hand,
+                ToolTip = "点击自定义此助手的颜色与造型",
+            };
+            av.MouseLeftButtonUp += (_, _) =>
+            {
+                var cd = new AvatarCustomizerDialog(capRid, capRname, capRav) { Owner = this };
+                cd.ShowDialog();
+            };
             DockPanel.SetDock(av, Dock.Left);
 
-            var editBtn = UiTheme.CreatePillButton("换模型 / 档案", quiet: true);
+            var actionRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            var colorBtn = UiTheme.CreatePillButton("换外观", quiet: true);
+            colorBtn.Padding = new Thickness(9, 3.5, 9, 3.5);
+            colorBtn.FontSize = 11.4;
+            colorBtn.Foreground = UiTheme.InkSecondary;
+            colorBtn.Margin = new Thickness(0, 0, 6, 0);
+            colorBtn.Click += (_, _) =>
+            {
+                var cd = new AvatarCustomizerDialog(capRid, capRname, capRav) { Owner = this };
+                cd.ShowDialog();
+            };
+
+            var editBtn = UiTheme.CreatePillButton("模型与档案", quiet: true);
             editBtn.Padding = new Thickness(10, 3.5, 10, 3.5);
-            editBtn.FontSize = 11.5;
-            editBtn.Foreground = UiTheme.BrushHex("#93C5FD");
-            editBtn.Click += (_, _) => { Close(); cb.OpenEditBot(rid); };
-            DockPanel.SetDock(editBtn, Dock.Right);
+            editBtn.FontSize = 11.4;
+            editBtn.Foreground = UiTheme.InkPrimary;
+            editBtn.Click += (_, _) => { Close(); cb.OpenEditBot(capRid); };
+            actionRow.Children.Add(colorBtn);
+            actionRow.Children.Add(editBtn);
+            DockPanel.SetDock(actionRow, Dock.Right);
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             info.Children.Add(new TextBlock
@@ -1611,7 +1858,7 @@ public sealed class UnifiedSettingsDialog : Window
                 Margin = new Thickness(0, 2, 10, 0),
             });
             dock.Children.Add(av);
-            dock.Children.Add(editBtn);
+            dock.Children.Add(actionRow);
             dock.Children.Add(info);
             card.Child = dock;
             page.Children.Add(card);
@@ -1641,7 +1888,7 @@ public sealed class UnifiedSettingsDialog : Window
         var statusRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var statusBadge = new Border
         {
-            Background = UiTheme.BrushHex("#141722"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -1693,22 +1940,23 @@ public sealed class UnifiedSettingsDialog : Window
         void SyncSwitchUi(bool on, bool animate)
         {
             autoCloudPc = on;
+            Color offCol = UiTheme.IsLightTheme ? Color.FromRgb(0xD4, 0xD4, 0xD8) : Color.FromRgb(0x2E, 0x2E, 0x32);
             if (animate)
             {
                 var dur = new Duration(TimeSpan.FromMilliseconds(160));
-                trackBg.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(on ? emerald : Color.FromRgb(0x25, 0x29, 0x38), dur));
+                trackBg.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(on ? emerald : offCol, dur));
                 UiMotion.AnimateX(knobTrans, on ? 15.0 : 0.0, 160);
             }
             else
             {
-                trackBg.Color = on ? emerald : Color.FromRgb(0x25, 0x29, 0x38);
+                trackBg.Color = on ? emerald : offCol;
                 knobTrans.X = on ? 15.0 : 0.0;
             }
         }
 
         var toggleRow = new Border
         {
-            Background = UiTheme.BrushHex("#10131C"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -1716,7 +1964,8 @@ public sealed class UnifiedSettingsDialog : Window
             Margin = new Thickness(0, 0, 0, 11),
             Cursor = Cursors.Hand,
         };
-        UiMotion.AttachSmoothHover(toggleRow, Color.FromRgb(0x10, 0x13, 0x1C), Color.FromRgb(0x18, 0x1D, 0x2A));
+        toggleRow.MouseEnter += (_, _) => toggleRow.Background = UiTheme.CardHover;
+        toggleRow.MouseLeave += (_, _) => toggleRow.Background = UiTheme.CardSoft;
         var tgDock = new DockPanel();
         DockPanel.SetDock(track, Dock.Right);
         tgDock.Children.Add(track);
@@ -1788,9 +2037,9 @@ public sealed class UnifiedSettingsDialog : Window
                     SyncSwitchUi(autoOn, animate: false);
                     if (configured && online)
                     {
-                        statusBadge.Background = UiTheme.BrushHex("#10261F");
-                        statusBadge.BorderBrush = UiTheme.BrushHex("#20604A");
-                        statusBadgeText.Foreground = UiTheme.BrushHex("#6EE7B7");
+                        statusBadge.Background = UiTheme.EmeraldSoft;
+                        statusBadge.BorderBrush = UiTheme.EmeraldCardBorder;
+                        statusBadgeText.Foreground = UiTheme.Emerald;
                         statusBadgeText.Text = string.IsNullOrEmpty(win) ? "● 在线就绪" : $"● 在线 · {win}";
                     }
                     else if (configured)
@@ -1802,7 +2051,7 @@ public sealed class UnifiedSettingsDialog : Window
                     }
                     else
                     {
-                        statusBadge.Background = UiTheme.BrushHex("#181B24");
+                        statusBadge.Background = UiTheme.CardSoft;
                         statusBadge.BorderBrush = UiTheme.LineBorder;
                         statusBadgeText.Foreground = UiTheme.InkMuted;
                         statusBadgeText.Text = "未配置连接";
@@ -1819,18 +2068,18 @@ public sealed class UnifiedSettingsDialog : Window
     {
         var page = new StackPanel();
         page.Children.Add(SectionHeading("工作区与安全", "管理本地工作目录、插件扩展与文件变更回滚策略。"));
-        page.Children.Add(ActionCard("📂 当前工作目录", string.IsNullOrEmpty(workspacePath) ? "未选择目录" : workspacePath, "切换工作目录", () => { Close(); cb.OpenWorkspacePicker(); }));
-        page.Children.Add(ActionCard("🛡️ 文件变更 Diff、权限白名单与审计日志", "查看每次代码修改的高亮 Diff、一键回滚与安全执行策略。", "打开安全中心", () => { Close(); cb.OpenSafetyCenter(); }));
-        page.Children.Add(ActionCard("🔌 扩展中心（MCP · 技能 · 项目规则 · 知识库）", "挂载 Stdio / HTTP / SSE 工具服务、自定义技能、CLAUDE.md 规则与本地知识库。", "打开扩展中心", () => { Close(); cb.OpenExtensions(); }));
+        page.Children.Add(ActionCard("当前工作目录", string.IsNullOrEmpty(workspacePath) ? "未选择目录" : workspacePath, "切换工作目录", () => { Close(); cb.OpenWorkspacePicker(); }, "folder"));
+        page.Children.Add(ActionCard("文件变更 Diff、权限白名单与审计日志", "查看每次代码修改的高亮 Diff、一键回滚与安全执行策略。", "打开安全中心", () => { Close(); cb.OpenSafetyCenter(); }, "shield"));
+        page.Children.Add(ActionCard("扩展中心（MCP · 技能 · 项目规则 · 知识库）", "挂载 Stdio / HTTP / SSE 工具服务、自定义技能、CLAUDE.md 规则与本地知识库。", "打开扩展中心", () => { Close(); cb.OpenExtensions(); }, "plug"));
         if (cb.OpenSessionImporter != null)
         {
-            page.Children.Add(ActionCard("💬 导入本地会话", "自动扫描本机 Codex、Claude Code、DeepSeek 与 Antigravity 的历史对话，勾选一键导入并支持增量刷新续聊。", "扫描并导入", () => { Close(); cb.OpenSessionImporter(); }));
+            page.Children.Add(ActionCard("导入本地会话", "自动扫描本机 Codex、Claude Code、DeepSeek 与 Antigravity 的历史对话，勾选一键导入并支持增量刷新续聊。", "扫描并导入", () => { Close(); cb.OpenSessionImporter(); }, "message"));
         }
         if (cb.OpenPluginImporter != null)
         {
-            page.Children.Add(ActionCard("📥 跨 Agent 插件一键导入", "自动扫描本机 Claude Code、Claude Desktop、Cursor、Codex、Antigravity、OpenCode 与 OpenClaw 的 MCP、技能与规则，一键安全迁入。", "一键扫描导入", () => { Close(); cb.OpenPluginImporter(); }));
+            page.Children.Add(ActionCard("跨 Agent 插件一键导入", "自动扫描本机 Claude Code、Claude Desktop、Cursor、Codex、Antigravity、OpenCode 与 OpenClaw 的 MCP、技能与规则，一键安全迁入。", "一键扫描导入", () => { Close(); cb.OpenPluginImporter(); }, "download"));
         }
-        page.Children.Add(ActionCard("⏰ 定时巡检与文件夹监听（Routines）", "设置每日定时任务、间隔巡检与目录新增文件自动触发。", "管理定时任务", () => { Close(); cb.OpenAutomations(); }));
+        page.Children.Add(ActionCard("定时巡检与文件夹监听（Routines）", "设置每日定时任务、间隔巡检与目录新增文件自动触发。", "管理定时任务", () => { Close(); cb.OpenAutomations(); }, "clock"));
         return page;
     }
 
@@ -1842,7 +2091,8 @@ public sealed class UnifiedSettingsDialog : Window
         static Border MakeToggleRow(string title, string sub, bool initial, Func<bool, bool> onToggle, Color accent)
         {
             bool state = initial;
-            var trackBg = new SolidColorBrush(state ? accent : Color.FromRgb(0x25, 0x29, 0x38));
+            Color offCol = UiTheme.IsLightTheme ? Color.FromRgb(0xD4, 0xD4, 0xD8) : Color.FromRgb(0x2E, 0x2E, 0x32);
+            var trackBg = new SolidColorBrush(state ? accent : offCol);
             var knobTrans = new TranslateTransform(state ? 15.0 : 0.0, 0);
             var track = new Border
             {
@@ -1868,9 +2118,11 @@ public sealed class UnifiedSettingsDialog : Window
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(8, 7, 8, 7),
                 Margin = new Thickness(0, 1, 0, 1),
+                Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
             };
-            UiMotion.AttachSmoothHover(row, Colors.Transparent, Color.FromRgb(0x1A, 0x1E, 0x2B));
+            row.MouseEnter += (_, _) => row.Background = UiTheme.CardHover;
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
             var dock = new DockPanel();
             DockPanel.SetDock(track, Dock.Right);
             dock.Children.Add(track);
@@ -1889,7 +2141,8 @@ public sealed class UnifiedSettingsDialog : Window
                 if (!onToggle(next)) return;
                 state = next;
                 var dur = new Duration(TimeSpan.FromMilliseconds(160));
-                trackBg.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(state ? accent : Color.FromRgb(0x25, 0x29, 0x38), dur));
+                Color curOff = UiTheme.IsLightTheme ? Color.FromRgb(0xD4, 0xD4, 0xD8) : Color.FromRgb(0x2E, 0x2E, 0x32);
+                trackBg.BeginAnimation(SolidColorBrush.ColorProperty, new System.Windows.Media.Animation.ColorAnimation(state ? accent : curOff, dur));
                 UiMotion.AnimateX(knobTrans, state ? 15.0 : 0.0, 160);
             };
             return row;
@@ -1908,10 +2161,10 @@ public sealed class UnifiedSettingsDialog : Window
         var uiStack = new StackPanel();
         uiStack.Children.Add(new TextBlock { Text = "主界面极简与默认对话能力", FontSize = 11.4, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkMuted, Margin = new Thickness(8, 0, 0, 5) });
 
-        var indigo = Color.FromRgb(0x63, 0x66, 0xF1);
-        var blue = Color.FromRgb(0x3B, 0x82, 0xF6);
-        var amber = Color.FromRgb(0xF5, 0x9E, 0x0B);
         var emerald = Color.FromRgb(0x10, 0xB9, 0x81);
+        var indigo = emerald;
+        var blue = emerald;
+        var amber = emerald;
 
         if (cb.GetShowSidebarDesc != null && cb.SetShowSidebarDesc != null)
         {
@@ -2001,7 +2254,7 @@ public sealed class UnifiedSettingsDialog : Window
         return s;
     }
 
-    private static Border ActionCard(string title, string desc, string btnText, Action onClick)
+    private static Border ActionCard(string title, string desc, string btnText, Action onClick, string? iconKey = null)
     {
         var card = new Border
         {
@@ -2010,19 +2263,36 @@ public sealed class UnifiedSettingsDialog : Window
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(11),
             Padding = new Thickness(13, 10, 13, 10),
-            Margin = new Thickness(0, 0, 0, 9),
+            Margin = new Thickness(0, 0, 0, 8),
         };
         var dock = new DockPanel();
+        if (!string.IsNullOrEmpty(iconKey))
+        {
+            var iconChip = new Border
+            {
+                Width = 30,
+                Height = 30,
+                CornerRadius = new CornerRadius(8),
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineBorder,
+                BorderThickness = new Thickness(1),
+                Margin = new Thickness(0, 0, 11, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+                Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkSecondary, 14),
+            };
+            DockPanel.SetDock(iconChip, Dock.Left);
+            dock.Children.Add(iconChip);
+        }
         var btn = UiTheme.CreatePillButton(btnText);
-        btn.Padding = new Thickness(12, 4.5, 12, 4.5);
-        btn.FontSize = 11.8;
+        btn.Padding = new Thickness(11, 4.5, 11, 4.5);
+        btn.FontSize = 11.6;
         btn.VerticalAlignment = VerticalAlignment.Center;
         btn.Click += (_, _) => onClick();
         DockPanel.SetDock(btn, Dock.Right);
 
-        var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+        var info = new StackPanel { Margin = new Thickness(0, 0, 12, 0), VerticalAlignment = VerticalAlignment.Center };
         info.Children.Add(new TextBlock { Text = title, FontSize = 13, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary });
-        info.Children.Add(new TextBlock { Text = desc, FontSize = 11.5, Foreground = UiTheme.InkMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
+        info.Children.Add(new TextBlock { Text = desc, FontSize = 11.4, Foreground = UiTheme.InkMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 2.5, 0, 0) });
         dock.Children.Add(btn);
         dock.Children.Add(info);
         card.Child = dock;
@@ -2074,9 +2344,7 @@ public sealed class ImportProviderKeyDialog : Window
             var urlBtn = UiTheme.CreatePillButton("获取 Key ↗");
             urlBtn.Padding = new Thickness(10, 4, 10, 4);
             urlBtn.FontSize = 11.4;
-            urlBtn.Foreground = UiTheme.BrushHex("#93C5FD");
-            urlBtn.BorderBrush = UiTheme.BrushHex("#2C436E");
-            urlBtn.Background = UiTheme.BrushHex("#131D32");
+            urlBtn.Foreground = UiTheme.InkPrimary;
             urlBtn.Click += (_, _) =>
             {
                 try { System.Diagnostics.Process.Start(new System.Diagnostics.ProcessStartInfo(portalUrl) { UseShellExecute = true }); }
@@ -2127,7 +2395,7 @@ public sealed class ImportProviderKeyDialog : Window
             {
                 Text = "✓ 本机已加密保存该平台 Key；如需替换请粘贴新 Key，留空可直接分配模型。",
                 FontSize = 11.2,
-                Foreground = UiTheme.BrushHex("#6EE7B7"),
+                Foreground = UiTheme.Emerald,
                 TextWrapping = TextWrapping.Wrap,
                 Margin = new Thickness(0, 0, 0, 10),
             });
@@ -2139,7 +2407,7 @@ public sealed class ImportProviderKeyDialog : Window
         var fetchModelsBtn = UiTheme.CreatePillButton("读取可用模型", quiet: true);
         fetchModelsBtn.Padding = new Thickness(8, 2, 8, 2);
         fetchModelsBtn.FontSize = 11;
-        fetchModelsBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+        fetchModelsBtn.Foreground = UiTheme.Lagoon;
         DockPanel.SetDock(fetchModelsBtn, Dock.Right);
         mdlLabelRow.Children.Add(fetchModelsBtn);
         stack.Children.Add(mdlLabelRow);
@@ -2152,7 +2420,7 @@ public sealed class ImportProviderKeyDialog : Window
         stack.Children.Add(StarryDialogChrome.Label("生效范围"));
         var scopeBox = new Border
         {
-            Background = UiTheme.BrushHex("#10131C"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -2224,7 +2492,7 @@ public sealed class ImportProviderKeyDialog : Window
                 if (list.Count > 0)
                 {
                     modelInput.Text = list[0];
-                    notice.Foreground = UiTheme.BrushHex("#6EE7B7");
+                    notice.Foreground = UiTheme.Emerald;
                     notice.Text = $"✓ 验证连通！拉取到 {list.Count} 个可用模型（首推：{list[0]}）。";
                     notice.Visibility = Visibility.Visible;
                 }

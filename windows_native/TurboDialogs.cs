@@ -53,7 +53,7 @@ public sealed class BatchMapReduceDialog : Window
         AllowDrop = true;
         Drop += OnFilesDropped;
 
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "⚡ 批量百路 Map-Reduce 流水线（文件夹 · 多文件 · 多网页 · 清单）", 920, 760);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "批量并发流水线（文件夹 · 多文件 · 多网页 · 清单）", 920, 760);
 
         // 顶部来源切换栏
         var tabRow = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 8) };
@@ -140,7 +140,7 @@ public sealed class BatchMapReduceDialog : Window
         var runBtnRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         _cancelBtn = UiTheme.CreatePillButton("⏹ 停止批次");
         _cancelBtn.Foreground = UiTheme.DangerText;
-        _cancelBtn.BorderBrush = UiTheme.BrushHex("#7E2844");
+        _cancelBtn.BorderBrush = UiTheme.DangerCardBorder;
         _cancelBtn.Margin = new Thickness(0, 0, 8, 0);
         _cancelBtn.Visibility = Visibility.Collapsed;
         _cancelBtn.Click += async (_, _) => await CancelActiveBatchAsync();
@@ -188,7 +188,7 @@ public sealed class BatchMapReduceDialog : Window
         {
             Height = 8,
             CornerRadius = new CornerRadius(4),
-            Background = UiTheme.BrushHex("#181B24"),
+            Background = UiTheme.CardSoft,
             ClipToBounds = true,
         };
         _progressFill = new Border
@@ -223,7 +223,7 @@ public sealed class BatchMapReduceDialog : Window
 
     private static Border CreateGlassCard() => new()
     {
-        Background = UiTheme.BrushHex("#12141B"),
+        Background = UiTheme.CardSoft,
         BorderBrush = UiTheme.LineBorder,
         BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(12),
@@ -236,9 +236,9 @@ public sealed class BatchMapReduceDialog : Window
         foreach (var (n, b) in _concButtons)
         {
             bool active = n == _concurrency;
-            b.Background = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-            b.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-            b.BorderBrush = active ? UiTheme.BrushHex("#E4E4E7") : UiTheme.LineBorder;
+            b.Background = active ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+            b.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+            b.BorderBrush = active ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
         }
     }
 
@@ -297,9 +297,9 @@ public sealed class BatchMapReduceDialog : Window
         _activeTab = tab;
         void SetTab(Button b, bool active)
         {
-            b.Background = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-            b.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-            b.BorderBrush = active ? UiTheme.BrushHex("#E4E4E7") : UiTheme.LineBorder;
+            b.Background = active ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+            b.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+            b.BorderBrush = active ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
         }
         SetTab(_tabFiles, tab == "files");
         SetTab(_tabUrls, tab == "urls");
@@ -750,14 +750,14 @@ public sealed class BatchMapReduceDialog : Window
         if (!string.IsNullOrWhiteSpace(reduceText))
         {
             var rCard = CreateGlassCard();
-            rCard.BorderBrush = UiTheme.BrushHex("#3A4159");
+            rCard.BorderBrush = UiTheme.LineStrong;
             var rStack = new StackPanel();
             rStack.Children.Add(new TextBlock
             {
-                Text = $"🧠 旗舰综合汇总报告（{job["reduce_model"]?.GetValue<string>() ?? "Reduce"}）",
+                Text = $"旗舰综合汇总报告（{job["reduce_model"]?.GetValue<string>() ?? "Reduce"}）",
                 FontSize = 13,
                 FontWeight = FontWeights.Bold,
-                Foreground = UiTheme.BrushHex("#E9D5FF"),
+                Foreground = UiTheme.InkPrimary,
                 Margin = new Thickness(0, 0, 0, 6),
             });
             var tb = new TextBox
@@ -793,8 +793,8 @@ public sealed class BatchMapReduceDialog : Window
                 string icon = ist switch { "done" => "✅", "running" => "⚡", "failed" => "❌", "cancelled" => "⏹", _ => "⏳" };
                 var card = new Border
                 {
-                    Background = UiTheme.BrushHex("#0E1016"),
-                    BorderBrush = ist == "done" ? UiTheme.BrushHex("#25394A") : ist == "failed" ? UiTheme.BrushHex("#6B243A") : UiTheme.LineBorder,
+                    Background = UiTheme.CardWhite,
+                    BorderBrush = ist == "done" ? UiTheme.EmeraldCardBorder : ist == "failed" ? UiTheme.DangerCardBorder : UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(11, 8, 11, 8),
@@ -880,7 +880,7 @@ public sealed class CommandPaletteDialog : Window
         Action<string> onOpenCenter)
     {
         _engine = engine;
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "⚡ StarBot 极速指令面板（Ctrl+K · 流水线 · 批量 · 剪贴板闪电处理）", 700, 610);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "极速指令面板（Ctrl+K）", 700, 610);
 
         _searchBox = UiTheme.CreateInputBox("输入关键词模糊搜索：批量 / 流水线 / 剪贴板翻译 / 排障 / 角色 / 技能 / 自愈…（↑↓ 选择，Enter 执行，Esc 关闭）");
         _searchBox.FontSize = 13.5;
@@ -891,8 +891,8 @@ public sealed class CommandPaletteDialog : Window
         // 剪贴板瞬时结果展示卡（触发剪贴板闪电操作后即时展示，支持一键回写剪贴板）
         _instantCard = new Border
         {
-            Background = UiTheme.BrushHex("#151822"),
-            BorderBrush = UiTheme.BrushHex("#3A4159"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineStrong,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(12, 10, 12, 10),
@@ -1119,8 +1119,8 @@ public sealed class CommandPaletteDialog : Window
             bool selected = i == _selectedIndex;
             var card = new Border
             {
-                Background = selected ? UiTheme.BrushHex("#1B1F2B") : UiTheme.BrushHex("#12141B"),
-                BorderBrush = selected ? UiTheme.BrushHex("#E4E4E7") : UiTheme.LineBorder,
+                Background = selected ? UiTheme.CardHover : UiTheme.CardWhite,
+                BorderBrush = selected ? UiTheme.LineStrong : UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 8, 12, 8),
@@ -1130,7 +1130,7 @@ public sealed class CommandPaletteDialog : Window
             var dock = new DockPanel();
             var catPill = new Border
             {
-                Background = UiTheme.BrushHex("#181B24"),
+                Background = UiTheme.CardSoft,
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(7, 2, 7, 2),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -1178,7 +1178,7 @@ public sealed class AutoVerifyDialog : Window
     public AutoVerifyDialog(EngineClient engine, JsonObject? currentConfig)
     {
         _engine = engine;
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "🔁 自动验证自愈闭环（Auto-Verify Loop）", 560, 390);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "自动验证自愈闭环（Auto-Verify Loop）", 560, 390);
 
         body.Children.Add(new TextBlock
         {
@@ -1244,9 +1244,9 @@ public sealed class AutoVerifyDialog : Window
             foreach (var (r, b) in roundBtns)
             {
                 bool active = r == selectedRounds;
-                b.Background = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-                b.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-                b.BorderBrush = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.LineBorder;
+                b.Background = active ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+                b.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+                b.BorderBrush = active ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
             }
         }
         foreach (int r in new[] { 1, 2, 3, 4, 5 })
@@ -1307,7 +1307,7 @@ public sealed class WorkflowLaunchDialog : Window
     {
         string wfname = workflow["name"]?.GetValue<string>() ?? "多角色流水线";
         string wfdesc = workflow["description"]?.GetValue<string>() ?? "";
-        var (_, body) = StarryDialogChrome.WrapWindow(this, $"🔗 启动：{wfname}", 580, 340);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, $"启动：{wfname}", 580, 340);
 
         body.Children.Add(new TextBlock
         {
@@ -1338,7 +1338,7 @@ public sealed class WorkflowLaunchDialog : Window
                 }
                 stagesWrap.Children.Add(new Border
                 {
-                    Background = UiTheme.BrushHex("#161922"),
+                    Background = UiTheme.CardSoft,
                     BorderBrush = UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(8),

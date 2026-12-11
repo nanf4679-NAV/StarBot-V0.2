@@ -34,11 +34,11 @@ public sealed class AgentExtensionsDialog : Window
         var (_, body) = StarryDialogChrome.WrapWindow(this, "插件与扩展", 940, 720);
 
         var tabRow = new WrapPanel { Margin = new Thickness(0, 0, 0, 10) };
-        _tabMcp = UiTheme.CreatePillButton("🔌 MCP 服务", primary: true);
-        _tabSkills = UiTheme.CreatePillButton("🧩 技能与指令");
-        _tabRules = UiTheme.CreatePillButton("📜 项目规则");
-        _tabImport = UiTheme.CreatePillButton("📥 一键导入插件");
-        _tabKb = UiTheme.CreatePillButton("📚 本地知识库");
+        _tabMcp = UiTheme.CreatePillButton("MCP 服务", primary: true);
+        _tabSkills = UiTheme.CreatePillButton("技能与指令");
+        _tabRules = UiTheme.CreatePillButton("项目规则");
+        _tabImport = UiTheme.CreatePillButton("一键导入插件");
+        _tabKb = UiTheme.CreatePillButton("本地知识库");
         foreach (var b in new[] { _tabMcp, _tabSkills, _tabRules, _tabImport, _tabKb })
         {
             b.Margin = new Thickness(0, 0, 8, 4);
@@ -72,6 +72,7 @@ public sealed class AgentExtensionsDialog : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = _contentHost,
         };
+        UiMotion.AttachSmoothScroll(scroller);
         body.Children.Add(scroller);
 
         Loaded += async (_, _) => await SwitchTabAsync(_activeTab);
@@ -88,9 +89,9 @@ public sealed class AgentExtensionsDialog : Window
     {
         void SetStyle(Button b, bool active)
         {
-            b.Background = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-            b.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-            b.BorderBrush = active ? UiTheme.BrushHex("#E4E4E7") : UiTheme.LineBorder;
+            b.Background = active ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+            b.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+            b.BorderBrush = active ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
         }
         SetStyle(_tabMcp, _activeTab == "mcp");
         SetStyle(_tabSkills, _activeTab == "skills");
@@ -126,7 +127,7 @@ public sealed class AgentExtensionsDialog : Window
         var templates = data["templates"]?.AsArray() ?? new JsonArray();
 
         var topDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
-        var jumpImportBtn = UiTheme.CreatePillButton("📥 从 Claude / Cursor / Codex 一键导入 →", lagoon: true);
+        var jumpImportBtn = UiTheme.CreatePillButton("从 Claude / Cursor / Codex 一键导入 →");
         jumpImportBtn.Padding = new Thickness(10, 3.5, 10, 3.5);
         jumpImportBtn.FontSize = 11.4;
         jumpImportBtn.Click += async (_, _) => await SwitchTabAsync("import");
@@ -211,7 +212,7 @@ public sealed class AgentExtensionsDialog : Window
             string tArgs = string.Join(" ", (t["args"]?.AsArray() ?? new JsonArray()).Select(x => x?.GetValue<string>() ?? ""));
             var envObj = t["env"]?.AsObject();
             string tEnv = envObj != null ? string.Join("\n", envObj.Select(kv => $"{kv.Key}={kv.Value?.GetValue<string>() ?? ""}")) : "";
-            var btn = UiTheme.CreatePillButton("＋ " + tName, lagoon: true);
+            var btn = UiTheme.CreatePillButton("+ " + tName);
             btn.Padding = new Thickness(9, 3, 9, 3);
             btn.FontSize = 11.2;
             btn.Margin = new Thickness(0, 0, 6, 4);
@@ -326,7 +327,7 @@ public sealed class AgentExtensionsDialog : Window
             var itemCard = new Border
             {
                 Background = UiTheme.CardWhite,
-                BorderBrush = enabled ? UiTheme.BrushHex("#4E4296") : UiTheme.LineBorder,
+                BorderBrush = enabled ? UiTheme.LineStrong : UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(12, 9, 12, 9),
@@ -394,12 +395,12 @@ public sealed class AgentExtensionsDialog : Window
             var leftInfo = new StackPanel();
             var titleRow = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             titleRow.Children.Add(new TextBlock { Text = sname, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            var trBadge = UiTheme.CreateBadge(tr.ToUpperInvariant(), UiTheme.BrushHex("#171E30"), UiTheme.BrushHex("#93C5FD"));
+            var trBadge = UiTheme.CreateBadge(tr.ToUpperInvariant(), UiTheme.LagoonSoft, UiTheme.Lagoon);
             trBadge.Margin = new Thickness(0, 0, 6, 0);
             titleRow.Children.Add(trBadge);
             if (!string.IsNullOrEmpty(src) && src != "custom")
             {
-                var srcBadge = UiTheme.CreateBadge("来源：" + src, UiTheme.BrushHex("#1D192B"), UiTheme.BrushHex("#C4B5FD"));
+                var srcBadge = UiTheme.CreateBadge("来源：" + src, UiTheme.TerracottaSoft, UiTheme.Terracotta);
                 srcBadge.Margin = new Thickness(0, 0, 6, 0);
                 titleRow.Children.Add(srcBadge);
             }
@@ -493,7 +494,7 @@ public sealed class AgentExtensionsDialog : Window
             var card = new Border
             {
                 Background = UiTheme.CardWhite,
-                BorderBrush = alwaysOn ? UiTheme.BrushHex("#6D5DFB") : UiTheme.LineBorder,
+                BorderBrush = alwaysOn ? UiTheme.LineStrong : UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(12, 9, 12, 9),
@@ -540,13 +541,13 @@ public sealed class AgentExtensionsDialog : Window
             tr.Children.Add(new TextBlock { Text = sname, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(8, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
             if (fromWs)
             {
-                var wb = UiTheme.CreateBadge("工作区自动发现", UiTheme.BrushHex("#132620"), UiTheme.BrushHex("#6EE7B7"));
+                var wb = UiTheme.CreateBadge("工作区自动发现", UiTheme.EmeraldSoft, UiTheme.Emerald);
                 wb.Margin = new Thickness(0, 0, 6, 0);
                 tr.Children.Add(wb);
             }
             else if (!string.IsNullOrEmpty(ssrc) && ssrc is not ("builtin" or "custom"))
             {
-                var sb = UiTheme.CreateBadge("来自 " + ssrc, UiTheme.BrushHex("#1D192B"), UiTheme.BrushHex("#C4B5FD"));
+                var sb = UiTheme.CreateBadge("来自 " + ssrc, UiTheme.TerracottaSoft, UiTheme.Terracotta);
                 sb.Margin = new Thickness(0, 0, 6, 0);
                 tr.Children.Add(sb);
             }
@@ -654,7 +655,7 @@ public sealed class AgentExtensionsDialog : Window
             var card = new Border
             {
                 Background = UiTheme.CardWhite,
-                BorderBrush = enabled ? UiTheme.BrushHex("#38584C") : UiTheme.LineBorder,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(12, 9, 12, 9),
@@ -686,7 +687,7 @@ public sealed class AgentExtensionsDialog : Window
             var info = new StackPanel();
             var tr = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             tr.Children.Add(new TextBlock { Text = rname, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
-            var sb = UiTheme.CreateBadge(readonlyWs ? $"工作区 · {rsrc}" : $"来源：{rsrc}", UiTheme.BrushHex("#132620"), UiTheme.BrushHex("#6EE7B7"));
+            var sb = UiTheme.CreateBadge(readonlyWs ? $"工作区 · {rsrc}" : $"来源：{rsrc}", UiTheme.CardSoft, UiTheme.InkSecondary);
             sb.Margin = new Thickness(0, 0, 6, 0);
             tr.Children.Add(sb);
             if (globs.Count > 0)
@@ -832,8 +833,8 @@ public sealed class AgentExtensionsDialog : Window
 
                 var card = new Border
                 {
-                    Background = already ? UiTheme.BrushHex("#0F1716") : UiTheme.CardWhite,
-                    BorderBrush = already ? UiTheme.BrushHex("#20493C") : UiTheme.LineBorder,
+                    Background = UiTheme.CardWhite,
+                    BorderBrush = UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(10),
                     Padding = new Thickness(11, 8, 11, 8),
@@ -850,19 +851,17 @@ public sealed class AgentExtensionsDialog : Window
                 DockPanel.SetDock(chk, Dock.Left);
                 dock.Children.Add(chk);
 
-                var statusPill = UiTheme.CreateBadge(
-                    already ? "✓ 已导入" : "新发现",
-                    already ? UiTheme.BrushHex("#14352A") : UiTheme.BrushHex("#171E30"),
-                    already ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD"));
-                statusPill.VerticalAlignment = VerticalAlignment.Center;
+                UIElement statusPill = already
+                    ? UiTheme.CreateStatusDotLabel("已导入", UiTheme.Emerald, UiTheme.InkMuted, 11.2)
+                    : UiTheme.CreateStatusDotLabel("新发现", UiTheme.InkPrimary, UiTheme.InkSecondary, 11.2);
                 DockPanel.SetDock(statusPill, Dock.Right);
                 dock.Children.Add(statusPill);
 
                 var info = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
                 var tr = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
                 string kindLbl = kind == "mcp" ? "MCP" : (kind == "skill" ? "技能" : "规则");
-                var kindBg = kind == "mcp" ? UiTheme.BrushHex("#1E1B36") : (kind == "skill" ? UiTheme.SpruceSoft : UiTheme.BrushHex("#241F14"));
-                var kindFg = kind == "mcp" ? UiTheme.BrushHex("#C4B5FD") : (kind == "skill" ? UiTheme.Lagoon : UiTheme.AmberText);
+                var kindBg = kind == "mcp" ? UiTheme.TerracottaSoft : (kind == "skill" ? UiTheme.SpruceSoft : UiTheme.AmberSoft);
+                var kindFg = kind == "mcp" ? UiTheme.Terracotta : (kind == "skill" ? UiTheme.Lagoon : UiTheme.AmberText);
                 var kb = UiTheme.CreateBadge(kindLbl, kindBg, kindFg);
                 kb.Margin = new Thickness(0, 0, 7, 0);
                 tr.Children.Add(kb);
@@ -1241,7 +1240,7 @@ public sealed class AutomationCenterDialog : Window
             var card = new Border
             {
                 Background = UiTheme.CardWhite,
-                BorderBrush = en ? UiTheme.BrushHex("#4E4296") : UiTheme.LineBorder,
+                BorderBrush = en ? UiTheme.LineStrong : UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(12, 9, 12, 9),
@@ -1319,7 +1318,7 @@ public sealed class AutomationCenterDialog : Window
             if (lastSt != "idle")
             {
                 var stBg = lastSt is "error" or "failed" ? UiTheme.DangerSoft : UiTheme.CardSoft;
-                var stFg = lastSt is "error" or "failed" ? UiTheme.DangerText : UiTheme.BrushHex("#C4B5FD");
+                var stFg = lastSt is "error" or "failed" ? UiTheme.DangerText : UiTheme.InkSecondary;
                 var b = UiTheme.CreateBadge(lastSt, stBg, stFg);
                 b.Margin = new Thickness(6, 0, 0, 0);
                 top.Children.Add(b);
@@ -1384,9 +1383,9 @@ public sealed class SafetyAndDiffDialog : Window
         _activeTab = tab;
         void Style(Button b, bool on)
         {
-            b.Background = on ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-            b.Foreground = on ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-            b.BorderBrush = on ? UiTheme.BrushHex("#F4F4F6") : UiTheme.LineBorder;
+            b.Background = on ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+            b.Foreground = on ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+            b.BorderBrush = on ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
         }
         Style(_tabDiff, tab == "diff");
         Style(_tabPerm, tab == "perm");
@@ -1436,7 +1435,7 @@ public sealed class SafetyAndDiffDialog : Window
             var card = new Border
             {
                 Background = UiTheme.CardWhite,
-                BorderBrush = rolled ? UiTheme.LineBorder : UiTheme.BrushHex("#4E4296"),
+                BorderBrush = rolled ? UiTheme.LineBorder : UiTheme.LineStrong,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(13),
                 Padding = new Thickness(12, 10, 12, 10),
@@ -1508,11 +1507,11 @@ public sealed class SafetyAndDiffDialog : Window
             {
                 string rel = f["rel_path"]?.GetValue<string>() ?? "";
                 string diffTxt = f["diff"]?.GetValue<string>() ?? "";
-                cs.Children.Add(new TextBlock { Text = $"📄 {rel}（+{f["added"]?.GetValue<int>() ?? 0} / -{f["removed"]?.GetValue<int>() ?? 0}）", FontFamily = UiTheme.MonoFont, FontSize = 11.4, Foreground = UiTheme.BrushHex("#C4B5FD"), Margin = new Thickness(0, 4, 0, 3) });
+                cs.Children.Add(new TextBlock { Text = $"{rel}（+{f["added"]?.GetValue<int>() ?? 0} / -{f["removed"]?.GetValue<int>() ?? 0}）", FontFamily = UiTheme.MonoFont, FontSize = 11.4, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 4, 0, 3) });
 
                 var diffBox = new Border
                 {
-                    Background = UiTheme.BrushHex("#0B0C10"),
+                    Background = UiTheme.CodeBlockBg,
                     BorderBrush = UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(9),
@@ -1522,9 +1521,9 @@ public sealed class SafetyAndDiffDialog : Window
                 var tb = new TextBlock { FontFamily = UiTheme.MonoFont, FontSize = 11, TextWrapping = TextWrapping.NoWrap };
                 foreach (var ln in diffTxt.Split('\n').Take(48))
                 {
-                    Brush fg = ln.StartsWith("+") && !ln.StartsWith("+++") ? UiTheme.Lagoon
+                    Brush fg = ln.StartsWith("+") && !ln.StartsWith("+++") ? UiTheme.Emerald
                         : ln.StartsWith("-") && !ln.StartsWith("---") ? UiTheme.DangerText
-                        : ln.StartsWith("@@") ? UiTheme.BrushHex("#A78BFA")
+                        : ln.StartsWith("@@") ? UiTheme.InkMuted
                         : UiTheme.InkSecondary;
                     tb.Inlines.Add(new Run(ln.TrimEnd('\r') + "\n") { Foreground = fg });
                 }
@@ -1561,8 +1560,8 @@ public sealed class SafetyAndDiffDialog : Window
             bool sel = pid == curPreset;
             var card = new Border
             {
-                Background = sel ? UiTheme.MakeLinear("#1D202B", "#212333", 35) : UiTheme.CardSoft,
-                BorderBrush = sel ? UiTheme.BrushHex("#7C5CFF") : UiTheme.LineBorder,
+                Background = sel ? UiTheme.SpruceCardBg : UiTheme.CardSoft,
+                BorderBrush = sel ? UiTheme.Spruce : UiTheme.LineBorder,
                 BorderThickness = new Thickness(sel ? 1.5 : 1),
                 CornerRadius = new CornerRadius(13),
                 Padding = new Thickness(11),
@@ -1570,7 +1569,7 @@ public sealed class SafetyAndDiffDialog : Window
                 Cursor = System.Windows.Input.Cursors.Hand,
             };
             var ps = new StackPanel();
-            ps.Children.Add(new TextBlock { Text = (sel ? "✦ " : "") + lbl, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = sel ? Brushes.White : UiTheme.InkPrimary });
+            ps.Children.Add(new TextBlock { Text = (sel ? "✦ " : "") + lbl, FontSize = 13, FontWeight = FontWeights.Bold, Foreground = UiTheme.InkPrimary });
             ps.Children.Add(new TextBlock { Text = desc, FontSize = 11.2, Foreground = UiTheme.InkSecondary, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 0) });
             card.Child = ps;
             card.MouseLeftButtonUp += async (_, _) =>
@@ -1673,8 +1672,8 @@ public sealed class SafetyAndDiffDialog : Window
             (string decLbl, Brush bg, Brush fg) = dec switch
             {
                 "user_approved" => ("人工批准", UiTheme.LagoonSoft, UiTheme.Lagoon),
-                "policy_allowed" => ("策略放行", UiTheme.BrushHex("#1B1726"), UiTheme.BrushHex("#E9D5FF")),
-                "auto_allowed" => ("自动放行", UiTheme.SpruceSoft, UiTheme.BrushHex("#A5B4FC")),
+                "policy_allowed" => ("策略放行", UiTheme.TerracottaSoft, UiTheme.Terracotta),
+                "auto_allowed" => ("自动放行", UiTheme.SpruceSoft, UiTheme.Spruce),
                 "denied" or "cancelled" => ("已拦截", UiTheme.DangerSoft, UiTheme.DangerText),
                 _ => (dec, UiTheme.CardSoft, UiTheme.InkSecondary),
             };
@@ -1728,14 +1727,14 @@ public sealed class BrowserAgentDialog : Window
     public BrowserAgentDialog(EngineClient engine)
     {
         _engine = engine;
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "🌐 真实浏览器操控引擎（Edge / Chrome CDP）", 820, 680);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "真实浏览器操控引擎（Edge / Chrome CDP）", 820, 680);
 
-        _metaText = new TextBlock { FontSize = 12, Foreground = UiTheme.Lagoon, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
+        _metaText = new TextBlock { FontSize = 12, Foreground = UiTheme.InkSecondary, Margin = new Thickness(0, 0, 0, 8), TextWrapping = TextWrapping.Wrap };
         body.Children.Add(_metaText);
 
         var navDock = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         _openBtn = UiTheme.CreatePillButton("打开网页", primary: true);
-        _snapBtn = UiTheme.CreatePillButton("刷新快照与截屏", lagoon: true);
+        _snapBtn = UiTheme.CreatePillButton("刷新快照与截屏");
         var closeBtn = UiTheme.CreatePillButton("关闭浏览器", danger: true);
         _snapBtn.Margin = new Thickness(6, 0, 6, 0);
         var btns = new StackPanel { Orientation = Orientation.Horizontal };
@@ -1767,7 +1766,7 @@ public sealed class BrowserAgentDialog : Window
         imgGrid.Children.Add(_previewImage);
         var imgFrame = new Border
         {
-            Background = UiTheme.BrushHex("#090A0D"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),

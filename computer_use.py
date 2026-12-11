@@ -1537,6 +1537,35 @@ def mouse_move_to(x, y, coord_mode='norm1000') -> str:
     return f'已将鼠标移动到 ({px}, {py})（屏幕 {sw}x{sh}）'
 
 
+_POINTER_MARKERS_LOCK = threading.Lock()
+_POINTER_MARKERS: list[dict] = []
+_POINTER_MARKER_SEQ = 0
+
+
+def record_pointer_marker(px: int, py: int, action: str = '点击') -> dict:
+    """记录最近一次本机电脑操控鼠标坐标，供桌面端透明穿透浮窗实时绘制点击涟漪。"""
+    global _POINTER_MARKER_SEQ
+    with _POINTER_MARKERS_LOCK:
+        _POINTER_MARKER_SEQ += 1
+        item = {
+            'seq': _POINTER_MARKER_SEQ,
+            'x': int(px),
+            'y': int(py),
+            'action': str(action or '点击'),
+            'ts': int(time.time() * 1000),
+        }
+        _POINTER_MARKERS.append(item)
+        if len(_POINTER_MARKERS) > 40:
+            del _POINTER_MARKERS[:-40]
+        return item
+
+
+def list_pointer_markers(since_seq: int = 0) -> dict:
+    with _POINTER_MARKERS_LOCK:
+        items = [m for m in _POINTER_MARKERS if m['seq'] > since_seq]
+        return {'seq': _POINTER_MARKER_SEQ, 'markers': items}
+
+
 def mouse_click_at(x, y, button='left', clicks=1, coord_mode='norm1000') -> str:
     if os.name != 'nt':
         raise ToolError('鼠标点击仅支持 Windows 系统。')
@@ -1550,6 +1579,9 @@ def mouse_click_at(x, y, button='left', clicks=1, coord_mode='norm1000') -> str:
     if not flags:
         raise ToolError('鼠标按键仅支持 left / right / middle。')
     count = max(1, min(3, int(clicks or 1)))
+    btn_zh = {'left': '左键', 'right': '右键', 'middle': '中键'}[btn]
+    act_zh = '双击' if count == 2 else ('三击' if count == 3 else '单击')
+    record_pointer_marker(px, py, f'{btn_zh}{act_zh}' if btn != 'left' or count > 1 else '点击')
     u32, _, _ = _win32()
     u32.SetCursorPos(px, py)
     time.sleep(0.04)
@@ -1560,8 +1592,6 @@ def mouse_click_at(x, y, button='left', clicks=1, coord_mode='norm1000') -> str:
         _send_inputs([ev_down, ev_up])
         if i + 1 < count:
             time.sleep(0.06)
-    btn_zh = {'left': '左键', 'right': '右键', 'middle': '中键'}[btn]
-    act_zh = '双击' if count == 2 else ('三击' if count == 3 else '单击')
     return f'已在屏幕像素 ({px}, {py}) 执行鼠标{btn_zh}{act_zh}（屏幕 {sw}x{sh}）'
 
 
@@ -1570,6 +1600,7 @@ def mouse_drag_between(from_x, from_y, to_x, to_y, coord_mode='norm1000') -> str
         raise ToolError('鼠标拖拽仅支持 Windows 系统。')
     x1, y1, _, _ = _resolve_screen_xy(from_x, from_y, coord_mode)
     x2, y2, _, _ = _resolve_screen_xy(to_x, to_y, coord_mode)
+    record_pointer_marker(x1, y1, '开始拖拽')
     u32, _, _ = _win32()
     u32.SetCursorPos(x1, y1)
     time.sleep(0.04)
@@ -1581,6 +1612,7 @@ def mouse_drag_between(from_x, from_y, to_x, to_y, coord_mode='norm1000') -> str
         u32.SetCursorPos(nx, ny)
         time.sleep(0.015)
     _send_inputs([_INPUT(type=0, u=_INPUTUNION(mi=_MOUSEINPUT(dwFlags=0x0004)))])
+    record_pointer_marker(x2, y2, '松开拖拽')
     return f'已将鼠标从 ({x1}, {y1}) 拖拽至 ({x2}, {y2})'
 
 

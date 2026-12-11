@@ -97,7 +97,7 @@ public sealed class SessionImportDialog : Window
         {
             Width = 18,
             Height = 18,
-            Stroke = UiTheme.BrushHex("#252B3B"),
+            Stroke = UiTheme.LineBorder,
             StrokeThickness = 2,
         };
         var arcPath = new System.Windows.Shapes.Path
@@ -161,8 +161,8 @@ public sealed class SessionImportDialog : Window
                 MinWidth = 34,
                 Height = 22,
                 CornerRadius = new CornerRadius(11),
-                Background = UiTheme.BrushHex("#171B26"),
-                BorderBrush = UiTheme.BrushHex("#252B3C"),
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 Padding = new Thickness(8, 0, 8, 0),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -375,8 +375,8 @@ public sealed class SessionImportDialog : Window
         {
             _scanCountLabels[ag.Id].Text = "…";
             _scanCountLabels[ag.Id].Foreground = UiTheme.InkMuted;
-            _scanPills[ag.Id].Background = UiTheme.BrushHex("#171B26");
-            _scanPills[ag.Id].BorderBrush = UiTheme.BrushHex("#252B3C");
+            _scanPills[ag.Id].Background = UiTheme.CardSoft;
+            _scanPills[ag.Id].BorderBrush = UiTheme.LineBorder;
         }
 
         try
@@ -442,8 +442,8 @@ public sealed class SessionImportDialog : Window
             {
                 tb.Text = cnt.ToString();
                 tb.Foreground = cnt > 0 ? UiTheme.InkPrimary : UiTheme.InkMuted;
-                pill.Background = done && cnt > 0 ? UiTheme.BrushHex("#132520") : UiTheme.BrushHex("#171B26");
-                pill.BorderBrush = done && cnt > 0 ? UiTheme.BrushHex("#215C48") : UiTheme.BrushHex("#252B3C");
+                pill.Background = done && cnt > 0 ? UiTheme.EmeraldSoft : UiTheme.CardSoft;
+                pill.BorderBrush = done && cnt > 0 ? UiTheme.EmeraldCardBorder : UiTheme.LineBorder;
             }
         }
     }
@@ -489,9 +489,9 @@ public sealed class SessionImportDialog : Window
         foreach (var (k, b) in _filterButtons)
         {
             bool on = k == _activeFilter;
-            b.Background = on ? UiTheme.BrushHex("#1E263B") : UiTheme.BrushHex("#11131B");
-            b.BorderBrush = on ? UiTheme.BrushHex("#44588A") : UiTheme.LineBorder;
-            b.Foreground = on ? UiTheme.InkPrimary : UiTheme.InkSecondary;
+            b.Background = on ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+            b.BorderBrush = on ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
+            b.Foreground = on ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
         }
     }
 
@@ -555,9 +555,9 @@ public sealed class SessionImportDialog : Window
 
             var card = new Border
             {
-                Background = selected ? UiTheme.BrushHex("#141C2E") : UiTheme.CardWhite,
-                BorderBrush = selected ? UiTheme.BrushHex("#3E5B94") : UiTheme.LineBorder,
-                BorderThickness = new Thickness(1),
+                Background = selected ? UiTheme.CardHover : UiTheme.CardWhite,
+                BorderBrush = selected ? UiTheme.InkPrimary : UiTheme.LineBorder,
+                BorderThickness = new Thickness(selected ? 1.3 : 1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(12, 9, 12, 9),
                 Margin = new Thickness(0, 0, 0, 6),
@@ -588,7 +588,7 @@ public sealed class SessionImportDialog : Window
             }
             else if (already)
             {
-                rightMeta.Children.Add(UiTheme.CreateBadge("✓ 已导入", UiTheme.BrushHex("#102926"), UiTheme.BrushHex("#6EE7B7")));
+                rightMeta.Children.Add(UiTheme.CreateBadge("✓ 已导入", UiTheme.EmeraldSoft, UiTheme.Emerald));
             }
             rightMeta.Children.Add(new TextBlock
             {
@@ -603,7 +603,7 @@ public sealed class SessionImportDialog : Window
 
             var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             var titleRow = new StackPanel { Orientation = Orientation.Horizontal };
-            titleRow.Children.Add(UiTheme.CreateBadge(srcName, UiTheme.BrushHex("#171C2B"), UiTheme.BrushHex(meta.AccentHex)));
+            titleRow.Children.Add(UiTheme.CreateBadge(srcName, UiTheme.CardSoft, UiTheme.InkSecondary));
             titleRow.Children.Add(new TextBlock
             {
                 Text = title,

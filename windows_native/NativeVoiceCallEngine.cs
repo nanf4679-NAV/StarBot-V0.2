@@ -1064,7 +1064,7 @@ public sealed class SentenceStreamChunker
 /// </summary>
 public sealed class NativeAgentVoiceSession : IDisposable
 {
-    private sealed record QueuedSpeech(string Sentence, Task<JsonObject?> SynthTask);
+    private sealed record QueuedSpeech(string Sentence, Task<JsonObject?> SynthTask, bool IsAck = false);
 
     private readonly EngineClient _engine;
     private readonly ContinuousVadMic _mic = new();
@@ -1072,6 +1072,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
 
     private readonly Func<VoiceCallerProfile> _getCaller;
     private readonly Func<VoiceCallerProfile, string, bool, Task<VoiceTurnLaunchResult>> _submitTurn;
+    private readonly Action? _onHistoryUpdated;
 
     private readonly object _turnLock = new();
     private CancellationTokenSource? _callCts;
@@ -1082,11 +1083,15 @@ public sealed class NativeAgentVoiceSession : IDisposable
     private volatile bool _active;
     private volatile bool _muted;
     private volatile bool _pttMode;
+    private volatile bool _fastBrainEnabled = true;
+    private string _fastBrainLabel = "";
     private int _processingUtterance;
 
     public bool IsCallActive => _active;
     public bool IsMuted => _muted;
     public bool IsPttMode => _pttMode;
+    public bool FastBrainEnabled => _fastBrainEnabled;
+    public string FastBrainLabel => _fastBrainLabel;
     public VoiceCallerProfile CurrentCaller => _caller;
     public string CurrentPhase { get; private set; } = "idle";
     public string StatusMessage { get; private set; } = "轻点拨号，直接与总管实时对话";
@@ -1101,11 +1106,13 @@ public sealed class NativeAgentVoiceSession : IDisposable
     public NativeAgentVoiceSession(
         EngineClient engine,
         Func<VoiceCallerProfile> getCaller,
-        Func<VoiceCallerProfile, string, bool, Task<VoiceTurnLaunchResult>> submitTurn)
+        Func<VoiceCallerProfile, string, bool, Task<VoiceTurnLaunchResult>> submitTurn,
+        Action? onHistoryUpdated = null)
     {
         _engine = engine;
         _getCaller = getCaller;
         _submitTurn = submitTurn;
+        _onHistoryUpdated = onHistoryUpdated;
 
         _mic.InputLevelChanged += lvl =>
         {
@@ -1132,19 +1139,27 @@ public sealed class NativeAgentVoiceSession : IDisposable
         };
     }
 
-    public async Task StartCallAsync(string voiceName, bool pttMode)
+    public void UpdateFastBrainConfig(bool enabled, string label)
+    {
+        _fastBrainEnabled = enabled;
+        _fastBrainLabel = label ?? "";
+    }
+
+    public async Task StartCallAsync(string voiceName, bool pttMode, bool fastBrainEnabled = true, string fastBrainLabel = "")
     {
         if (_active) return;
         _caller = _getCaller();
         _voiceName = string.IsNullOrWhiteSpace(voiceName) ? "Tina" : voiceName;
         _pttMode = pttMode;
+        _fastBrainEnabled = fastBrainEnabled;
+        _fastBrainLabel = fastBrainLabel ?? "";
         _muted = false;
         _activeRunId = "";
         _callCts?.Cancel();
         _callCts = new CancellationTokenSource();
         _active = true;
 
-        SetPhase("connecting", $"正在直连「{_caller.DisplayName}」…");
+        SetPhase("connecting", $"正在连接「{_caller.DisplayName}」…");
         try
         {
             _mic.Configure(muted: false, pttMode: pttMode);
@@ -1157,9 +1172,12 @@ public sealed class NativeAgentVoiceSession : IDisposable
             if (!_active) return;
 
             _mic.SetListeningPaused(false);
+            string brainPrefix = (_fastBrainEnabled && !string.IsNullOrWhiteSpace(_fastBrainLabel))
+                ? $"双脑就绪（{_fastBrainLabel} + {_caller.DisplayName}）"
+                : $"已接通「{_caller.DisplayName}」";
             string readyMsg = _pttMode
-                ? $"已直连「{_caller.DisplayName}」· 按住下方按钮或空格说话"
-                : $"已直连「{_caller.DisplayName}」· 请直接说话";
+                ? $"{brainPrefix} · 按住说话或按住空格"
+                : $"{brainPrefix} · 请直接说话";
             SetPhase("listening", readyMsg);
         }
         catch (Exception ex)
@@ -1292,20 +1310,69 @@ public sealed class NativeAgentVoiceSession : IDisposable
 
             TranscriptLine?.Invoke("你", userText);
 
-            // 2. 刷新当前通话对象并直接在主聊天流里发起真实 Agent 回合（带 voice_mode=true，零会议记录！）
+            // 2. 刷新当前通话对象，优先通过「前置极速快答模型」做 1 秒级路由决策：
+            //    - 简单闲聊/短问答：直接由快答模型第一人称秒回并同步落盘到聊天历史；
+            //    - 需工具/文件/深度推理：快答模型 0.5 秒内开口应答防冷场，同时并行拉起深度总管处理！
             _caller = _getCaller();
-            SetPhase("thinking", $"「{_caller.DisplayName}」正在思考并处理…");
-            var launch = await _submitTurn(_caller, userText, true);
-            ct.ThrowIfCancellationRequested();
+            string ackSentence = "";
+            Task<JsonObject?>? ackSynthTask = null;
 
-            if (string.IsNullOrEmpty(launch.RunId))
+            if (_fastBrainEnabled)
             {
-                throw new InvalidOperationException("未能向主会话发起语音回合。");
-            }
-            lock (_turnLock) _activeRunId = launch.RunId;
+                SetPhase("thinking", "正在极速应答…");
+                JsonObject? fastRes = null;
+                try
+                {
+                    fastRes = await _engine.PostAsync("/api/voice/fast-turn", new JsonObject
+                    {
+                        ["room"] = _caller.Room,
+                        ["role"] = _caller.RoleId,
+                        ["session"] = _caller.SessionId,
+                        ["role_name"] = _caller.DisplayName,
+                        ["text"] = userText,
+                        ["save_to_history"] = true,
+                    });
+                }
+                catch
+                {
+                    fastRes = null;
+                }
+                ct.ThrowIfCancellationRequested();
 
-            // 3. 启动流式按句并发 TTS 合成 + 顺序播报流水线
-            await StreamRunAndSpeakAsync(launch, ct);
+                bool fastOk = fastRes?["ok"]?.GetValue<bool>() == true && fastRes["available"]?.GetValue<bool>() == true;
+                string fastRoute = fastRes?["route"]?.GetValue<string>() ?? "escalate";
+                string fastReply = (fastRes?["reply"]?.GetValue<string>() ?? "").Trim();
+                string fastModel = fastRes?["model"]?.GetValue<string>() ?? _fastBrainLabel;
+                if (!string.IsNullOrWhiteSpace(fastModel)) _fastBrainLabel = fastModel;
+
+                if (fastOk && fastRoute == "direct" && !string.IsNullOrWhiteSpace(fastReply))
+                {
+                    _onHistoryUpdated?.Invoke();
+                    await SpeakSentencesDirectlyAsync(fastReply, _caller.DisplayName, fastModel, ct);
+                    if (_active && !ct.IsCancellationRequested)
+                    {
+                        _mic.SetAssistantSpeaking(false);
+                        _mic.SetListeningPaused(false);
+                        SetPhase("listening", _pttMode ? "按住说话或按住空格" : "请继续说…");
+                    }
+                    return;
+                }
+
+                if (fastOk && fastRoute == "escalate" && !string.IsNullOrWhiteSpace(fastReply))
+                {
+                    ackSentence = fastReply;
+                    // 立即在后台并发合成过渡应答语，不等深思总管启动完成！
+                    ackSynthTask = SynthesizeSentenceAsync(ackSentence, ct);
+                }
+            }
+
+            // 3. 并行拉起真实深度总管回合 + 单消费者无缝流式播报流水线（先播过渡应答，再无衔接延迟播报总管正文）
+            if (string.IsNullOrEmpty(ackSentence))
+            {
+                SetPhase("thinking", $"「{_caller.DisplayName}」正在深度处理…");
+            }
+            var launchTask = _submitTurn(_caller, userText, true);
+            await StreamRunAndSpeakAsync(launchTask, _caller.DisplayName, _caller.RoleId, ct, ackSentence, ackSynthTask);
 
             if (_active && !ct.IsCancellationRequested)
             {
@@ -1337,14 +1404,92 @@ public sealed class NativeAgentVoiceSession : IDisposable
         }
     }
 
-    private async Task StreamRunAndSpeakAsync(VoiceTurnLaunchResult launch, CancellationToken ct)
+    private async Task SpeakSentencesDirectlyAsync(string replyText, string displayName, string fastModel, CancellationToken ct)
+    {
+        var chunker = new SentenceStreamChunker();
+        var sentences = chunker.Feed(replyText, isFinal: true);
+        if (sentences.Count == 0 && !string.IsNullOrWhiteSpace(replyText))
+        {
+            sentences.Add(replyText.Trim());
+        }
+        if (sentences.Count == 0) return;
+
+        var queue = new List<QueuedSpeech>(sentences.Count);
+        foreach (string s in sentences)
+        {
+            if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(s)) continue;
+            TranscriptLine?.Invoke(displayName, s);
+            queue.Add(new QueuedSpeech(s, SynthesizeSentenceAsync(s, ct)));
+        }
+
+        bool startedSpeaking = false;
+        try
+        {
+            foreach (var item in queue)
+            {
+                ct.ThrowIfCancellationRequested();
+                JsonObject? ttsRes = null;
+                try { ttsRes = await item.SynthTask; } catch { continue; }
+                ct.ThrowIfCancellationRequested();
+                if (ttsRes == null || ttsRes["empty"]?.GetValue<bool>() == true) continue;
+
+                if (!startedSpeaking)
+                {
+                    startedSpeaking = true;
+                    _mic.SetListeningPaused(false);
+                    _mic.SetAssistantSpeaking(true);
+                    string tag = string.IsNullOrWhiteSpace(fastModel) ? "极速快答" : $"极速快答 · {fastModel}";
+                    SetPhase("speaking", $"「{displayName}」{tag}（随时可插话）");
+                }
+
+                string format = ttsRes["format"]?.GetValue<string>() ?? "";
+                string b64 = ttsRes["audio_b64"]?.GetValue<string>() ?? "";
+                string spokenText = ttsRes["text"]?.GetValue<string>() ?? item.Sentence;
+
+                if (!string.IsNullOrEmpty(b64))
+                {
+                    byte[] bytes = Convert.FromBase64String(b64);
+                    if (format == "mp3")
+                        await _player.PlayMp3Async(bytes, ct);
+                    else
+                        await _player.PlayWavAsync(bytes, ct);
+                }
+                else if (format == "sapi" || ttsRes["fallback"]?.GetValue<string>() == "sapi")
+                {
+                    await _player.PlaySapiFallbackAsync(spokenText, ct);
+                }
+            }
+        }
+        catch (OperationCanceledException) { }
+        finally
+        {
+            _mic.SetAssistantSpeaking(false);
+            CurrentAudioLevel = 0;
+        }
+    }
+
+    private async Task StreamRunAndSpeakAsync(
+        Task<VoiceTurnLaunchResult> launchTask,
+        string fallbackDisplayName,
+        string fallbackRoleId,
+        CancellationToken ct,
+        string ackSentence = "",
+        Task<JsonObject?>? ackSynthTask = null)
     {
         var channel = Channel.CreateUnbounded<QueuedSpeech>();
         var chunker = new SentenceStreamChunker();
-        bool startedSpeaking = false;
+        bool startedRealSpeech = false;
+        string displayName = fallbackDisplayName;
         string lastActivityText = "";
 
-        // 后台顺序播放器：按入队顺序等待每句预合成完成并无缝连续播报
+        // 如果前置快答模型给出了秒回过渡句，先入队立即开口，避免深度总管冷场！
+        if (!string.IsNullOrWhiteSpace(ackSentence) && ackSynthTask != null)
+        {
+            TranscriptLine?.Invoke(displayName, ackSentence);
+            channel.Writer.TryWrite(new QueuedSpeech(ackSentence, ackSynthTask, IsAck: true));
+        }
+
+        // 后台单消费者顺序播放器：先播过渡应答，再无缝衔接总管流式正文，零音轨冲突
         var playbackTask = Task.Run(async () =>
         {
             try
@@ -1356,12 +1501,16 @@ public sealed class NativeAgentVoiceSession : IDisposable
                     ct.ThrowIfCancellationRequested();
                     if (ttsRes == null || ttsRes["empty"]?.GetValue<bool>() == true) continue;
 
-                    if (!startedSpeaking)
+                    _mic.SetListeningPaused(false);
+                    _mic.SetAssistantSpeaking(true);
+                    if (item.IsAck)
                     {
-                        startedSpeaking = true;
-                        _mic.SetListeningPaused(false);
-                        _mic.SetAssistantSpeaking(true);
-                        SetPhase("speaking", $"「{launch.DisplayName}」正在回答…（随时可插话）");
+                        SetPhase("speaking", $"「{displayName}」先应答 · 深度大脑同步处理中…");
+                    }
+                    else if (!startedRealSpeech)
+                    {
+                        startedRealSpeech = true;
+                        SetPhase("speaking", $"「{displayName}」正在回答…（随时可插话）");
                     }
 
                     string format = ttsRes["format"]?.GetValue<string>() ?? "";
@@ -1380,6 +1529,20 @@ public sealed class NativeAgentVoiceSession : IDisposable
                     {
                         await _player.PlaySapiFallbackAsync(spokenText, ct);
                     }
+
+                    // 过渡应答播完后，如果总管正文尚未产出，恢复思考提示态（不把麦克风误锁成正在播报）
+                    if (item.IsAck && !startedRealSpeech && !channel.Reader.TryPeek(out _))
+                    {
+                        _mic.SetAssistantSpeaking(false);
+                        CurrentAudioLevel = 0;
+                        if (_active && !ct.IsCancellationRequested)
+                        {
+                            string waitHint = string.IsNullOrWhiteSpace(lastActivityText)
+                                ? $"「{displayName}」正在深度思考并处理…"
+                                : lastActivityText;
+                            SetPhase("thinking", waitHint);
+                        }
+                    }
                 }
             }
             catch (OperationCanceledException) { }
@@ -1395,7 +1558,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
             foreach (string s in sentences)
             {
                 if (ct.IsCancellationRequested || string.IsNullOrWhiteSpace(s)) continue;
-                TranscriptLine?.Invoke(launch.DisplayName, s);
+                TranscriptLine?.Invoke(displayName, s);
                 // 立即并发触发后端 TTS 合成，不等上一句播完！
                 var synthTask = SynthesizeSentenceAsync(s, ct);
                 channel.Writer.TryWrite(new QueuedSpeech(s, synthTask));
@@ -1404,6 +1567,16 @@ public sealed class NativeAgentVoiceSession : IDisposable
 
         try
         {
+            var launch = await launchTask;
+            ct.ThrowIfCancellationRequested();
+            if (string.IsNullOrEmpty(launch.RunId))
+            {
+                throw new InvalidOperationException("未能向主会话发起语音回合。");
+            }
+            displayName = string.IsNullOrWhiteSpace(launch.DisplayName) ? fallbackDisplayName : launch.DisplayName;
+            string roleId = string.IsNullOrWhiteSpace(launch.RoleId) ? fallbackRoleId : launch.RoleId;
+            lock (_turnLock) _activeRunId = launch.RunId;
+
             string latestText = "";
             string lastApprovalId = "";
             while (!ct.IsCancellationRequested && _active)
@@ -1435,7 +1608,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
                         SetPhase("thinking", notice);
                         ActivityUpdated?.Invoke(new JsonObject
                         {
-                            ["assignee"] = launch.DisplayName,
+                            ["assignee"] = displayName,
                             ["status"] = "running",
                             ["task"] = notice,
                         });
@@ -1445,42 +1618,42 @@ public sealed class NativeAgentVoiceSession : IDisposable
                 else if (!string.IsNullOrEmpty(lastApprovalId))
                 {
                     lastApprovalId = "";
-                    SetPhase("thinking", $"「{launch.DisplayName}」正在继续执行…");
+                    SetPhase("thinking", $"「{displayName}」正在继续执行…");
                 }
 
                 // 实时读取工具执行进度，在通话界面呈现「正在查看云电脑 / 正在调用子智能体…」
-                string actHint = ExtractLatestActivityHint(runObj, launch.DisplayName);
+                string actHint = ExtractLatestActivityHint(runObj, displayName);
                 if (!string.IsNullOrEmpty(actHint) && actHint != lastActivityText)
                 {
                     lastActivityText = actHint;
                     ActivityUpdated?.Invoke(new JsonObject
                     {
-                        ["assignee"] = launch.DisplayName,
+                        ["assignee"] = displayName,
                         ["status"] = status is "done" or "partial" ? "done" : status == "failed" ? "failed" : "running",
                         ["task"] = actHint,
                     });
-                    if (!startedSpeaking && status == "running")
+                    if (!startedRealSpeech && status == "running" && CurrentPhase != "speaking")
                     {
                         SetPhase("thinking", actHint);
                     }
                 }
 
                 // 实时抽取流式正文（优先 live_output[roleId].text，其次结束后的 reply 事件）
-                string currentText = ExtractStreamingReplyText(runObj, launch.RoleId);
+                string currentText = ExtractStreamingReplyText(runObj, roleId);
                 if (currentText.Length > latestText.Length)
                 {
                     latestText = currentText;
                     EnqueueSentences(chunker.Feed(latestText, isFinal: false));
                 }
-                else if (!startedSpeaking && HasThinkingStream(runObj, launch.RoleId) && string.IsNullOrEmpty(lastActivityText))
+                else if (!startedRealSpeech && CurrentPhase != "speaking" && HasThinkingStream(runObj, roleId) && string.IsNullOrEmpty(lastActivityText))
                 {
-                    SetPhase("thinking", $"「{launch.DisplayName}」正在深度思考…");
+                    SetPhase("thinking", $"「{displayName}」正在深度思考…");
                 }
 
                 if (status is "done" or "partial" or "failed" or "cancelled")
                 {
                     // 结束时再拉取完整最终回复（防止流式末尾漏字或非流式模型一次性返回）
-                    string finalText = ExtractFinalReplyText(runObj, launch.RoleId);
+                    string finalText = ExtractFinalReplyText(runObj, roleId);
                     if (finalText.Length >= latestText.Length) latestText = finalText;
                     if (status == "failed" && string.IsNullOrWhiteSpace(latestText))
                     {
@@ -1496,7 +1669,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
                     {
                         ActivityUpdated?.Invoke(new JsonObject
                         {
-                            ["assignee"] = launch.DisplayName,
+                            ["assignee"] = displayName,
                             ["status"] = status == "failed" ? "failed" : "done",
                             ["task"] = lastActivityText,
                         });

@@ -20,6 +20,18 @@ public static class SpatialGlass
     /// </summary>
     public static LinearGradientBrush GlassRimBrush(byte topAlpha = 38, byte botAlpha = 10)
     {
+        if (UiTheme.IsLightTheme)
+        {
+            var lb = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb((byte)Math.Min(255, topAlpha + 165), 220, 220, 226), 0.0),
+                    new(Color.FromArgb((byte)Math.Min(255, botAlpha + 180), 228, 228, 232), 1.0),
+                },
+                90);
+            lb.Freeze();
+            return lb;
+        }
         var b = new LinearGradientBrush(
             new GradientStopCollection
             {
@@ -33,15 +45,27 @@ public static class SpatialGlass
     }
 
     /// <summary>
-    /// 曜石碳黑悬浮面板底色（Linear / Cursor 级纯黑灰质感）。
+    /// 空间悬浮面板底色（自动适配深色纯黑灰 / 浅色纯净白）。
     /// </summary>
     public static LinearGradientBrush IslandSurface(byte alphaTop = 242, byte alphaBot = 236)
     {
+        if (UiTheme.IsLightTheme)
+        {
+            var lb = new LinearGradientBrush(
+                new GradientStopCollection
+                {
+                    new(Color.FromArgb((byte)Math.Max((int)alphaTop, 246), 255, 255, 255), 0.0),
+                    new(Color.FromArgb((byte)Math.Max((int)alphaBot, 244), 248, 248, 250), 1.0),
+                },
+                135);
+            lb.Freeze();
+            return lb;
+        }
         var b = new LinearGradientBrush(
             new GradientStopCollection
             {
-                new(Color.FromArgb(alphaTop, 18, 20, 26), 0.0),
-                new(Color.FromArgb(alphaBot, 13, 15, 20), 1.0),
+                new(Color.FromArgb(alphaTop, 22, 22, 24), 0.0),
+                new(Color.FromArgb(alphaBot, 16, 16, 18), 1.0),
             },
             135);
         b.Freeze();
@@ -140,29 +164,21 @@ public sealed class LivingCharacterCard25D : Border
         var (accentHex, glowRgb, auraHex) = ResolvePalette(roleKey);
         var accentBrush = UiTheme.BrushHex(accentHex);
 
-        var cardBg = new LinearGradientBrush(
-            new GradientStopCollection
-            {
-                new(Color.FromArgb(214, 19, 27, 58), 0.0),
-                new(Color.FromArgb(196, 13, 18, 42), 0.62),
-                new(Color.FromArgb(208, 17, 21, 50), 1.0),
-            },
-            125);
-        cardBg.Freeze();
+        var cardBg = UiTheme.CardWhite;
 
-        // 独立投影底板（不包裹内容，杜绝外框矩形裁剪漏边角与文字发糊）
+        // 独立投影底板（统一纯中性底色，深浅双模自适应，杜绝外框裁剪漏边与文字发糊）
         _cardShadow = new DropShadowEffect
         {
-            BlurRadius = 26,
-            ShadowDepth = 7,
+            BlurRadius = 20,
+            ShadowDepth = 4,
             Direction = 270,
-            Opacity = 0.42,
-            Color = Color.FromRgb(4, 7, 22),
+            Opacity = UiTheme.IsLightTheme ? 0.10 : 0.34,
+            Color = Colors.Black,
         };
         var shadowBackdrop = new Border
         {
             CornerRadius = new CornerRadius(cornerR),
-            Background = UiTheme.BrushHex("#0E1015"),
+            Background = UiTheme.CardWhite,
             Effect = _cardShadow,
             IsHitTestVisible = false,
         };
@@ -529,10 +545,10 @@ public sealed class Starry3DCard : Border
     {
         _glowColor = (Color)ColorConverter.ConvertFromString(accentHex ?? "#94A3B8");
         _normalBorder = UiTheme.LineBorder;
-        _hoverBorder = UiTheme.BrushHex("#3E455B");
+        _hoverBorder = UiTheme.LineStrong;
 
-        _normalBg = UiTheme.BrushHex("#12141B");
-        _hoverBg = UiTheme.BrushHex("#181B24");
+        _normalBg = UiTheme.CardWhite;
+        _hoverBg = UiTheme.CardHover;
 
         Background = Brushes.Transparent;
         BorderThickness = new Thickness(0);
@@ -554,8 +570,8 @@ public sealed class Starry3DCard : Border
         };
         _shadowBackdrop = new Border
         {
-            CornerRadius = new CornerRadius(12),
-            Background = UiTheme.BrushHex("#0E1016"),
+            CornerRadius = new CornerRadius(14),
+            Background = UiTheme.CardWhite,
             Effect = _shadow,
             IsHitTestVisible = false,
         };
@@ -569,14 +585,14 @@ public sealed class Starry3DCard : Border
             Center = new Point(0.5, 0.5),
             GradientStops = new GradientStopCollection
             {
-                new(Color.FromArgb(16, 255, 255, 255), 0.0),
-                new(Color.FromArgb(8, _glowColor.R, _glowColor.G, _glowColor.B), 0.48),
+                new(Color.FromArgb(20, 255, 255, 255), 0.0),
+                new(Color.FromArgb(10, _glowColor.R, _glowColor.G, _glowColor.B), 0.48),
                 new(Colors.Transparent, 1.0),
             }
         };
         _glareOverlay = new Border
         {
-            CornerRadius = new CornerRadius(11),
+            CornerRadius = new CornerRadius(13),
             Background = _glareBrush,
             Opacity = 0,
             IsHitTestVisible = false,
@@ -587,7 +603,7 @@ public sealed class Starry3DCard : Border
             Background = _normalBg,
             BorderBrush = _normalBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(14),
             Child = _glareOverlay,
             IsHitTestVisible = false,
         };
@@ -623,9 +639,9 @@ public sealed class Starry3DCard : Border
             _surfaceBorder.BorderBrush = _hoverBorder;
             UiMotion.AnimateOpacity(_glareOverlay, 1.0, 180);
             _shadow.Color = _glowColor;
-            _shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.28, new Duration(TimeSpan.FromMilliseconds(180))));
-            _shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(24, new Duration(TimeSpan.FromMilliseconds(180))));
-            UiMotion.AnimateY(_shift, -2.5, 180);
+            _shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.28, new Duration(TimeSpan.FromMilliseconds(160))));
+            _shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(22, new Duration(TimeSpan.FromMilliseconds(160))));
+            UiMotion.AnimateY(_shift, -2.0, 150, spring: true);
         };
 
         MouseMove += (_, e) =>
@@ -642,15 +658,15 @@ public sealed class Starry3DCard : Border
         {
             _surfaceBorder.Background = _normalBg;
             _surfaceBorder.BorderBrush = _normalBorder;
-            UiMotion.AnimateOpacity(_glareOverlay, 0.0, 200);
+            UiMotion.AnimateOpacity(_glareOverlay, 0.0, 150);
             _shadow.Color = Color.FromRgb(4, 7, 22);
-            _shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.22, new Duration(TimeSpan.FromMilliseconds(200))));
-            _shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(14, new Duration(TimeSpan.FromMilliseconds(200))));
-            UiMotion.AnimateY(_shift, 0.0, 200);
+            _shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(0.22, new Duration(TimeSpan.FromMilliseconds(150))));
+            _shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(14, new Duration(TimeSpan.FromMilliseconds(150))));
+            UiMotion.AnimateY(_shift, 0.0, 150);
         };
 
-        PreviewMouseLeftButtonDown += (_, _) => UiMotion.AnimateY(_shift, 0.8, 80);
-        PreviewMouseLeftButtonUp += (_, _) => UiMotion.AnimateY(_shift, IsMouseOver ? -2.5 : 0.0, 180, spring: true);
+        PreviewMouseLeftButtonDown += (_, _) => UiMotion.AnimateY(_shift, 0.5, 70);
+        PreviewMouseLeftButtonUp += (_, _) => UiMotion.AnimateY(_shift, IsMouseOver ? -2.0 : 0.0, 150, spring: true);
     }
 
     public void SetHoverVisual(bool hovered, double spotlightX = 0.35, double spotlightY = 0.45)

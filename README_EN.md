@@ -10,11 +10,32 @@
 
 Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
 
-[Download Latest Release (v0.2.3)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.2](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.2) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
+[Download Latest Release (v0.2.4)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.3](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.3) · [v0.2.2](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.2) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
 
 ![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
 
-## What's New in v0.2.3
+## What's New in v0.2.4
+
+- **Unified 2026 Minimalist Design System (Full Dark & Pure-White Light Parity)**:
+  - Standardized all 10 desktop views (Main Workspace, Starry Hub, Settings, Extensions/MCP, Memory Book, Toasts, Queue Bar, Voice Dictation Bar, CheckBoxes, and ScrollBars) onto one high-contrast neutral monochrome scale with `5.5px` semantic dots — removing legacy tinted dark boxes in Light mode and colored badge clutter.
+  - **60fps Eye-Tracking Mascot Variants & Custom Team Colors**: Smoother 60fps gaze tracking with crisp dark pupils, larger hero presence, multiple ceramic-style companion silhouettes, and a live custom palette picker for your agent team.
+  - **Refined Compact Window & Free Drag-to-Select Partial Copy**: Clean, non-overlapping compact mini-window layout plus full partial text drag-selection on both user prompts and assistant replies.
+- **Dual-Brain Low-Latency Voice Studio (Fast Front-End LLM + Deep Lead Escalation)**:
+  - Redesigned achromatic Voice Studio window (live Dark/Light sync, 60fps sound rings, live captions, inline Fast Front-End LLM settings sheet). Simple conversational turns get instant sub-second spoken replies from the lightweight front-end model; tool/code/computer tasks trigger an immediate natural spoken acknowledgement while escalating seamlessly to the main Lead agent in parallel.
+- **Modernized Split-Screen "Bot's PC" Workstation**:
+  - Replaced the legacy VNC-style stacked toolbars and black letterbox void with a centered hardware-bezel Monitor Card (true rounded-corner clipping, amber takeover bezel ring, hover control hint), a bottom floating command capsule aligned flush with the Chat Composer (one-click URL / Type toggle + collapsible hotkey strip revealed during Takeover), a `1px` architectural hairline splitter, and an updated Artifacts Drawer.
+- **Built-in `/ui-craft` Design Skill & Local Click-Ripple Overlay**:
+  - Added the built-in `/ui-craft` minimalist UI/UX skill plus a click-through transparent ripple marker overlay whenever the agent clicks on the local desktop.
+
+| Pure-White Light Workspace | Dual-Brain Voice Studio (Dark) |
+| :---: | :---: |
+| ![Pure-White Light Workspace](docs/screenshots/13-workspace-light.png) | ![Dual-Brain Voice Studio](docs/screenshots/14-dual-brain-voice.png) |
+
+| Modern Split-Screen "Bot's PC" (Dark · Takeover) | Modern Split-Screen "Bot's PC" (Light · Watch) |
+| :---: | :---: |
+| ![Bot's PC Dark Takeover](docs/screenshots/15-cloud-pc-modern-dark.png) | ![Bot's PC Light Watch](docs/screenshots/16-cloud-pc-modern-light.png) |
+
+### Earlier in v0.2.3
 
 - **Import Local Agent Sessions (Codex / Claude Code / DeepSeek / Antigravity)**:
   - Read-only concurrent scanner traverses local conversation histories across **Codex**, **Claude Code**, **DeepSeek Harness** (including multi-frame `.jsonl.zstd`), and **Antigravity** with real-time per-agent counts.
@@ -41,7 +62,7 @@ Give your AI assistant a task on Windows, keep a compact window beside your work
 
 ## Quick start
 
-### 1. Download v0.2.3
+### 1. Download v0.2.4
 
 Visit [GitHub Releases](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) to grab the standalone Windows x64 EXE (or Android APK).
 
@@ -59,7 +80,7 @@ cd starbot
 
 ### 3. Build the native clients
 
-For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.3-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
+For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.4-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
 
 ```powershell
 python -m pip install pyinstaller cryptography

@@ -438,9 +438,9 @@ public sealed class StarryTrayPopupWindow : Window
         ShowActivated = true;
         FontFamily = UiTheme.BodyFont;
 
-        // Obsidian Precision 曜石哑光碳黑浮层（与主窗口顶部菜单栏 100% 统一质感，去除旧版蓝紫霓虹底色）
-        var cardBg = UiTheme.BrushHex("#F70D0F14");
-        var rimBrush = UiTheme.BrushHex("#242834");
+        // 主题自适应托盘浮层（深邃纯黑 / 柔和纯白无缝跟随主窗主题）
+        var cardBg = UiTheme.PopupBg;
+        var rimBrush = UiTheme.PopupBorder;
 
         _card = new Border
         {
@@ -465,18 +465,18 @@ public sealed class StarryTrayPopupWindow : Window
                 BlurRadius = 26,
                 ShadowDepth = 8,
                 Direction = 270,
-                Opacity = 0.68,
+                Opacity = UiTheme.IsLightTheme ? 0.22 : 0.65,
                 Color = Color.FromRgb(0, 0, 0),
             },
         };
 
         var root = new StackPanel();
 
-        // 1. 顶部极简曜石品牌状态栏（无嵌套发光框，干净克制）
+        // 1. 顶部极简品牌状态栏
         var header = new Border
         {
-            Background = UiTheme.BrushHex("#12151D"),
-            BorderBrush = UiTheme.BrushHex("#1E222E"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(10, 8, 10, 8),
@@ -489,8 +489,8 @@ public sealed class StarryTrayPopupWindow : Window
             Width = 28,
             Height = 28,
             CornerRadius = new CornerRadius(8),
-            Background = UiTheme.MakeLinear("#1F2330", "#13161E", 135),
-            BorderBrush = UiTheme.BrushHex("#2E3446"),
+            Background = UiTheme.CardWhite,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             Margin = new Thickness(0, 0, 9, 0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -501,8 +501,8 @@ public sealed class StarryTrayPopupWindow : Window
 
         var statusPill = new Border
         {
-            Background = UiTheme.BrushHex("#10221C"),
-            BorderBrush = UiTheme.BrushHex("#1E5242"),
+            Background = UiTheme.EmeraldSoft,
+            BorderBrush = UiTheme.EmeraldCardBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9),
             Padding = new Thickness(7, 2.5, 7, 2.5),
@@ -522,7 +522,7 @@ public sealed class StarryTrayPopupWindow : Window
             Text = "运行中",
             FontSize = 10.6,
             FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.BrushHex("#6EE7B7"),
+            Foreground = UiTheme.Emerald,
             VerticalAlignment = VerticalAlignment.Center,
         });
         statusPill.Child = statusRow;
@@ -548,8 +548,8 @@ public sealed class StarryTrayPopupWindow : Window
         header.Child = headerDock;
         root.Children.Add(header);
 
-        var neutralTile = UiTheme.BrushHex("#151821");
-        var neutralIcon = UiTheme.BrushHex("#A6B0C3");
+        var neutralTile = UiTheme.CardSoft;
+        var neutralIcon = UiTheme.InkSecondary;
 
         // 2. 四项高频快捷操作（统一单色精密图标风格）
         root.Children.Add(CreateActionRow(
@@ -626,7 +626,7 @@ public sealed class StarryTrayPopupWindow : Window
             title: "退出 StarBot",
             iconGeo: "M8,2 L8,7.5 M4.6,4.2 A5.2,5.2 0 1 0 11.4,4.2",
             iconFilled: false,
-            iconTileBg: UiTheme.BrushHex("#1D1318"),
+            iconTileBg: UiTheme.DangerSoft,
             iconBrush: UiTheme.DangerText,
             titleBrush: UiTheme.DangerText,
             badgeText: "",
@@ -746,7 +746,7 @@ public sealed class StarryTrayPopupWindow : Window
         {
             Height = 1,
             Margin = new Thickness(6, 5, 6, 5),
-            Background = UiTheme.BrushHex("#1C202B"),
+            Background = UiTheme.LineBorder,
             SnapsToDevicePixels = true,
         };
     }
@@ -763,8 +763,8 @@ public sealed class StarryTrayPopupWindow : Window
         bool isDanger,
         Action onClick)
     {
-        var hoverBg = isDanger ? UiTheme.BrushHex("#28141C") : UiTheme.BrushHex("#171A23");
-        var hoverRim = isDanger ? UiTheme.BrushHex("#5E2438") : UiTheme.BrushHex("#272C3A");
+        var hoverBg = isDanger ? UiTheme.DangerSoft : UiTheme.CardHover;
+        var hoverRim = isDanger ? UiTheme.DangerCardBorder : UiTheme.LineBorder;
 
         var row = new Border
         {
@@ -785,7 +785,7 @@ public sealed class StarryTrayPopupWindow : Window
             Height = 25,
             CornerRadius = new CornerRadius(7),
             Background = iconTileBg,
-            BorderBrush = isDanger ? UiTheme.BrushHex("#3E1C28") : UiTheme.BrushHex("#222633"),
+            BorderBrush = isDanger ? UiTheme.DangerCardBorder : UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             Margin = new Thickness(0, 0, 9, 0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -799,8 +799,8 @@ public sealed class StarryTrayPopupWindow : Window
             UIElement rightBadge = isKeycap
                 ? new Border
                 {
-                    Background = UiTheme.BrushHex("#13161E"),
-                    BorderBrush = UiTheme.BrushHex("#262B38"),
+                    Background = UiTheme.CardSoft,
+                    BorderBrush = UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
                     CornerRadius = new CornerRadius(5),
                     Padding = new Thickness(6, 1.5, 6, 1.5),
@@ -876,12 +876,12 @@ public sealed class StarryTrayPopupWindow : Window
             Width = 25,
             Height = 25,
             CornerRadius = new CornerRadius(7),
-            Background = UiTheme.BrushHex("#151821"),
-            BorderBrush = UiTheme.BrushHex("#222633"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             Margin = new Thickness(0, 0, 9, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = MakeVectorIcon(iconGeo, UiTheme.BrushHex("#A6B0C3"), filled: false, size: 12.5),
+            Child = MakeVectorIcon(iconGeo, UiTheme.InkSecondary, filled: false, size: 12.5),
         };
         DockPanel.SetDock(iconTile, Dock.Left);
         dock.Children.Add(iconTile);
@@ -905,9 +905,9 @@ public sealed class StarryTrayPopupWindow : Window
         };
         void SyncVisual(bool on)
         {
-            track.Background = on ? UiTheme.BrushHex("#10B981") : UiTheme.BrushHex("#1A1E28");
-            track.BorderBrush = on ? UiTheme.BrushHex("#34D399") : UiTheme.BrushHex("#2B3040");
-            thumb.Fill = on ? Brushes.White : UiTheme.BrushHex("#737E96");
+            track.Background = on ? UiTheme.Emerald : UiTheme.CardHover;
+            track.BorderBrush = on ? UiTheme.Emerald : UiTheme.LineBorder;
+            thumb.Fill = Brushes.White;
             thumb.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;
         }
         SyncVisual(state);
@@ -926,8 +926,8 @@ public sealed class StarryTrayPopupWindow : Window
         row.Child = dock;
         row.MouseEnter += (_, _) =>
         {
-            row.Background = UiTheme.BrushHex("#171A23");
-            row.BorderBrush = UiTheme.BrushHex("#272C3A");
+            row.Background = UiTheme.CardHover;
+            row.BorderBrush = UiTheme.LineBorder;
         };
         row.MouseLeave += (_, _) =>
         {

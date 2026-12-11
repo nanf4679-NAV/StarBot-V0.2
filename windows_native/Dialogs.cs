@@ -32,17 +32,23 @@ public static class StarryDialogChrome
         var shadowLayer = new Border
         {
             Margin = new Thickness(16),
-            Background = UiTheme.BrushHex("#0B0C10"),
+            Background = UiTheme.CardWhite,
             CornerRadius = new CornerRadius(14),
-            Effect = new DropShadowEffect { BlurRadius = 34, ShadowDepth = 10, Opacity = 0.68, Color = Color.FromRgb(0, 0, 0) },
+            Effect = new DropShadowEffect
+            {
+                BlurRadius = UiTheme.IsLightTheme ? 28 : 34,
+                ShadowDepth = UiTheme.IsLightTheme ? 8 : 10,
+                Opacity = UiTheme.IsLightTheme ? 0.16 : 0.62,
+                Color = Color.FromRgb(0, 0, 0),
+            },
             IsHitTestVisible = false,
         };
 
         var card = new Border
         {
             Margin = new Thickness(16),
-            Background = UiTheme.BrushHex("#101218"),
-            BorderBrush = UiTheme.BrushHex("#262A36"),
+            Background = UiTheme.CardWhite,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             ClipToBounds = true,
@@ -89,7 +95,7 @@ public static class StarryDialogChrome
         var headWrap = new StackPanel { Margin = new Thickness(0, 0, 0, 12) };
         head.Margin = new Thickness(0, 0, 0, 10);
         headWrap.Children.Add(head);
-        headWrap.Children.Add(new Border { Height = 1, Background = UiTheme.BrushHex("#1D202A") });
+        headWrap.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder });
         DockPanel.SetDock(headWrap, Dock.Top);
         dock.Children.Add(headWrap);
 
@@ -100,6 +106,7 @@ public static class StarryDialogChrome
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = body,
         };
+        UiMotion.AttachSmoothScroll(scroll);
         dock.Children.Add(scroll);
         outerGrid.Children.Add(dock);
         card.Child = outerGrid;
@@ -145,13 +152,7 @@ public static class StarryDialogChrome
         cancelBtn.Margin = new Thickness(0, 0, 8, 0);
         cancelBtn.Click += (_, _) => { confirmed = false; win.Close(); };
 
-        var okBtn = UiTheme.CreatePillButton(confirmLabel, primary: !isDanger);
-        if (isDanger)
-        {
-            okBtn.Foreground = UiTheme.DangerText;
-            okBtn.Background = UiTheme.DangerSoft;
-            okBtn.BorderBrush = UiTheme.BrushHex("#882947");
-        }
+        var okBtn = UiTheme.CreatePillButton(confirmLabel, primary: !isDanger, danger: isDanger);
         okBtn.Click += (_, _) => { confirmed = true; win.Close(); };
 
         footer.Children.Add(cancelBtn);
@@ -939,7 +940,7 @@ public sealed class RoleEditorDialog : Window
     {
         var (_, body) = StarryDialogChrome.WrapWindow(
             this,
-            createNew ? "新建小队专员" : (preferApiMode ? "🔑 官方 API 与模型快速配置" : "编辑成员人设与模型连接"),
+            createNew ? "新建小队专员" : (preferApiMode ? "官方 API 与模型配置" : "编辑成员人设与模型连接"),
             572,
             660);
 
@@ -1247,10 +1248,10 @@ public sealed class RoleEditorDialog : Window
 
         void RefreshModeVisuals()
         {
-            tabApiBtn.Background = useOfficialApiTab ? UiTheme.NebulaGradient : UiTheme.CardSoft;
-            tabApiBtn.Foreground = useOfficialApiTab ? Brushes.White : UiTheme.InkSecondary;
-            tabLocalBtn.Background = !useOfficialApiTab ? UiTheme.NebulaGradient : UiTheme.CardSoft;
-            tabLocalBtn.Foreground = !useOfficialApiTab ? Brushes.White : UiTheme.InkSecondary;
+            tabApiBtn.Background = useOfficialApiTab ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+            tabApiBtn.Foreground = useOfficialApiTab ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+            tabLocalBtn.Background = !useOfficialApiTab ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+            tabLocalBtn.Foreground = !useOfficialApiTab ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
 
             apiVendorPanel.Visibility = useOfficialApiTab ? Visibility.Visible : Visibility.Collapsed;
             localProvPanel.Visibility = !useOfficialApiTab ? Visibility.Visible : Visibility.Collapsed;
@@ -1599,7 +1600,7 @@ public sealed class QuickGuideDialog : Window
 
     public QuickGuideDialog()
     {
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "🧭 30 秒学会玩「星穹小伴」", 580, 620);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "快速上手指南", 580, 620);
 
         var heroRow = new DockPanel { Margin = new Thickness(0, 0, 0, 14) };
         var miniCard = new LivingCharacterCard25D("pal", "小伴", "星穹语音伙伴", width: 124, height: 124, avatarSize: 60, compact: true)
@@ -1637,9 +1638,9 @@ public sealed class QuickGuideDialog : Window
                 Width = 40,
                 Height = 40,
                 CornerRadius = new CornerRadius(12),
-                Background = UiTheme.BrushHex("#111319"),
-                BorderBrush = UiTheme.BrushHex(accentHex),
-                BorderThickness = new Thickness(1.4),
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineBorder,
+                BorderThickness = new Thickness(1),
                 Margin = new Thickness(0, 0, 12, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = new TextBlock
@@ -1647,7 +1648,7 @@ public sealed class QuickGuideDialog : Window
                     Text = stepNum,
                     FontSize = 18,
                     FontWeight = FontWeights.Bold,
-                    Foreground = UiTheme.BrushHex(accentHex),
+                    Foreground = UiTheme.InkPrimary,
                     HorizontalAlignment = HorizontalAlignment.Center,
                     VerticalAlignment = VerticalAlignment.Center,
                 }
@@ -2727,12 +2728,12 @@ public sealed class MemoryBookDialog : Window
 
         var outerFrame = new Border
         {
-            Background = UiTheme.MakeLinear("#090A0D", "#111319", 135),
-            BorderBrush = SpatialGlass.GlassRimBrush(72, 22),
+            Background = UiTheme.WarmPaper,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1.2),
             CornerRadius = new CornerRadius(20),
             Margin = new Thickness(10),
-            Effect = new DropShadowEffect { BlurRadius = 28, ShadowDepth = 6, Opacity = 0.55, Color = Color.FromRgb(2, 4, 14) },
+            Effect = new DropShadowEffect { BlurRadius = 28, ShadowDepth = 6, Opacity = 0.28, Color = Colors.Black },
         };
 
         var root = new DockPanel { Margin = new Thickness(22, 18, 22, 18) };
@@ -2750,7 +2751,7 @@ public sealed class MemoryBookDialog : Window
         head.Children.Add(closeBtn);
 
         var titleStack = new StackPanel();
-        titleStack.Children.Add(UiTheme.CreateIconText("layers", "长短期记忆本", UiTheme.BrushHex("#A5B4FC"), UiTheme.InkPrimary, 17, 18, FontWeights.Bold));
+        titleStack.Children.Add(UiTheme.CreateIconText("layers", "长短期记忆本", UiTheme.InkPrimary, UiTheme.InkPrimary, 17, 18, FontWeights.Bold));
         titleStack.Children.Add(new TextBlock
         {
             Text = "每轮对话后自动提炼你的偏好、习惯、项目背景写入长期记忆，并自动记录当前会话的短期工作目标与约束（无需手动逐条填写）",
@@ -2766,7 +2767,7 @@ public sealed class MemoryBookDialog : Window
         // Long-term vs Short-term segmented tab switch
         var scopeBar = new Border
         {
-            Background = UiTheme.BrushHex("#0D1018"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -2871,9 +2872,9 @@ public sealed class MemoryBookDialog : Window
         _shortTabBtn.Content = $"短期工作记忆 ({_shortItems.Count})";
         void StyleTab(Button btn, bool active)
         {
-            btn.Background = active ? UiTheme.BrushHex("#F4F4F6") : Brushes.Transparent;
-            btn.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-            btn.BorderBrush = active ? UiTheme.BrushHex("#F4F4F6") : Brushes.Transparent;
+            btn.Background = active ? UiTheme.PrimaryBtnBg : Brushes.Transparent;
+            btn.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+            btn.BorderBrush = active ? UiTheme.PrimaryBtnBg : Brushes.Transparent;
             btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
         StyleTab(_longTabBtn, _activeScope == "long_term");
@@ -2978,7 +2979,7 @@ public sealed class MemoryBookDialog : Window
             top.Children.Add(UiTheme.CreateBadge(cat, UiTheme.SpruceSoft, UiTheme.Lagoon));
             if (src == "自动记忆")
             {
-                var autoBadge = UiTheme.CreateBadge("自动提炼", UiTheme.BrushHex("#132724"), UiTheme.BrushHex("#6EE7B7"));
+                var autoBadge = UiTheme.CreateBadge("自动提炼", UiTheme.EmeraldSoft, UiTheme.Emerald);
                 autoBadge.Margin = new Thickness(6, 0, 0, 0);
                 top.Children.Add(autoBadge);
             }

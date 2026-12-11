@@ -14,6 +14,7 @@ using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Effects;
 using System.Windows.Media.Imaging;
 using System.Windows.Shapes;
 using System.Windows.Threading;
@@ -175,7 +176,7 @@ public sealed class CloudPcConfigDialog : Window
 
         body.Children.Add(new TextBlock
         {
-            Text = "填写你的 7×24 云电脑工作站地址与访问令牌，保存后即可在桌面端直接查看云电脑实时画面、键鼠接管操作并与云端助手对话。",
+            Text = "填写你的 7×24 云电脑工作站地址与访问令牌，保存后即可在桌面端直接查看实时画面、键鼠接管操作并让所有助手直接操控。",
             FontSize = 12,
             Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
@@ -184,17 +185,15 @@ public sealed class CloudPcConfigDialog : Window
 
         body.Children.Add(StarryDialogChrome.Label("云电脑工作站地址（HTTPS，如 https://your-relay.example.com/starbot）"));
         var urlBox = UiTheme.CreateInputBox();
-        urlBox.Text = string.IsNullOrWhiteSpace(current.RelayUrl)
-            ? ""
-            : current.RelayUrl;
-        urlBox.ToolTip = "填写自托管的 StarBot 云端中转 HTTPS 地址，例如 https://your-relay.example.com/starbot";
+        urlBox.Text = string.IsNullOrWhiteSpace(current.RelayUrl) ? "" : current.RelayUrl;
+        urlBox.ToolTip = "填写自托管的 StarBot 云端中转 HTTPS 地址";
         urlBox.Margin = new Thickness(0, 0, 0, 10);
         body.Children.Add(urlBox);
 
         body.Children.Add(StarryDialogChrome.Label("访问令牌（Device Token，Windows DPAPI 本地加密保存）"));
         var tokenBox = new PasswordBox
         {
-            Background = UiTheme.BrushHex("#141722"),
+            Background = UiTheme.InputBg,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             Foreground = UiTheme.InkPrimary,
@@ -244,7 +243,7 @@ public sealed class CloudPcConfigDialog : Window
                 return;
             }
             saveBtn.IsEnabled = false;
-            statusText.Foreground = UiTheme.Lagoon;
+            statusText.Foreground = UiTheme.InkSecondary;
             statusText.Text = "正在验证云电脑中转连接…";
             try
             {
@@ -282,9 +281,8 @@ public sealed class CloudPcConfigDialog : Window
 }
 
 /// <summary>
-/// 桌面端内嵌「云电脑工作台」：
-/// 左侧为 7×24 云电脑实时交互桌面（支持鼠标点击、双击、右键、滚轮、文字输入、快捷键与窗口切换），
-/// 右侧为云端助手对话与任务派发面板，与主窗口无缝融为一体。
+/// 2026 Apple / Manus 极简无彩「Bot 的电脑」分屏工作站：
+/// 与左侧现代对话栏完全对齐（同高度无框顶栏、居中华丽圆角显示屏卡片、底部同款双生悬浮指令胶囊、按需展开快捷键与云端助手抽屉），彻底告别传统 VNC 工具栏堆叠。
 /// </summary>
 public sealed class CloudPcWorkstationView : Grid
 {
@@ -308,36 +306,57 @@ public sealed class CloudPcWorkstationView : Grid
     private string _lastChatSig = "";
     private JsonArray _cloudRoles = new();
     private JsonArray _cloudRuns = new();
+    private bool _isUrlCommandMode = true;
+    private bool _hotkeyStripPinned;
+    private bool _testPreviewMode;
 
     private readonly DispatcherTimer _screenTimer;
     private readonly DispatcherTimer _chatTimer;
 
-    // UI Elements
+    // 顶栏（与左侧聊天顶栏高度完全对齐）
     private readonly Ellipse _statusDot;
-    private readonly TextBlock _statusText;
-    private readonly TextBlock _activeWindowText;
+    private readonly TextBlock _statusMetaText;
     private readonly Button _takeoverBtn;
+    private readonly Button _refreshBtn;
+    private readonly Button _moreBtn;
+    private readonly Button _closeBtn;
+
+    // 接管提醒横幅
     private readonly Border _takeoverBanner;
     private readonly TextBlock _takeoverBannerText;
 
+    // 主体
     private readonly Border _unconfiguredCard;
     private readonly Grid _workGrid;
     private readonly Border _cloudChatDrawer;
     private readonly RowDefinition _cloudChatRow;
-    private readonly Button _cloudChatToggleBtn;
     private bool _cloudChatExpanded;
 
-    private readonly Border _viewportCard;
+    // 居中现代显示屏卡片（Manus / Apple Screen Sharing 质感）
+    private readonly Border _monitorCard;
+    private readonly Border _monitorHeaderBar;
+    private readonly TextBlock _monitorTitleText;
+    private readonly Ellipse _monitorModeDot;
+    private readonly TextBlock _monitorModeText;
+    private readonly StackPanel _windowStrip;
+    private readonly Border _screenSurface;
     private readonly Image _screenImage;
     private readonly StackPanel _viewportPlaceholder;
     private readonly TextBlock _viewportHintText;
-    private readonly Border _watchHintPill;
+    private readonly Border _hoverHintPill;
     private readonly Ellipse _clickRipple;
     private readonly Canvas _rippleCanvas;
-    private readonly WrapPanel _windowStrip;
-    private readonly TextBox _urlInput;
-    private readonly TextBox _remoteTypeInput;
 
+    // 底部极简悬浮指令胶囊（与左侧聊天下方输入框视觉对齐）
+    private readonly Border _hotkeyStrip;
+    private readonly Border _commandCapsule;
+    private readonly Button _cmdModeBtn;
+    private readonly TextBox _commandInput;
+    private readonly TextBlock _commandPlaceholder;
+    private readonly Button _hotkeyToggleBtn;
+    private readonly Button _commandSendBtn;
+
+    // 按需展开的云端助手抽屉
     private readonly ComboBox _roleCombo;
     private readonly StackPanel _chatList;
     private readonly ScrollViewer _chatScroll;
@@ -359,122 +378,81 @@ public sealed class CloudPcWorkstationView : Grid
         _http = new HttpClient { Timeout = TimeSpan.FromSeconds(15) };
         _config = CloudPcConfigStore.Load(_dataDir);
 
-        Background = UiTheme.BrushHex("#0B0C11");
-        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 顶部栏
+        Background = UiTheme.WarmPaper;
+        RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 极简顶栏（与左侧同高）
         RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 接管请求提示条
-        RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 主体
+        RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 主画布
 
         // =====================================================================
-        // 1. 一体化精简顶部控制栏
+        // 1. 极简无框顶栏（与左侧「聊天搭子」顶栏处在同一水平基线）
         // =====================================================================
         var headerBorder = new Border
         {
-            Background = UiTheme.BrushHex("#0E1017"),
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(12, 8, 10, 8),
+            Background = Brushes.Transparent,
+            Padding = new Thickness(18, 13, 14, 10),
         };
-        var headDock = new DockPanel();
+        var headDock = new DockPanel { LastChildFill = true };
 
         var rightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _takeoverBtn = UiTheme.CreatePillButton("接管控制", lagoon: true);
+
+        _takeoverBtn = UiTheme.CreatePillButton("接管控制");
         _takeoverBtn.FontSize = 11.4;
-        _takeoverBtn.Padding = new Thickness(9, 4, 9, 4);
-        _takeoverBtn.Margin = new Thickness(0, 0, 4, 0);
+        _takeoverBtn.Padding = new Thickness(10, 4.5, 10, 4.5);
+        _takeoverBtn.Margin = new Thickness(0, 0, 6, 0);
+        _takeoverBtn.ToolTip = "进入或退出键鼠接管模式";
         _takeoverBtn.Click += async (_, _) => await SetTakeoverAsync(_takeoverActive ? "release" : "take");
 
-        var refreshBtn = UiTheme.CreatePillButton("刷新", quiet: true);
-        refreshBtn.FontSize = 11.4;
-        refreshBtn.Padding = new Thickness(7, 4, 7, 4);
-        refreshBtn.Margin = new Thickness(0, 0, 3, 0);
-        refreshBtn.ToolTip = "立即抓取一帧最新云电脑画面";
-        refreshBtn.Click += async (_, _) =>
+        _refreshBtn = CreateGhostIconButton("refresh", "立即刷新最新画面");
+        _refreshBtn.Margin = new Thickness(0, 0, 2, 0);
+        _refreshBtn.Click += async (_, _) =>
         {
             await SendInputAsync(new JsonObject { ["action"] = "capture" });
             _lastFrameSeq = 0;
             await PollScreenOnceAsync();
         };
 
-        _cloudChatToggleBtn = UiTheme.CreatePillButton("云端助手", quiet: true);
-        _cloudChatToggleBtn.FontSize = 11.4;
-        _cloudChatToggleBtn.Padding = new Thickness(7, 4, 7, 4);
-        _cloudChatToggleBtn.Margin = new Thickness(0, 0, 3, 0);
-        _cloudChatToggleBtn.ToolTip = "展开或折叠云端本地原生助手（平时直接在左侧指挥主页 Bot 即可操作本云电脑）";
-        _cloudChatToggleBtn.Click += (_, _) => ToggleCloudChatDrawer(!_cloudChatExpanded);
+        _moreBtn = CreateGhostIconButton("dots", "更多选项（云端助手 / 连接设置）");
+        _moreBtn.Margin = new Thickness(0, 0, 2, 0);
+        _moreBtn.Click += (_, _) => OpenMoreActionsMenu();
 
-        var cfgBtn = UiTheme.CreatePillButton("连接", quiet: true);
-        cfgBtn.FontSize = 11.4;
-        cfgBtn.Padding = new Thickness(7, 4, 7, 4);
-        cfgBtn.Margin = new Thickness(0, 0, 3, 0);
-        cfgBtn.ToolTip = "配置或更换云电脑中转连接";
-        cfgBtn.Click += (_, _) => OpenConfigDialog();
-
-        var closeBtn = UiTheme.CreatePillButton("×", quiet: true);
-        closeBtn.FontSize = 13.5;
-        closeBtn.FontWeight = FontWeights.SemiBold;
-        closeBtn.Padding = new Thickness(7, 2.5, 7, 2.5);
-        closeBtn.ToolTip = "收起右侧云电脑分屏画布";
-        closeBtn.Click += (_, _) => RequestClose?.Invoke();
+        _closeBtn = CreateGhostCustomPathButton("M4,4 L12,12 M12,4 L4,12", "收起右侧电脑画布");
+        _closeBtn.Click += (_, _) => RequestClose?.Invoke();
 
         rightBtns.Children.Add(_takeoverBtn);
-        rightBtns.Children.Add(refreshBtn);
-        rightBtns.Children.Add(_cloudChatToggleBtn);
-        rightBtns.Children.Add(cfgBtn);
-        rightBtns.Children.Add(closeBtn);
+        rightBtns.Children.Add(_refreshBtn);
+        rightBtns.Children.Add(_moreBtn);
+        rightBtns.Children.Add(_closeBtn);
         DockPanel.SetDock(rightBtns, Dock.Right);
         headDock.Children.Add(rightBtns);
 
         var leftIdent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var monitorBadge = new Border
+        _statusDot = new Ellipse
         {
-            Width = 26,
-            Height = 26,
-            CornerRadius = new CornerRadius(8),
-            Background = UiTheme.BrushHex("#13221D"),
-            BorderBrush = UiTheme.BrushHex("#204F3E"),
-            BorderThickness = new Thickness(1),
+            Width = 6.5,
+            Height = 6.5,
+            Fill = _config.IsConfigured ? UiTheme.AmberText : UiTheme.InkMuted,
             Margin = new Thickness(0, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = UiTheme.CreateVectorIcon("monitor", UiTheme.Emerald, 13),
         };
-        leftIdent.Children.Add(monitorBadge);
-        var titleCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(new TextBlock
+        leftIdent.Children.Add(_statusDot);
+        leftIdent.Children.Add(new TextBlock
         {
             Text = "Bot 的电脑",
-            FontSize = 13.4,
+            FontSize = 14,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
         });
-
-        _statusDot = new Ellipse { Width = 6.5, Height = 6.5, Fill = UiTheme.AmberText, Margin = new Thickness(7, 0, 4, 0), VerticalAlignment = VerticalAlignment.Center };
-        _statusText = new TextBlock { Text = _config.IsConfigured ? "连接中…" : "未连接", FontSize = 10.8, Foreground = UiTheme.InkSecondary, VerticalAlignment = VerticalAlignment.Center };
-        var statusPill = new Border
+        _statusMetaText = new TextBlock
         {
-            Background = UiTheme.BrushHex("#141722"),
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(1, 1.5, 7, 1.5),
-            Margin = new Thickness(6, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new StackPanel { Orientation = Orientation.Horizontal, Children = { _statusDot, _statusText } },
-        };
-        titleRow.Children.Add(statusPill);
-        titleCol.Children.Add(titleRow);
-
-        _activeWindowText = new TextBlock
-        {
-            Text = "24 小时在线 · 实时观看并支持键鼠接管",
-            FontSize = 10.6,
+            Text = _config.IsConfigured ? "· 连接中" : "· 未连接",
+            FontSize = 11.8,
             Foreground = UiTheme.InkMuted,
+            Margin = new Thickness(7, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
-            Margin = new Thickness(0, 1, 8, 0),
         };
-        titleCol.Children.Add(_activeWindowText);
-        leftIdent.Children.Add(titleCol);
+        leftIdent.Children.Add(_statusMetaText);
         headDock.Children.Add(leftIdent);
 
         headerBorder.Child = headDock;
@@ -482,45 +460,59 @@ public sealed class CloudPcWorkstationView : Grid
         Children.Add(headerBorder);
 
         // =====================================================================
-        // 2. 助手请求人工接管横幅
+        // 2. 助手请求人工接管横幅（统一纯中性浮条，仅用琥珀圆点提示）
         // =====================================================================
         _takeoverBanner = new Border
         {
-            Background = UiTheme.BrushHex("#281D0F"),
-            BorderBrush = UiTheme.BrushHex("#6B4B1A"),
-            BorderThickness = new Thickness(0, 0, 0, 1),
-            Padding = new Thickness(18, 8, 16, 8),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12, 8, 10, 8),
+            Margin = new Thickness(18, 0, 18, 8),
             Visibility = Visibility.Collapsed,
         };
         var tkDock = new DockPanel();
         var tkBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var tkTakeBtn = UiTheme.CreatePillButton("立即接管", primary: true);
-        tkTakeBtn.Padding = new Thickness(10, 3.5, 10, 3.5);
-        tkTakeBtn.Margin = new Thickness(0, 0, 6, 0);
+        tkTakeBtn.FontSize = 11.4;
+        tkTakeBtn.Padding = new Thickness(10, 4, 10, 4);
+        tkTakeBtn.Margin = new Thickness(8, 0, 6, 0);
         tkTakeBtn.Click += async (_, _) => await SetTakeoverAsync("take");
-        var tkDoneBtn = UiTheme.CreatePillButton("已完成，交还给助手");
-        tkDoneBtn.Padding = new Thickness(10, 3.5, 10, 3.5);
+        var tkDoneBtn = UiTheme.CreatePillButton("交还给助手");
+        tkDoneBtn.FontSize = 11.4;
+        tkDoneBtn.Padding = new Thickness(10, 4, 10, 4);
         tkDoneBtn.Click += async (_, _) => await SetTakeoverAsync("release");
         tkBtns.Children.Add(tkTakeBtn);
         tkBtns.Children.Add(tkDoneBtn);
         DockPanel.SetDock(tkBtns, Dock.Right);
         tkDock.Children.Add(tkBtns);
 
+        var tkLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        tkLeft.Children.Add(new Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = UiTheme.AmberText,
+            Margin = new Thickness(0, 0, 7, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
         _takeoverBannerText = new TextBlock
         {
-            Text = "需要你手动完成登录或验证，完成后点击「交还给助手」。",
-            FontSize = 12.2,
-            Foreground = UiTheme.BrushHex("#FDE68A"),
+            Text = "需要你手动完成登录或验证，完成后点「交还给助手」。",
+            FontSize = 11.8,
+            Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
             TextWrapping = TextWrapping.Wrap,
         };
-        tkDock.Children.Add(_takeoverBannerText);
+        tkLeft.Children.Add(_takeoverBannerText);
+        tkDock.Children.Add(tkLeft);
         _takeoverBanner.Child = tkDock;
         Grid.SetRow(_takeoverBanner, 1);
         Children.Add(_takeoverBanner);
 
         // =====================================================================
-        // 3. 主体区域：未配置引导卡 / 双栏实时工作台
+        // 3. 主体区域：未配置引导卡 / 2026 极简实时画布工作站
         // =====================================================================
         var bodyHost = new Grid();
         Grid.SetRow(bodyHost, 2);
@@ -529,12 +521,13 @@ public sealed class CloudPcWorkstationView : Grid
         // 3a. 未配置引导卡
         _unconfiguredCard = new Border
         {
-            Background = UiTheme.BrushHex("#11131B"),
+            Background = UiTheme.CardWhite,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(28, 26, 28, 26),
-            MaxWidth = 440,
+            MaxWidth = 420,
+            Margin = new Thickness(20),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
             Visibility = Visibility.Collapsed,
@@ -544,15 +537,15 @@ public sealed class CloudPcWorkstationView : Grid
         emptyStack.Children.Add(new TextBlock
         {
             Text = "尚未连接 Bot 的电脑",
-            FontSize = 17,
+            FontSize = 16.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
             HorizontalAlignment = HorizontalAlignment.Center,
         });
         emptyStack.Children.Add(new TextBlock
         {
-            Text = "填入远程工作站地址和访问令牌后，即可随时观看画面、接管键鼠，并让主页所有助手直接操控它完成任务。",
-            FontSize = 12.4,
+            Text = "填入远程工作站地址与访问令牌后，即可实时观看桌面、随时接管键鼠，并让主页所有助手直接操控它干活。",
+            FontSize = 12.2,
             Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
             TextAlignment = TextAlignment.Center,
@@ -567,7 +560,7 @@ public sealed class CloudPcWorkstationView : Grid
         var rentBtn = UiTheme.CreatePillButton("还没有云电脑？查看自建云主机推荐（雨云等） ↗", quiet: true);
         rentBtn.HorizontalAlignment = HorizontalAlignment.Center;
         rentBtn.FontSize = 11.4;
-        rentBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+        rentBtn.Foreground = UiTheme.InkSecondary;
         rentBtn.Margin = new Thickness(0, 10, 0, 0);
         rentBtn.Click += (_, _) =>
         {
@@ -586,68 +579,114 @@ public sealed class CloudPcWorkstationView : Grid
         _unconfiguredCard.Child = emptyStack;
         bodyHost.Children.Add(_unconfiguredCard);
 
-        // 3b. 一体化实时云电脑画布（默认 100% 专注云桌面，绝不抢占左侧主页面 Bot 对话；云端原生助手按需在底部折展）
-        _workGrid = new Grid { Margin = new Thickness(10, 10, 10, 10) };
-        _workGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 实时云桌面主画布
-        _cloudChatRow = new RowDefinition { Height = new GridLength(0) }; // 按需展开的云端原生助手抽屉
+        // 3b. 主工作区：居中圆角显示器画框 + 底部极简悬浮指令胶囊 + 按需折展云端助手
+        _workGrid = new Grid();
+        _workGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 显示屏舞台
+        _workGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 底部悬浮指令胶囊（与左侧输入框齐平）
+        _cloudChatRow = new RowDefinition { Height = new GridLength(0) }; // 按需展开的云端助手抽屉
         _workGrid.RowDefinitions.Add(_cloudChatRow);
 
-        // --- 上方（主区域）：云桌面画布 ---
-        var screenCol = new Grid();
-        screenCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 快捷网址栏
-        screenCol.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 实时画面
-        screenCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 窗口切换条
-        screenCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 键盘输入条
-        screenCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 融合协作提示条
+        // --- Row 0：居中现代硬件质感显示器卡片（绝不再拉满大片死黑空边）---
+        var stageArea = new Grid { Margin = new Thickness(18, 6, 18, 12) };
 
-        var urlBar = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
-        var openUrlBtn = UiTheme.CreatePillButton("打开网页");
-        openUrlBtn.Padding = new Thickness(11, 5, 11, 5);
-        openUrlBtn.Margin = new Thickness(6, 0, 0, 0);
-        openUrlBtn.FontSize = 11.8;
-        DockPanel.SetDock(openUrlBtn, Dock.Right);
-        _urlInput = UiTheme.CreateInputBox();
-        _urlInput.FontSize = 12.2;
-        _urlInput.Padding = new Thickness(10, 5.5, 10, 5.5);
-        _urlInput.Text = "";
-        _urlInput.Tag = "url";
-        var urlHint = new TextBlock
+        _monitorCard = new Border
         {
-            Text = "输入网址并在浏览器中打开…",
-            FontSize = 11.8,
+            Background = UiTheme.CardWhite,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            VerticalAlignment = VerticalAlignment.Center,
+            ClipToBounds = true,
+            Effect = new DropShadowEffect
+            {
+                BlurRadius = 22,
+                ShadowDepth = 4,
+                Opacity = UiTheme.IsLightTheme ? 0.08 : 0.36,
+                Color = Colors.Black,
+            },
+        };
+
+        var monitorStack = new Grid();
+        monitorStack.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 32px 精简视窗顶条
+        monitorStack.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 贴合 16:9 画面区
+        monitorStack.SizeChanged += (_, _) =>
+        {
+            if (monitorStack.ActualWidth > 1 && monitorStack.ActualHeight > 1)
+            {
+                monitorStack.Clip = new RectangleGeometry(
+                    new Rect(0, 0, monitorStack.ActualWidth, monitorStack.ActualHeight),
+                    13, 13);
+            }
+        };
+
+        _monitorHeaderBar = new Border
+        {
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(11, 6, 11, 6),
+        };
+        var monHeadDock = new DockPanel { LastChildFill = true };
+
+        // 右侧：紧凑模式状态指示（观看中 / 接管中）
+        var modeBadge = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8, 0, 0, 0) };
+        _monitorModeDot = new Ellipse
+        {
+            Width = 5.5,
+            Height = 5.5,
+            Fill = UiTheme.Emerald,
+            Margin = new Thickness(0, 0, 5, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        _monitorModeText = new TextBlock
+        {
+            Text = "实时观看",
+            FontSize = 10.8,
             Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0),
-            IsHitTestVisible = false,
         };
-        _urlInput.TextChanged += (_, _) => urlHint.Visibility = string.IsNullOrEmpty(_urlInput.Text) ? Visibility.Visible : Visibility.Collapsed;
-        async Task SubmitUrlAsync()
-        {
-            string u = _urlInput.Text.Trim();
-            if (string.IsNullOrEmpty(u)) return;
-            if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                u = "https://" + u;
-            _notify($"正在云电脑浏览器中打开 {u}…", "info");
-            await SendInputAsync(new JsonObject { ["action"] = "open_url", ["url"] = u });
-            _urlInput.Text = "";
-        }
-        openUrlBtn.Click += async (_, _) => await SubmitUrlAsync();
-        _urlInput.KeyDown += async (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; await SubmitUrlAsync(); } };
-        var urlHost = new Grid();
-        urlHost.Children.Add(_urlInput);
-        urlHost.Children.Add(urlHint);
-        urlBar.Children.Add(openUrlBtn);
-        urlBar.Children.Add(urlHost);
-        Grid.SetRow(urlBar, 0);
-        screenCol.Children.Add(urlBar);
+        modeBadge.Children.Add(_monitorModeDot);
+        modeBadge.Children.Add(_monitorModeText);
+        DockPanel.SetDock(modeBadge, Dock.Right);
+        monHeadDock.Children.Add(modeBadge);
 
-        // 实时画面框
-        _viewportCard = new Border
+        // 右侧偏左：紧凑在线窗口快速切换胶囊（直接内嵌在顶条里，不再多占一整行）
+        _windowStrip = new StackPanel
         {
-            Background = UiTheme.BrushHex("#06070B"),
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1.2),
-            CornerRadius = new CornerRadius(12),
+            Orientation = Orientation.Horizontal,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(8, 0, 0, 0),
+            Visibility = Visibility.Collapsed,
+        };
+        DockPanel.SetDock(_windowStrip, Dock.Right);
+        monHeadDock.Children.Add(_windowStrip);
+
+        // 左侧：显示器小图标 + 当前活跃窗口名
+        var monLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var monIco = UiTheme.CreateVectorIcon("monitor", UiTheme.InkMuted, 12);
+        monIco.Margin = new Thickness(0, 0, 6, 0);
+        monLeft.Children.Add(monIco);
+        _monitorTitleText = new TextBlock
+        {
+            Text = "Windows 实时桌面",
+            FontSize = 11.4,
+            FontWeight = FontWeights.Medium,
+            Foreground = UiTheme.InkSecondary,
+            VerticalAlignment = VerticalAlignment.Center,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        monLeft.Children.Add(_monitorTitleText);
+        monHeadDock.Children.Add(monLeft);
+
+        _monitorHeaderBar.Child = monHeadDock;
+        Grid.SetRow(_monitorHeaderBar, 0);
+        monitorStack.Children.Add(_monitorHeaderBar);
+
+        // 实时画面容器（自动贴合图像比例，加载态采用柔和中性底板）
+        _screenSurface = new Border
+        {
+            Background = UiTheme.CardSoft,
+            MinHeight = 220,
             ClipToBounds = true,
         };
         var vpGrid = new Grid();
@@ -697,12 +736,13 @@ public sealed class CloudPcWorkstationView : Grid
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(20, 48, 20, 48),
         };
-        _viewportPlaceholder.Children.Add(UiTheme.CreateVectorIcon("monitor", UiTheme.InkMuted, 32));
+        _viewportPlaceholder.Children.Add(UiTheme.CreateVectorIcon("monitor", UiTheme.InkMuted, 28));
         _viewportHintText = new TextBlock
         {
-            Text = "正在拉取云电脑实时桌面画面…",
-            FontSize = 12.6,
+            Text = "正在拉取 Bot 的电脑实时画面…",
+            FontSize = 12.2,
             Foreground = UiTheme.InkSecondary,
             Margin = new Thickness(0, 10, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -710,13 +750,14 @@ public sealed class CloudPcWorkstationView : Grid
         _viewportPlaceholder.Children.Add(_viewportHintText);
         vpGrid.Children.Add(_viewportPlaceholder);
 
-        _watchHintPill = new Border
+        // 极轻悬停提示：仅在鼠标悬停画面且未接管时轻轻浮现，平时 100% 干净零遮挡
+        _hoverHintPill = new Border
         {
-            Background = UiTheme.BrushHex("#CC0E1118"),
-            BorderBrush = UiTheme.LineStrong,
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.PopupBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(12, 4.5, 12, 4.5),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(11, 4, 11, 4),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 0, 12),
@@ -724,20 +765,26 @@ public sealed class CloudPcWorkstationView : Grid
             IsHitTestVisible = false,
             Child = new TextBlock
             {
-                Text = "观看模式 · 直接点击画面或右上角「接管控制」即可操作键鼠",
-                FontSize = 11.2,
-                Foreground = UiTheme.InkSecondary,
+                Text = "点击画面直接操控键鼠",
+                FontSize = 11,
+                Foreground = UiTheme.InkPrimary,
             },
         };
-        vpGrid.Children.Add(_watchHintPill);
+        vpGrid.Children.Add(_hoverHintPill);
+        _screenSurface.MouseEnter += (_, _) =>
+        {
+            if (!_takeoverActive && _screenImage.Visibility == Visibility.Visible)
+                _hoverHintPill.Visibility = Visibility.Visible;
+        };
+        _screenSurface.MouseLeave += (_, _) => _hoverHintPill.Visibility = Visibility.Collapsed;
 
         _clickRipple = new Ellipse
         {
             Width = 18,
             Height = 18,
-            Stroke = UiTheme.BrushHex("#FBBF24"),
+            Stroke = UiTheme.AmberText,
             StrokeThickness = 2,
-            Fill = new SolidColorBrush(Color.FromArgb(60, 251, 191, 36)),
+            Fill = new SolidColorBrush(Color.FromArgb(48, 245, 158, 11)),
             Visibility = Visibility.Collapsed,
             IsHitTestVisible = false,
         };
@@ -745,115 +792,169 @@ public sealed class CloudPcWorkstationView : Grid
         _rippleCanvas.Children.Add(_clickRipple);
         vpGrid.Children.Add(_rippleCanvas);
 
-        _viewportCard.Child = vpGrid;
-        Grid.SetRow(_viewportCard, 1);
-        screenCol.Children.Add(_viewportCard);
+        _screenSurface.Child = vpGrid;
+        Grid.SetRow(_screenSurface, 1);
+        monitorStack.Children.Add(_screenSurface);
 
-        // 窗口切换条
-        _windowStrip = new WrapPanel { Margin = new Thickness(0, 7, 0, 0), Visibility = Visibility.Collapsed };
-        Grid.SetRow(_windowStrip, 2);
-        screenCol.Children.Add(_windowStrip);
+        _monitorCard.Child = monitorStack;
+        stageArea.Children.Add(_monitorCard);
+        Grid.SetRow(stageArea, 0);
+        _workGrid.Children.Add(stageArea);
 
-        // 底部远程文字输入与快捷键条
-        var kbBar = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
-        var keyBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        Button MakeKeyBtn(string label, Action onClick, bool primary = false)
+        // --- Row 1：底部极简双生悬浮指令胶囊（与左侧 Chat Composer 同底距、同圆角、同质感！）---
+        var bottomDock = new StackPanel { Margin = new Thickness(18, 0, 18, 16) };
+
+        // 按需展开的快捷键浮条（平时折叠隐藏，接管模式或点击键盘钮时优雅展开）
+        var keysWrap = new WrapPanel { Orientation = Orientation.Horizontal };
+        Button MakeKeyChip(string label, string keysCmd)
         {
-            var b = UiTheme.CreatePillButton(label, primary: primary, quiet: !primary);
-            b.FontSize = 11.2;
-            b.Padding = new Thickness(8, 4.5, 8, 4.5);
-            b.Margin = new Thickness(4, 0, 0, 0);
-            if (!primary)
-            {
-                b.Background = UiTheme.BrushHex("#141722");
-                b.BorderBrush = UiTheme.LineBorder;
-                b.Foreground = UiTheme.InkSecondary;
-            }
-            b.Click += (_, _) => onClick();
+            var b = UiTheme.CreatePillButton(label);
+            b.FontSize = 11;
+            b.Padding = new Thickness(9, 3, 9, 3);
+            b.Margin = new Thickness(0, 0, 5, 0);
+            b.Click += async (_, _) => await SendInputAsync(new JsonObject { ["action"] = "hotkey", ["keys"] = keysCmd });
             return b;
         }
-        _remoteTypeInput = UiTheme.CreateInputBox();
-        _remoteTypeInput.FontSize = 12;
-        _remoteTypeInput.Padding = new Thickness(10, 5, 10, 5);
-        var typeHint = new TextBlock
-        {
-            Text = "输入文字发送到云电脑当前光标处…",
-            FontSize = 11.5,
-            Foreground = UiTheme.InkMuted,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(12, 0, 0, 0),
-            IsHitTestVisible = false,
-        };
-        _remoteTypeInput.TextChanged += (_, _) => typeHint.Visibility = string.IsNullOrEmpty(_remoteTypeInput.Text) ? Visibility.Visible : Visibility.Collapsed;
-        async Task SendTypeAsync(bool enter)
-        {
-            string txt = _remoteTypeInput.Text;
-            if (string.IsNullOrEmpty(txt)) return;
-            if (!_takeoverActive) await SetTakeoverAsync("take");
-            _remoteTypeInput.Text = "";
-            await SendInputAsync(new JsonObject { ["action"] = "type", ["text"] = txt, ["press_enter"] = enter });
-        }
-        _remoteTypeInput.KeyDown += async (_, e) => { if (e.Key == Key.Enter) { e.Handled = true; await SendTypeAsync(true); } };
+        keysWrap.Children.Add(MakeKeyChip("Enter", "enter"));
+        keysWrap.Children.Add(MakeKeyChip("Backspace", "backspace"));
+        keysWrap.Children.Add(MakeKeyChip("Esc", "escape"));
+        keysWrap.Children.Add(MakeKeyChip("Win", "win"));
+        keysWrap.Children.Add(MakeKeyChip("Ctrl+C", "ctrl+c"));
+        keysWrap.Children.Add(MakeKeyChip("Ctrl+V", "ctrl+v"));
 
-        keyBtns.Children.Add(MakeKeyBtn("发送文字", () => _ = SendTypeAsync(false), primary: true));
-        keyBtns.Children.Add(MakeKeyBtn("回车", () => _ = SendInputAsync(new JsonObject { ["action"] = "hotkey", ["keys"] = "enter" })));
-        keyBtns.Children.Add(MakeKeyBtn("退格", () => _ = SendInputAsync(new JsonObject { ["action"] = "hotkey", ["keys"] = "backspace" })));
-        keyBtns.Children.Add(MakeKeyBtn("Esc", () => _ = SendInputAsync(new JsonObject { ["action"] = "hotkey", ["keys"] = "escape" })));
-        keyBtns.Children.Add(MakeKeyBtn("Win", () => _ = SendInputAsync(new JsonObject { ["action"] = "hotkey", ["keys"] = "win" })));
-        DockPanel.SetDock(keyBtns, Dock.Right);
-        var typeHost = new Grid();
-        typeHost.Children.Add(_remoteTypeInput);
-        typeHost.Children.Add(typeHint);
-        kbBar.Children.Add(keyBtns);
-        kbBar.Children.Add(typeHost);
-        Grid.SetRow(kbBar, 3);
-        screenCol.Children.Add(kbBar);
-
-        var unifiedNote = new Border
+        _hotkeyStrip = new Border
         {
-            Background = UiTheme.BrushHex("#10141E"),
-            BorderBrush = UiTheme.BrushHex("#1D2434"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(9, 5, 9, 5),
-            Margin = new Thickness(0, 7, 0, 0),
-            Child = new TextBlock
-            {
-                Text = "在左侧向总管或任意助手下达任务，即可自动操作这台电脑",
-                FontSize = 11,
-                Foreground = UiTheme.InkMuted,
-                TextTrimming = TextTrimming.CharacterEllipsis,
-            },
-        };
-        Grid.SetRow(unifiedNote, 4);
-        screenCol.Children.Add(unifiedNote);
-
-        Grid.SetRow(screenCol, 0);
-        _workGrid.Children.Add(screenCol);
-
-        // --- 下方（默认折叠）：云端原生助手抽屉（OpenCode），仅在用户主动点击「云端助手」时展开 ---
-        var chatBorder = new Border
-        {
-            Background = UiTheme.BrushHex("#10121A"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
+            CornerRadius = new CornerRadius(11),
+            Padding = new Thickness(8, 5, 8, 5),
+            Margin = new Thickness(0, 0, 0, 8),
+            Visibility = Visibility.Collapsed,
+            Child = keysWrap,
+        };
+        bottomDock.Children.Add(_hotkeyStrip);
+
+        // 单行极简双生悬浮胶囊（左：网址/键盘模式切换 · 中：无框输入框 · 右：快捷键展开 + 圆形主发送钮）
+        _commandCapsule = new Border
+        {
+            Background = UiTheme.SurfaceComposer,
+            BorderBrush = UiTheme.SurfaceComposerBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(16),
             Padding = new Thickness(10, 8, 10, 8),
-            Margin = new Thickness(0, 8, 0, 0),
+        };
+        var capDock = new DockPanel { LastChildFill = true };
+
+        _cmdModeBtn = UiTheme.CreatePillButton("", quiet: true);
+        _cmdModeBtn.Width = 30;
+        _cmdModeBtn.Height = 30;
+        _cmdModeBtn.Padding = new Thickness(0);
+        _cmdModeBtn.Margin = new Thickness(0, 0, 6, 0);
+        _cmdModeBtn.Click += (_, _) =>
+        {
+            _isUrlCommandMode = !_isUrlCommandMode;
+            SyncCommandModeUi();
+            _commandInput.Focus();
+        };
+        DockPanel.SetDock(_cmdModeBtn, Dock.Left);
+        capDock.Children.Add(_cmdModeBtn);
+
+        var capRight = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _hotkeyToggleBtn = CreateGhostIconButton("command", "展开 / 收起常用快捷键（Enter / Esc / Win）");
+        _hotkeyToggleBtn.Margin = new Thickness(4, 0, 6, 0);
+        _hotkeyToggleBtn.Click += (_, _) =>
+        {
+            _hotkeyStripPinned = !_hotkeyStripPinned;
+            SyncHotkeyStripVisibility();
+        };
+
+        _commandSendBtn = UiTheme.CreatePillButton("", primary: true);
+        _commandSendBtn.Width = 30;
+        _commandSendBtn.Height = 30;
+        _commandSendBtn.Padding = new Thickness(0);
+        _commandSendBtn.ToolTip = "发送执行（Enter）";
+        _commandSendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 13.5);
+        _commandSendBtn.Click += async (_, _) => await SubmitCommandInputAsync();
+
+        capRight.Children.Add(_hotkeyToggleBtn);
+        capRight.Children.Add(_commandSendBtn);
+        DockPanel.SetDock(capRight, Dock.Right);
+        capDock.Children.Add(capRight);
+
+        _commandInput = new TextBox
+        {
+            Background = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Foreground = UiTheme.InkPrimary,
+            CaretBrush = UiTheme.InkPrimary,
+            FontFamily = UiTheme.BodyFont,
+            FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+            VerticalContentAlignment = VerticalAlignment.Center,
+            Padding = new Thickness(2, 0, 2, 0),
+        };
+        _commandPlaceholder = new TextBlock
+        {
+            Text = "输入网址打开网页，或接管后直接向电脑输入文字…",
+            FontSize = 12.6,
+            Foreground = UiTheme.InkMuted,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(4, 0, 0, 0),
+            IsHitTestVisible = false,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        _commandInput.TextChanged += (_, _) =>
+            _commandPlaceholder.Visibility = string.IsNullOrEmpty(_commandInput.Text) ? Visibility.Visible : Visibility.Collapsed;
+        _commandInput.KeyDown += async (_, e) =>
+        {
+            if (e.Key == Key.Enter)
+            {
+                e.Handled = true;
+                await SubmitCommandInputAsync();
+            }
+        };
+
+        var cmdInputHost = new Grid { VerticalAlignment = VerticalAlignment.Center };
+        cmdInputHost.Children.Add(_commandInput);
+        cmdInputHost.Children.Add(_commandPlaceholder);
+        capDock.Children.Add(cmdInputHost);
+
+        _commandCapsule.Child = capDock;
+        bottomDock.Children.Add(_commandCapsule);
+
+        Grid.SetRow(bottomDock, 1);
+        _workGrid.Children.Add(bottomDock);
+
+        // --- Row 2（默认折叠）：云端原生助手抽屉（OpenCode），通过顶栏「⋯ → 云端助手」展开 ---
+        var chatBorder = new Border
+        {
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(14),
+            Padding = new Thickness(12, 9, 12, 10),
+            Margin = new Thickness(18, 0, 18, 14),
             Visibility = Visibility.Collapsed,
         };
         _cloudChatDrawer = chatBorder;
         var chatCol = new Grid();
-        chatCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 顶部栏
-        chatCol.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 消息流
-        chatCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // 输入框
+        chatCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        chatCol.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
+        chatCol.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
         var chatHead = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var chatRightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         var newSessBtn = UiTheme.CreatePillButton("新对话", quiet: true);
         newSessBtn.FontSize = 11.2;
         newSessBtn.Padding = new Thickness(8, 3, 8, 3);
         newSessBtn.Click += async (_, _) => await NewCloudSessionAsync();
-        DockPanel.SetDock(newSessBtn, Dock.Right);
+        var hideChatBtn = CreateGhostCustomPathButton("M4,4 L12,12 M12,4 L4,12", "收起云端助手");
+        hideChatBtn.Margin = new Thickness(2, 0, 0, 0);
+        hideChatBtn.Click += (_, _) => ToggleCloudChatDrawer(false);
+        chatRightBtns.Children.Add(newSessBtn);
+        chatRightBtns.Children.Add(hideChatBtn);
+        DockPanel.SetDock(chatRightBtns, Dock.Right);
 
         _roleCombo = new ComboBox
         {
@@ -879,14 +980,14 @@ public sealed class CloudPcWorkstationView : Grid
         var chatHeadLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         chatHeadLeft.Children.Add(new TextBlock
         {
-            Text = "云端助手",
-            FontSize = 13.2,
+            Text = "云端直连助手",
+            FontSize = 12.8,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
         });
         chatHeadLeft.Children.Add(_roleCombo);
-        chatHead.Children.Add(newSessBtn);
+        chatHead.Children.Add(chatRightBtns);
         chatHead.Children.Add(chatHeadLeft);
         Grid.SetRow(chatHead, 0);
         chatCol.Children.Add(chatHead);
@@ -898,17 +999,18 @@ public sealed class CloudPcWorkstationView : Grid
             Content = _chatList,
             Padding = new Thickness(0, 2, 4, 6),
         };
+        UiMotion.AttachSmoothScroll(_chatScroll);
         Grid.SetRow(_chatScroll, 1);
         chatCol.Children.Add(_chatScroll);
 
         var compBox = new Border
         {
-            Background = UiTheme.BrushHex("#141722"),
+            Background = UiTheme.InputBg,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(8, 6, 8, 6),
-            Margin = new Thickness(0, 8, 0, 0),
+            Margin = new Thickness(0, 6, 0, 0),
         };
         var compGrid = new Grid();
         compGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -924,8 +1026,8 @@ public sealed class CloudPcWorkstationView : Grid
             FontSize = 12.4,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
-            MinHeight = 38,
-            MaxHeight = 96,
+            MinHeight = 34,
+            MaxHeight = 88,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
         var chatPlaceholder = new TextBlock
@@ -951,22 +1053,21 @@ public sealed class CloudPcWorkstationView : Grid
         Grid.SetRow(chatInHost, 0);
         compGrid.Children.Add(chatInHost);
 
-        var sendDock = new DockPanel { Margin = new Thickness(0, 6, 0, 0) };
+        var sendDock = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
         _chatSendBtn = UiTheme.CreatePillButton("发送", primary: true);
-        _chatSendBtn.FontSize = 11.6;
-        _chatSendBtn.Padding = new Thickness(12, 4, 12, 4);
+        _chatSendBtn.FontSize = 11.4;
+        _chatSendBtn.Padding = new Thickness(12, 3.5, 12, 3.5);
         _chatSendBtn.Click += async (_, _) => await SendCloudPromptAsync(_chatInput.Text);
         DockPanel.SetDock(_chatSendBtn, Dock.Right);
 
-        var quickTip = new TextBlock
+        sendDock.Children.Add(_chatSendBtn);
+        sendDock.Children.Add(new TextBlock
         {
-            Text = "在云电脑 7×24 执行",
+            Text = "云电脑 7×24 执行",
             FontSize = 10.6,
             Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
-        };
-        sendDock.Children.Add(_chatSendBtn);
-        sendDock.Children.Add(quickTip);
+        });
         Grid.SetRow(sendDock, 1);
         compGrid.Children.Add(sendDock);
 
@@ -975,30 +1076,179 @@ public sealed class CloudPcWorkstationView : Grid
         chatCol.Children.Add(compBox);
 
         chatBorder.Child = chatCol;
-        Grid.SetRow(chatBorder, 1);
+        Grid.SetRow(chatBorder, 2);
         _workGrid.Children.Add(chatBorder);
 
         bodyHost.Children.Add(_workGrid);
 
-        // 轮询定时器（仅在云电脑分屏打开时活跃，收起后自动暂停零消耗）
+        // 轮询定时器
         _screenTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(550) };
         _screenTimer.Tick += async (_, _) => await PollScreenOnceAsync();
 
         _chatTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1600) };
         _chatTimer.Tick += async (_, _) => await PollChatOnceAsync(forceScroll: false);
 
+        SyncCommandModeUi();
         SyncConfiguredVisibility();
         RenderEmptyChatGuide();
+
+        UiTheme.ThemeChanged += OnThemeChanged;
+        Unloaded += (_, _) => UiTheme.ThemeChanged -= OnThemeChanged;
+    }
+
+    private void OnThemeChanged(bool _)
+    {
+        Dispatcher.Invoke(ApplyTheme);
+    }
+
+    private void ApplyTheme()
+    {
+        Background = UiTheme.WarmPaper;
+        _monitorCard.Background = UiTheme.CardWhite;
+        _monitorCard.BorderBrush = _takeoverActive ? UiTheme.AmberText : UiTheme.LineBorder;
+        _monitorCard.Effect = new DropShadowEffect
+        {
+            BlurRadius = 22,
+            ShadowDepth = 4,
+            Opacity = UiTheme.IsLightTheme ? 0.08 : 0.36,
+            Color = Colors.Black,
+        };
+        _monitorHeaderBar.Background = UiTheme.CardSoft;
+        _monitorHeaderBar.BorderBrush = UiTheme.LineBorder;
+        _screenSurface.Background = UiTheme.CardSoft;
+        _commandCapsule.Background = UiTheme.SurfaceComposer;
+        _commandCapsule.BorderBrush = UiTheme.SurfaceComposerBorder;
+        _commandSendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 13.5);
+        _refreshBtn.Content = UiTheme.CreateVectorIcon("refresh", UiTheme.InkSecondary, 13.5);
+        _moreBtn.Content = UiTheme.CreateVectorIcon("dots", UiTheme.InkSecondary, 14);
+        _closeBtn.Content = CreateCustomStrokeIcon("M4,4 L12,12 M12,4 L4,12", UiTheme.InkSecondary, 12.5);
+        _hotkeyToggleBtn.Content = UiTheme.CreateVectorIcon("command", _hotkeyStripPinned ? UiTheme.InkPrimary : UiTheme.InkSecondary, 13.5);
+        SyncCommandModeUi();
+    }
+
+    private static Button CreateGhostIconButton(string iconKey, string tooltip)
+    {
+        var btn = UiTheme.CreatePillButton("", quiet: true);
+        btn.Width = 28;
+        btn.Height = 28;
+        btn.Padding = new Thickness(0);
+        btn.BorderThickness = new Thickness(0);
+        btn.Background = Brushes.Transparent;
+        btn.ToolTip = tooltip;
+        btn.Content = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkSecondary, 13.5);
+        return btn;
+    }
+
+    private static Button CreateGhostCustomPathButton(string pathData, string tooltip)
+    {
+        var btn = UiTheme.CreatePillButton("", quiet: true);
+        btn.Width = 28;
+        btn.Height = 28;
+        btn.Padding = new Thickness(0);
+        btn.BorderThickness = new Thickness(0);
+        btn.Background = Brushes.Transparent;
+        btn.ToolTip = tooltip;
+        btn.Content = CreateCustomStrokeIcon(pathData, UiTheme.InkSecondary, 12.5);
+        return btn;
+    }
+
+    private static FrameworkElement CreateCustomStrokeIcon(string pathData, Brush brush, double size)
+    {
+        return new System.Windows.Shapes.Path
+        {
+            Data = Geometry.Parse(pathData),
+            Stroke = brush,
+            StrokeThickness = 1.6,
+            StrokeStartLineCap = PenLineCap.Round,
+            StrokeEndLineCap = PenLineCap.Round,
+            Stretch = Stretch.Uniform,
+            Width = size,
+            Height = size,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+    }
+
+    private void OpenMoreActionsMenu()
+    {
+        var cm = new ContextMenu { PlacementTarget = _moreBtn };
+
+        var miChat = new MenuItem { Header = _cloudChatExpanded ? "收起云端直连助手" : "展开云端直连助手" };
+        miChat.Click += (_, _) => ToggleCloudChatDrawer(!_cloudChatExpanded);
+        cm.Items.Add(miChat);
+
+        var miKeys = new MenuItem { Header = (_hotkeyStripPinned || _takeoverActive) ? "收起常用快捷键条" : "显示常用快捷键条" };
+        miKeys.Click += (_, _) =>
+        {
+            _hotkeyStripPinned = !_hotkeyStripPinned;
+            SyncHotkeyStripVisibility();
+        };
+        cm.Items.Add(miKeys);
+
+        cm.Items.Add(new Separator());
+
+        var miCfg = new MenuItem { Header = "云电脑连接与中转设置…" };
+        miCfg.Click += (_, _) => OpenConfigDialog();
+        cm.Items.Add(miCfg);
+
+        cm.IsOpen = true;
+    }
+
+    private void SyncCommandModeUi()
+    {
+        if (_cmdModeBtn == null || _commandPlaceholder == null) return;
+        if (_isUrlCommandMode)
+        {
+            _cmdModeBtn.Content = UiTheme.CreateVectorIcon("globe", UiTheme.InkSecondary, 14);
+            _cmdModeBtn.ToolTip = "当前：打开网页模式（点击切换为向光标输入文字）";
+            _commandPlaceholder.Text = "输入网址打开网页，或点击左侧切换文字输入…";
+        }
+        else
+        {
+            _cmdModeBtn.Content = UiTheme.CreateVectorIcon("terminal", UiTheme.InkPrimary, 14);
+            _cmdModeBtn.ToolTip = "当前：文字输入模式（点击切换为打开网页）";
+            _commandPlaceholder.Text = "输入文字发送到 Bot 的电脑当前光标处（Enter 发送）…";
+        }
+    }
+
+    private void SyncHotkeyStripVisibility()
+    {
+        bool show = _takeoverActive || _hotkeyStripPinned;
+        _hotkeyStrip.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        _hotkeyToggleBtn.Content = UiTheme.CreateVectorIcon("command", show ? UiTheme.InkPrimary : UiTheme.InkSecondary, 13.5);
+    }
+
+    private async Task SubmitCommandInputAsync()
+    {
+        string raw = _commandInput.Text.Trim();
+        if (string.IsNullOrEmpty(raw)) return;
+
+        bool looksLikeUrl = raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
+            || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
+            || (!raw.Contains(' ') && raw.Contains('.') && !raw.StartsWith('.') && raw.Length <= 180 && _isUrlCommandMode);
+
+        if (_isUrlCommandMode || looksLikeUrl)
+        {
+            string u = raw;
+            if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                u = "https://" + u;
+            _commandInput.Text = "";
+            _notify($"正在云电脑浏览器中打开 {u}…", "info");
+            await SendInputAsync(new JsonObject { ["action"] = "open_url", ["url"] = u });
+        }
+        else
+        {
+            if (!_takeoverActive) await SetTakeoverAsync("take");
+            _commandInput.Text = "";
+            await SendInputAsync(new JsonObject { ["action"] = "type", ["text"] = raw, ["press_enter"] = true });
+        }
     }
 
     private void ToggleCloudChatDrawer(bool expanded)
     {
         _cloudChatExpanded = expanded;
         _cloudChatDrawer.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        _cloudChatRow.Height = expanded ? new GridLength(248) : new GridLength(0);
-        _cloudChatToggleBtn.Background = expanded ? UiTheme.BrushHex("#1B2133") : Brushes.Transparent;
-        _cloudChatToggleBtn.BorderBrush = expanded ? UiTheme.BrushHex("#374162") : Brushes.Transparent;
-        _cloudChatToggleBtn.Foreground = expanded ? UiTheme.InkPrimary : UiTheme.InkSecondary;
+        _cloudChatRow.Height = expanded ? new GridLength(240) : new GridLength(0);
         if (expanded && _active && _config.IsConfigured)
         {
             _ = PollChatOnceAsync(forceScroll: true);
@@ -1013,6 +1263,7 @@ public sealed class CloudPcWorkstationView : Grid
     public void SetActive(bool active)
     {
         _active = active;
+        if (_testPreviewMode) return;
         if (active)
         {
             _config = CloudPcConfigStore.Load(_dataDir);
@@ -1031,8 +1282,46 @@ public sealed class CloudPcWorkstationView : Grid
         }
     }
 
+    internal void ApplyPreviewForTest(string? imagePath, string activeWindow, string[]? windows, bool takeover)
+    {
+        _testPreviewMode = true;
+        _screenTimer.Stop();
+        _chatTimer.Stop();
+        _unconfiguredCard.Visibility = Visibility.Collapsed;
+        _workGrid.Visibility = Visibility.Visible;
+        _pcOnline = true;
+        _statusDot.Fill = UiTheme.Emerald;
+        _statusMetaText.Text = "· 在线";
+        _monitorTitleText.Text = string.IsNullOrWhiteSpace(activeWindow) ? "Windows 实时桌面" : activeWindow;
+
+        if (!string.IsNullOrWhiteSpace(imagePath) && File.Exists(imagePath))
+        {
+            var bmp = new BitmapImage();
+            using (var ms = new MemoryStream(File.ReadAllBytes(imagePath)))
+            {
+                bmp.BeginInit();
+                bmp.CacheOption = BitmapCacheOption.OnLoad;
+                bmp.StreamSource = ms;
+                bmp.EndInit();
+                bmp.Freeze();
+            }
+            _screenImage.Source = bmp;
+            _screenImage.Visibility = Visibility.Visible;
+            _viewportPlaceholder.Visibility = Visibility.Collapsed;
+        }
+        if (windows != null)
+        {
+            var arr = new JsonArray();
+            foreach (var w in windows) arr.Add(w);
+            _lastWinSig = "";
+            RenderWindowStrip(arr);
+        }
+        ApplyTakeoverUi(new JsonObject { ["active"] = takeover, ["requested_by_bot"] = false });
+    }
+
     public async Task RefreshStatusBadgeAsync()
     {
+        if (_testPreviewMode) return;
         _config = CloudPcConfigStore.Load(_dataDir);
         if (!_config.IsConfigured)
         {
@@ -1059,6 +1348,7 @@ public sealed class CloudPcWorkstationView : Grid
         dlg.ShowDialog();
         if (dlg.SavedConfig != null)
         {
+            _testPreviewMode = false;
             _config = dlg.SavedConfig;
             CloudPcConfigStore.Save(_dataDir, _config);
             _lastFrameSeq = 0;
@@ -1092,13 +1382,13 @@ public sealed class CloudPcWorkstationView : Grid
 
     private void SyncConfiguredVisibility()
     {
-        bool ok = _config.IsConfigured;
+        bool ok = _config.IsConfigured || _testPreviewMode;
         _unconfiguredCard.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
         _workGrid.Visibility = ok ? Visibility.Visible : Visibility.Collapsed;
         if (!ok)
         {
             _statusDot.Fill = UiTheme.InkMuted;
-            _statusText.Text = "未配置连接";
+            _statusMetaText.Text = "· 未配置";
             _takeoverBanner.Visibility = Visibility.Collapsed;
         }
     }
@@ -1161,7 +1451,7 @@ public sealed class CloudPcWorkstationView : Grid
 
     private async Task PollScreenOnceAsync()
     {
-        if (!_active || !_config.IsConfigured || _screenInFlight) return;
+        if (_testPreviewMode || !_active || !_config.IsConfigured || _screenInFlight) return;
         _screenInFlight = true;
         try
         {
@@ -1172,10 +1462,10 @@ public sealed class CloudPcWorkstationView : Grid
             long seq = st["seq"]?.GetValue<long>() ?? 0;
 
             _statusDot.Fill = _pcOnline ? UiTheme.Emerald : UiTheme.AmberText;
-            _statusText.Text = _pcOnline ? "在线" : "等待上线";
-            _activeWindowText.Text = !string.IsNullOrWhiteSpace(activeWin)
-                ? $"当前窗口：{activeWin}"
-                : (_pcOnline ? "云电脑 Windows 桌面实时画面" : "云电脑暂时离线，上线后画面将自动恢复");
+            _statusMetaText.Text = _pcOnline ? "· 在线" : "· 等待上线";
+            _monitorTitleText.Text = !string.IsNullOrWhiteSpace(activeWin)
+                ? activeWin
+                : (_pcOnline ? "Windows 实时桌面" : "暂时离线");
             StatusChanged?.Invoke(_pcOnline, true);
 
             if (st["takeover"] is JsonObject tk) ApplyTakeoverUi(tk);
@@ -1203,20 +1493,16 @@ public sealed class CloudPcWorkstationView : Grid
                         _screenImage.Source = bmp;
                         _screenImage.Visibility = Visibility.Visible;
                         _viewportPlaceholder.Visibility = Visibility.Collapsed;
-                        _watchHintPill.Visibility = _takeoverActive ? Visibility.Collapsed : Visibility.Visible;
                         _lastFrameSeq = seq;
                     }
                 }
             }
             else if (!_pcOnline && _screenImage.Source == null)
             {
-                _viewportHintText.Text = "云电脑暂时离线，上线后画面将自动恢复…";
+                _viewportHintText.Text = "Bot 的电脑暂时离线，上线后画面自动恢复…";
             }
         }
-        catch
-        {
-            // 忽略单帧网络波动
-        }
+        catch { }
         finally
         {
             _screenInFlight = false;
@@ -1230,26 +1516,32 @@ public sealed class CloudPcWorkstationView : Grid
         _takeoverReason = tk["reason"]?.GetValue<string>() ?? "";
 
         _takeoverBtn.Content = _takeoverActive ? "交还给助手" : "接管控制";
-        _takeoverBtn.Background = _takeoverActive ? UiTheme.AmberSoft : UiTheme.LagoonSoft;
-        _takeoverBtn.BorderBrush = _takeoverActive ? UiTheme.AmberBorder : UiTheme.BrushHex("#243957");
-        _takeoverBtn.Foreground = _takeoverActive ? UiTheme.AmberText : UiTheme.Lagoon;
+        _takeoverBtn.Background = _takeoverActive ? UiTheme.PrimaryBtnBg : UiTheme.CardWhite;
+        _takeoverBtn.BorderBrush = _takeoverActive ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
+        _takeoverBtn.Foreground = _takeoverActive ? UiTheme.PrimaryBtnFg : UiTheme.InkPrimary;
 
-        _viewportCard.BorderBrush = _takeoverActive ? UiTheme.BrushHex("#D97706") : UiTheme.LineBorder;
-        _watchHintPill.Visibility = (!_takeoverActive && _screenImage.Visibility == Visibility.Visible)
-            ? Visibility.Visible
-            : Visibility.Collapsed;
+        _monitorCard.BorderBrush = _takeoverActive ? UiTheme.AmberText : UiTheme.LineBorder;
+        _monitorModeDot.Fill = _takeoverActive ? UiTheme.AmberText : (_pcOnline ? UiTheme.Emerald : UiTheme.InkMuted);
+        _monitorModeText.Text = _takeoverActive ? "人工接管中" : "实时观看";
+        if (_takeoverActive)
+        {
+            _hoverHintPill.Visibility = Visibility.Collapsed;
+            _isUrlCommandMode = false;
+            SyncCommandModeUi();
+        }
+        SyncHotkeyStripVisibility();
 
         _takeoverBanner.Visibility = _takeoverRequestedByBot ? Visibility.Visible : Visibility.Collapsed;
         if (_takeoverRequestedByBot && !string.IsNullOrWhiteSpace(_takeoverReason))
         {
-            _takeoverBannerText.Text = "云端助手请求接管：" + _takeoverReason;
+            _takeoverBannerText.Text = "助手请求人工接管：" + _takeoverReason;
         }
     }
 
     private string _lastWinSig = "";
     private void RenderWindowStrip(JsonArray wins)
     {
-        var list = wins.Select(x => x?.GetValue<string>()?.Trim() ?? "").Where(x => !string.IsNullOrEmpty(x)).Take(6).ToList();
+        var list = wins.Select(x => x?.GetValue<string>()?.Trim() ?? "").Where(x => !string.IsNullOrEmpty(x)).Take(3).ToList();
         string sig = string.Join("|", list);
         if (sig == _lastWinSig) return;
         _lastWinSig = sig;
@@ -1258,14 +1550,12 @@ public sealed class CloudPcWorkstationView : Grid
         foreach (string title in list)
         {
             string cap = title;
-            var btn = UiTheme.CreatePillButton(title.Length > 20 ? title[..20] + "…" : title, quiet: true);
-            btn.FontSize = 10.8;
-            btn.Padding = new Thickness(8, 2.5, 8, 2.5);
-            btn.Margin = new Thickness(0, 0, 5, 4);
-            btn.Background = UiTheme.BrushHex("#141722");
-            btn.BorderBrush = UiTheme.LineBorder;
-            btn.Foreground = UiTheme.InkSecondary;
-            btn.ToolTip = "切换到窗口：" + title;
+            var btn = UiTheme.CreatePillButton(title.Length > 12 ? title[..12] + "…" : title, quiet: true);
+            btn.FontSize = 10.4;
+            btn.Padding = new Thickness(7, 2, 7, 2);
+            btn.Margin = new Thickness(0, 0, 4, 0);
+            btn.Foreground = UiTheme.InkMuted;
+            btn.ToolTip = "切换焦点到窗口：" + title;
             btn.Click += async (_, _) => await SendInputAsync(new JsonObject { ["action"] = "focus_window", ["title"] = cap });
             _windowStrip.Children.Add(btn);
         }
@@ -1309,14 +1599,19 @@ public sealed class CloudPcWorkstationView : Grid
 
     private async Task SetTakeoverAsync(string action)
     {
+        if (_testPreviewMode)
+        {
+            ApplyTakeoverUi(new JsonObject { ["active"] = action == "take", ["requested_by_bot"] = false });
+            return;
+        }
         if (!_config.IsConfigured) { OpenConfigDialog(); return; }
         try
         {
             var res = await ApiPostJsonAsync("/api/cloud-screen/takeover", new JsonObject { ["action"] = action, ["note"] = "" });
             if (res?["takeover"] is JsonObject tk) ApplyTakeoverUi(tk);
             _notify(action == "take"
-                ? "已进入接管模式：可直接点击左侧云电脑画面或发送按键。"
-                : "已交还控制权给云端助手。", "info");
+                ? "已进入接管模式：可直接点击画面或发送按键。"
+                : "已交还控制权给助手。", "info");
             await PollScreenOnceAsync();
         }
         catch (Exception ex)
@@ -1342,10 +1637,7 @@ public sealed class CloudPcWorkstationView : Grid
             _cloudRuns = runs;
             RenderCloudChat(forceScroll);
         }
-        catch
-        {
-            // 忽略单次网络波动
-        }
+        catch { }
         finally
         {
             _chatInFlight = false;
@@ -1355,22 +1647,22 @@ public sealed class CloudPcWorkstationView : Grid
     private void RenderEmptyChatGuide()
     {
         _chatList.Children.Clear();
-        var box = new StackPanel { Margin = new Thickness(4, 18, 4, 12) };
+        var box = new StackPanel { Margin = new Thickness(4, 14, 4, 10) };
         box.Children.Add(new TextBlock
         {
-            Text = "直接向云电脑上的助手下达任务",
-            FontSize = 13.4,
+            Text = "直接向云端原生助手下达任务",
+            FontSize = 13,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
-            Margin = new Thickness(0, 0, 0, 6),
+            Margin = new Thickness(0, 0, 0, 5),
         });
         box.Children.Add(new TextBlock
         {
-            Text = "你可以在这里让助手打开网页、操作软件或运行后台巡检，并在左侧实时观看执行过程。",
-            FontSize = 11.6,
+            Text = "平时直接在左侧指挥主页任意助手即可操控本机；如需直接调度云端本地代理，可在这里发送。",
+            FontSize = 11.4,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 12),
+            Margin = new Thickness(0, 0, 0, 10),
         });
         var presets = new[]
         {
@@ -1381,13 +1673,10 @@ public sealed class CloudPcWorkstationView : Grid
         foreach (var (lbl, prompt) in presets)
         {
             string cap = prompt;
-            var b = UiTheme.CreatePillButton(lbl, quiet: true);
+            var b = UiTheme.CreatePillButton(lbl);
             b.HorizontalAlignment = HorizontalAlignment.Stretch;
             b.HorizontalContentAlignment = HorizontalAlignment.Left;
-            b.Background = UiTheme.BrushHex("#141722");
-            b.BorderBrush = UiTheme.LineBorder;
-            b.Foreground = UiTheme.InkSecondary;
-            b.FontSize = 11.6;
+            b.FontSize = 11.4;
             b.Padding = new Thickness(10, 6, 10, 6);
             b.Margin = new Thickness(0, 0, 0, 6);
             b.Click += async (_, _) => await SendCloudPromptAsync(cap);
@@ -1423,27 +1712,19 @@ public sealed class CloudPcWorkstationView : Grid
                     .Select(x => x["text"]?.GetValue<string>() ?? ""));
             }
 
-            // 用户消息胶囊
             var uCard = new Border
             {
-                Background = UiTheme.BrushHex("#1B2030"),
-                BorderBrush = UiTheme.BrushHex("#2C3348"),
+                Background = UiTheme.SurfaceUserBubble,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12, 12, 3, 12),
                 Padding = new Thickness(10, 7, 10, 7),
                 Margin = new Thickness(26, 0, 0, 8),
                 HorizontalAlignment = HorizontalAlignment.Right,
-                Child = new TextBlock
-                {
-                    Text = prompt,
-                    FontSize = 12.2,
-                    Foreground = UiTheme.InkPrimary,
-                    TextWrapping = TextWrapping.Wrap,
-                },
+                Child = UiTheme.CreateSelectableTextBox(prompt, UiTheme.InkPrimary, 12.2, 19),
             };
             _chatList.Children.Add(uCard);
 
-            // 云端助手回复
             var bStack = new StackPanel { Margin = new Thickness(0, 0, 6, 14) };
             var head = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 4) };
             head.Children.Add(new TextBlock
@@ -1461,34 +1742,21 @@ public sealed class CloudPcWorkstationView : Grid
                 "failed" => "执行中断",
                 _ => "已完成",
             };
-            Brush stBg = status == "running" ? UiTheme.LagoonSoft : status == "failed" ? UiTheme.DangerSoft : UiTheme.BrushHex("#142820");
-            Brush stFg = status == "running" ? UiTheme.Lagoon : status == "failed" ? UiTheme.DangerText : UiTheme.Emerald;
-            head.Children.Add(new Border
-            {
-                Background = stBg,
-                CornerRadius = new CornerRadius(8),
-                Padding = new Thickness(6, 1.5, 6, 1.5),
-                Margin = new Thickness(6, 0, 0, 0),
-                Child = new TextBlock { Text = stLabel, FontSize = 10.2, Foreground = stFg },
-            });
+            Brush stFg = status == "running" ? UiTheme.InkSecondary : status == "failed" ? UiTheme.DangerText : UiTheme.Emerald;
+            var stBadge = UiTheme.CreateBadge(stLabel, UiTheme.CardSoft, stFg);
+            stBadge.Margin = new Thickness(6, 0, 0, 0);
+            head.Children.Add(stBadge);
             bStack.Children.Add(head);
 
             string bodyText = status == "running"
                 ? (!string.IsNullOrWhiteSpace(liveReply) ? liveReply : (string.IsNullOrWhiteSpace(result) ? "正在云电脑执行任务…" : result))
                 : (!string.IsNullOrWhiteSpace(result) ? result : error);
 
-            bStack.Children.Add(new TextBox
-            {
-                Text = string.IsNullOrWhiteSpace(bodyText) ? "（无文本输出）" : bodyText,
-                IsReadOnly = true,
-                BorderThickness = new Thickness(0),
-                Background = Brushes.Transparent,
-                Foreground = !string.IsNullOrEmpty(error) && string.IsNullOrEmpty(result) ? UiTheme.DangerText : UiTheme.BrushHex("#DCE0EA"),
-                FontFamily = UiTheme.BodyFont,
-                FontSize = 12.2,
-                TextWrapping = TextWrapping.Wrap,
-                Padding = new Thickness(0),
-            });
+            bStack.Children.Add(UiTheme.CreateSelectableTextBox(
+                string.IsNullOrWhiteSpace(bodyText) ? "（无文本输出）" : bodyText,
+                !string.IsNullOrEmpty(error) && string.IsNullOrEmpty(result) ? UiTheme.DangerText : UiTheme.InkPrimary,
+                12.2,
+                19));
             _chatList.Children.Add(bStack);
         }
 

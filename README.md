@@ -10,11 +10,32 @@
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
-[下载最新 Release (v0.2.3)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.2](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.2) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
+[下载最新 Release (v0.2.4)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.3](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.3) · [v0.2.2](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.2) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
 
 ![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
 
-## v0.2.3 新特性：一键导入本地智能体会话 + 原厂编码引擎内置
+## v0.2.4 新特性：2026 极简视觉全站统一 × 双脑低延迟语音 × 现代「Bot 的电脑」分屏工作站
+
+- **全站 UI「减法高定」与深浅双模统一度量衡**：
+  - 彻底收敛旧版暗绿/暗蓝杂色底框与杂乱彩底胶囊，全站 10 个核心窗口（主工作台、星穹中枢、设置中心、插件/MCP、记忆本、顶部 Toast 通知、待发队列、语音录音栏、勾选框与滚动条）统一为纯中性黑白高反差体系，语义色严格克制于 `5.5px` 指示圆点；浅色模式升级为纯净雪白画布，零黑框残留。
+  - **60fps 灵动视线追踪形象 & 团队自定义配色**：升级多款柔和陶瓷质感星穹小伴形象（黑瞳高亮、更高帧率平滑视线追踪、主界面放大居中呈现），支持在侧栏一键打开团队配色板自定义每个助手的颜色与风格。
+  - **Apple 级紧凑小窗 & 自由划选局部复制**：重构小窗三态交互，消除窄屏遮挡；**聊天区（包括用户发言与助手回复）全面升级为自由鼠标拖动划选局部文字复制**，不再被迫整段复制。
+- **双脑极速实时语音通话（前置快模型秒答 + 主脑深度接管）**：
+  - 全新极简无彩单色「语音通话室」（深浅双模实时同步，60fps 声纹光环、音频律动条与实时滚动字幕），并内置「前置快速语言模型」路由开关与配置抽屉：日常寒暄、简短问答由轻量前置模型毫秒级应答；涉及代码、文件、浏览器或电脑操控等复杂任务时，先由前置模型立即口播自然应答，同时后台无缝拉起当前总管/旗舰主脑执行并播报结果，彻底解决深度思考模型打电话等太久的痛点。
+- **「Bot 的电脑」重塑为 2026 现代分屏工作站**：
+  - 移除复古 VNC 多层工具栏、常驻旧网址框与死黑空洞，改用居中硬件质感圆角显示器卡片（四角真圆角裁剪、接管态琥珀边环、悬停显示操控提示）、与左侧对话输入框齐平孪生的底部悬浮指令胶囊（支持「打开网址 / 发送文字」一键切换，快捷键条默认收起并在人工接管时自动浮现），配合 `1px` 极细建筑级分屏分割线与全新产物抽屉。
+- **内置 `/ui-craft` 极简 UI/UX 设计技能 & 本机操控点击涟漪可视化**：
+  - 内置技能库新增 `/ui-craft` 极简减法高定设计规范；本机电脑操控新增透明穿透点击涟漪浮层（不抢焦点、不拦截真实鼠标），让 AI 每一次点击都清晰可见。
+
+| 纯白浅色模式主工作台 | 双脑低延迟语音通话室（深色） |
+| :---: | :---: |
+| ![纯白浅色模式主工作台](docs/screenshots/13-workspace-light.png) | ![双脑低延迟语音通话室](docs/screenshots/14-dual-brain-voice.png) |
+
+| 「Bot 的电脑」极简分屏工作站（深色 · 人工接管态） | 「Bot 的电脑」极简分屏工作站（浅色 · 观看态） |
+| :---: | :---: |
+| ![Bot 的电脑深色接管态](docs/screenshots/15-cloud-pc-modern-dark.png) | ![Bot 的电脑浅色观看态](docs/screenshots/16-cloud-pc-modern-light.png) |
+
+### v0.2.3 回顾：一键导入本地智能体会话 + 原厂编码引擎内置
 
 - **导入本地智能体会话（Codex / Claude Code / DeepSeek / Antigravity）**：
   - 全程只读并发扫描本机 **Codex**（`~/.codex/sessions`）、**Claude Code**（`~/.claude/projects`）、**DeepSeek Harness**（`~/.dsh/sessions`，支持多帧 `.jsonl.zstd` 批处理解压）与 **Antigravity**（`transcript.jsonl` + 会话标题库）历史对话，扫描界面实时跳动四家条数。
@@ -69,7 +90,7 @@ cd starbot
 
 ### 3. 自行编译原生客户端
 
-Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.3-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.4-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
 python -m pip install pyinstaller cryptography

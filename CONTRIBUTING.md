@@ -29,7 +29,7 @@ python -B app.py --open --data-dir "$env:TEMP\starbot-dev-data"
 
 ## 3. 运行全量单元测试
 
-在提交 Pull Request 前，请确保全部单元测试通过（当前包含 124 项覆盖 Agent OS、子代理并发、权限/检查点、MCP/Skills/RAG、浏览器 CDP、自动化值守、云电脑工具链与即时中断的测试）：
+在提交 Pull Request 前，请确保全部单元测试通过（当前包含 185 项覆盖 Agent OS、子代理并发、双脑低延迟语音、本地会话导入、原厂引擎与安全钩子、权限/检查点防覆盖回滚、MCP/Skills/RAG、浏览器 CDP、自动化值守、云电脑工具链与即时中断的测试）：
 
 ```powershell
 python -B -m unittest discover -s tests -v

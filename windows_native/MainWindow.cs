@@ -61,13 +61,20 @@ public sealed class MainWindow : Window
     private readonly ColumnDefinition _railCol;
     private readonly ColumnDefinition _sidebarCol;
     private readonly ColumnDefinition _drawerCol;
+    private Border _outerFrame = null!;
+    private RowDefinition _topBarRowDef = null!;
     private Border _compactTopBar = null!;
+    private Border _compactAvatarHost = null!;
     private TextBlock _compactTitle = null!;
+    private Button _minWinBtn = null!;
+    private Button _maxWinBtn = null!;
+    private Button _sidebarToggleBtn = null!;
     private readonly Border _inboxBadge;
     private readonly TextBlock _inboxCountText;
 
     // Sidebar Controls
     private readonly TextBox _searchBox;
+    private readonly DockPanel _sidebarTabsDock;
     private readonly Button _tabPrivateBtn;
     private readonly Button _tabGroupsBtn;
     private readonly StackPanel _contactsList;
@@ -76,6 +83,8 @@ public sealed class MainWindow : Window
     private readonly TextBlock _liveStatusText;
 
     // Stage Header
+    private readonly Border _roomHeaderBorder;
+    private readonly StackPanel _headerIdentityGroup;
     private readonly Border _headerAvatarHost;
     private readonly StackPanel _stageRightActions;
     private readonly Button _cloudPcTopBtn;
@@ -112,6 +121,19 @@ public sealed class MainWindow : Window
     private readonly TextBlock _toastText;
     private readonly DispatcherTimer _toastTimer;
     private readonly StackPanel _inChatMagicBar;
+    private readonly StackPanel _composeOuter;
+    private readonly WrapPanel _heroQuickChipsRow;
+    private readonly TextBlock _heroTipText;
+    private readonly Border _heroTipHost;
+    private readonly RowDefinition _heroBottomSpacerRow;
+    private readonly Border _sidebarFrostOverlay;
+    private readonly Button _themeToggleBtn;
+    private AvatarControl? _heroMascotAvatar;
+    private readonly DispatcherTimer _typingIdleTimer;
+    private int _heroTipIndex;
+    private int _lastPointerMarkerSeq;
+    private Border? _composerCard;
+    private DispatcherTimer? _sidebarAnimTimer;
 
     // Right Slide-in Drawer (Details / Deliverable / Inbox)
     private readonly Border _rightDrawer;
@@ -259,7 +281,7 @@ public sealed class MainWindow : Window
     private int _streamGroupSpokenCount;
     private StackPanel? _streamCardStack;
     private StackPanel? _streamBodyHost;
-    private TextBlock? _streamTextBlock;
+    private TextBox? _streamTextBlock;
     private Border? _streamLiveBadge;
     private Border? _streamProvenanceHost;
     private string _streamPrimaryRoleId = "lead";
@@ -271,7 +293,7 @@ public sealed class MainWindow : Window
     private StackPanel? _streamThoughtHost;
     private Border? _streamThoughtBody;
     private ScrollViewer? _streamThoughtScroll;
-    private TextBlock? _streamThoughtText;
+    private TextBox? _streamThoughtText;
     private TextBlock? _streamThoughtLabel;
     private Ellipse? _streamThoughtDot;
     private bool _streamThoughtUserToggled;
@@ -301,8 +323,22 @@ public sealed class MainWindow : Window
     {
         Engine = engine;
         _isAutoTest = isAutoTest;
+        UiTheme.LoadSavedTheme(engine.DataDir);
+        AvatarAppearanceStore.Load(engine.DataDir);
+        _typingIdleTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1100) };
+        _typingIdleTimer.Tick += (_, _) =>
+        {
+            _typingIdleTimer.Stop();
+            _heroMascotAvatar?.SetTypingActive(false);
+        };
         VoiceEngine = new HeadlessVoiceEngine(engine);
-        VoiceEngine.BindNativeAgentHooks(ResolveVoiceCallerProfile, SubmitNativeVoiceTurnAsync);
+        VoiceEngine.BindNativeAgentHooks(
+            ResolveVoiceCallerProfile,
+            SubmitNativeVoiceTurnAsync,
+            onHistoryUpdated: () => Dispatcher.BeginInvoke(async () =>
+            {
+                try { await OpenConversationAsync(CurrentView, CurrentSession); } catch { }
+            }));
         Pet = new PetWindow();
         Pet.WakeRequested += () => BringToFrontAndFocus(preferCompact: true);
         TrayService = new TrayAndHotkeyService(this, engine.DataDir, disableForAutomatedTest: isAutoTest);
@@ -332,7 +368,7 @@ public sealed class MainWindow : Window
         MinWidth = 860;
         MinHeight = 600;
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        Background = UiTheme.BrushHex("#08090C");
+        Background = UiTheme.WarmPaper;
         FontFamily = UiTheme.BodyFont;
         TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
         TextOptions.SetTextRenderingMode(this, TextRenderingMode.ClearType);
@@ -351,10 +387,11 @@ public sealed class MainWindow : Window
         var outerFrame = new Border
         {
             Background = UiTheme.WarmPaper,
-            BorderBrush = SpatialGlass.GlassRimBrush(62, 18),
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             ClipToBounds = true,
         };
+        _outerFrame = outerFrame;
 
         var outerHost = new Grid { ClipToBounds = true };
         _starfield = new StarfieldBackdrop(64);
@@ -373,7 +410,7 @@ public sealed class MainWindow : Window
         _rootGrid = rootGrid;
         // 主页面默认隐藏杂乱的左侧 9 图标工具栏，全部优雅收拢至顶部简体中文菜单栏（工作区 / 视图 / 窗口）与设置中心
         _railCol = new ColumnDefinition { Width = new GridLength(0) };
-        _sidebarCol = new ColumnDefinition { Width = new GridLength(232) };
+        _sidebarCol = new ColumnDefinition { Width = new GridLength(216) };
         var stageCol = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) };
         _drawerCol = new ColumnDefinition { Width = new GridLength(0) };
         rootGrid.ColumnDefinitions.Add(_railCol);
@@ -387,30 +424,30 @@ public sealed class MainWindow : Window
         var railBorder = new Border
         {
             Background = UiTheme.PineRail,
-            BorderBrush = UiTheme.BrushHex("#1B1E28"),
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(0, 0, 1, 0),
             Padding = new Thickness(5, 12, 5, 10),
         };
         var railDock = new DockPanel();
 
-        // Brand Star Emblem at Top（极简曜石金属徽标 · 点击呼出 Ctrl+K 极速指令面板）
+        // Brand Star Emblem at Top（极简无彩徽标 · 点击呼出 Ctrl+K 极速指令面板）
         var crest = new Border
         {
             Width = 34,
             Height = 34,
             CornerRadius = new CornerRadius(9),
-            Background = UiTheme.MakeLinear("#1A1D28", "#11131A", 135),
-            BorderBrush = UiTheme.BrushHex("#2E3446"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             Margin = new Thickness(0, 2, 0, 14),
             Cursor = Cursors.Hand,
-            ToolTip = "✦ StarBot 极速指令面板（Ctrl+K）",
+            ToolTip = "StarBot 极速指令面板（Ctrl+K）",
             Child = UiTheme.CreateVectorIcon("sparkles", UiTheme.InkPrimary, 16),
         };
         WindowChrome.SetIsHitTestVisibleInChrome(crest, true);
         UiMotion.AttachSpring(crest, 1.05, 0.95);
-        crest.MouseEnter += (_, _) => crest.BorderBrush = UiTheme.BrushHex("#4E5670");
-        crest.MouseLeave += (_, _) => crest.BorderBrush = UiTheme.BrushHex("#2E3446");
+        crest.MouseEnter += (_, _) => { crest.Background = UiTheme.CardHover; crest.BorderBrush = UiTheme.LineStrong; };
+        crest.MouseLeave += (_, _) => { crest.Background = UiTheme.CardSoft; crest.BorderBrush = UiTheme.LineBorder; };
         crest.MouseLeftButtonUp += async (_, e) =>
         {
             e.Handled = true;
@@ -541,28 +578,40 @@ public sealed class MainWindow : Window
         rootGrid.Children.Add(railBorder);
 
         // =====================================================================
-        // COLUMN 1: Architectural Carbon Agent Roster Sidebar
+        // COLUMN 1: 极致减法纯中性灰侧栏（克制窄栏 · 底部磨砂羽化 · 无硬边界）
         // =====================================================================
         var sidebarBorder = new Border
         {
             Background = UiTheme.LinenSidebar,
-            BorderBrush = UiTheme.BrushHex("#1B1E28"),
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(0, 0, 1, 0),
         };
         var sideGrid = new Grid();
-        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Title + Add
-        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Search + Tabs
+        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Title + Search Icon + Add
+        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Optional Groups Tabs (only when groups exist)
         sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Contacts
         sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Recent
-        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Live Footer
+        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Minimal Footer
 
-        var sideHead = new DockPanel { Margin = new Thickness(14, 13, 12, 10) };
+        var sideHead = new DockPanel { Margin = new Thickness(14, 14, 10, 10) };
+        var sideHeadActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+
+        var quickSearchIconBtn = UiTheme.CreatePillButton("", quiet: true);
+        quickSearchIconBtn.Content = UiTheme.CreateVectorIcon("search", UiTheme.InkMuted, 12.8);
+        quickSearchIconBtn.Width = 26;
+        quickSearchIconBtn.Height = 26;
+        quickSearchIconBtn.Padding = new Thickness(0);
+        quickSearchIconBtn.Margin = new Thickness(0, 0, 2, 0);
+        quickSearchIconBtn.ToolTip = "搜索助手、聊天记录或快捷指令 (Ctrl+K)";
+        quickSearchIconBtn.Click += async (_, _) => await OpenCommandPaletteAsync();
+        WindowChrome.SetIsHitTestVisibleInChrome(quickSearchIconBtn, true);
+
         var addMenuBtn = UiTheme.CreatePillButton("", quiet: true);
-        addMenuBtn.Content = UiTheme.CreateVectorIcon("plus", UiTheme.InkSecondary, 13);
+        addMenuBtn.Content = UiTheme.CreateVectorIcon("plus", UiTheme.InkMuted, 13);
         addMenuBtn.Width = 26;
         addMenuBtn.Height = 26;
         addMenuBtn.Padding = new Thickness(0);
-        addMenuBtn.ToolTip = "新建专员 Agent 或协作群组";
+        addMenuBtn.ToolTip = "新建对话、专员助手或协作群聊";
         addMenuBtn.Click += (_, _) =>
         {
             var cm = new ContextMenu
@@ -571,12 +620,15 @@ public sealed class MainWindow : Window
                 Foreground = UiTheme.InkPrimary,
                 BorderBrush = UiTheme.LineStrong,
             };
+            var m0 = new MenuItem { Header = "＋ 开启新话题", Foreground = UiTheme.InkPrimary };
+            m0.Click += async (_, _) => await ChangeSessionAsync("new");
             var m1 = new MenuItem { Header = "＋ 新建助手", Foreground = UiTheme.InkPrimary };
             m1.Click += (_, _) => OpenQuickCreateBot();
             var m2 = new MenuItem { Header = "＋ 新建群聊", Foreground = UiTheme.InkPrimary };
             m2.Click += (_, _) => OpenGroupEditor(null);
             var m3 = new MenuItem { Header = "设置中心…", Foreground = UiTheme.InkSecondary };
             m3.Click += (_, _) => OpenUnifiedSettings("subscriptions");
+            cm.Items.Add(m0);
             cm.Items.Add(m1);
             cm.Items.Add(m2);
             cm.Items.Add(new Separator());
@@ -585,13 +637,16 @@ public sealed class MainWindow : Window
             cm.IsOpen = true;
         };
         WindowChrome.SetIsHitTestVisibleInChrome(addMenuBtn, true);
-        DockPanel.SetDock(addMenuBtn, Dock.Right);
-        sideHead.Children.Add(addMenuBtn);
+        sideHeadActions.Children.Add(quickSearchIconBtn);
+        sideHeadActions.Children.Add(addMenuBtn);
+        DockPanel.SetDock(sideHeadActions, Dock.Right);
+        sideHead.Children.Add(sideHeadActions);
+
         var brandRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         brandRow.Children.Add(new TextBlock
         {
             Text = "StarBot",
-            FontSize = 15.2,
+            FontSize = 14.4,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
@@ -600,44 +655,13 @@ public sealed class MainWindow : Window
         Grid.SetRow(sideHead, 0);
         sideGrid.Children.Add(sideHead);
 
-        var filterStack = new StackPanel { Margin = new Thickness(12, 0, 12, 8) };
-        var searchHost = new Grid();
+        // 保留隐藏的搜索框引用兼容历史搜索逻辑；侧栏视觉上不再常驻大块方框，由顶部放大镜 / Ctrl+K 统一承接
+        var filterStack = new StackPanel { Margin = new Thickness(12, 0, 12, 6) };
         _searchBox = UiTheme.CreateInputBox("");
-        _searchBox.Padding = new Thickness(26, 5.5, 48, 5.5);
-        _searchBox.FontSize = 12;
-        var searchIco = UiTheme.CreateVectorIcon("search", UiTheme.InkMuted, 12);
-        searchIco.HorizontalAlignment = HorizontalAlignment.Left;
-        searchIco.VerticalAlignment = VerticalAlignment.Center;
-        searchIco.Margin = new Thickness(9, 0, 0, 0);
-        searchIco.IsHitTestVisible = false;
-        var searchPlaceholder = new TextBlock
-        {
-            Text = "搜索助手或聊天记录…",
-            FontSize = 11.8,
-            Foreground = UiTheme.InkMuted,
-            IsHitTestVisible = false,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(27, 0, 48, 0),
-        };
-        var kbdChip = new Border
-        {
-            Background = UiTheme.BrushHex("#151821"),
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(4),
-            Padding = new Thickness(4.5, 1, 4.5, 1),
-            HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
-            Cursor = Cursors.Hand,
-            ToolTip = "打开快捷指令面板 (Ctrl+K)",
-            Child = new TextBlock { Text = "Ctrl+K", FontFamily = UiTheme.MonoFont, FontSize = 9.4, Foreground = UiTheme.InkMuted },
-        };
-        kbdChip.MouseLeftButtonUp += async (_, _) => await OpenCommandPaletteAsync();
+        _searchBox.Visibility = Visibility.Collapsed;
         _searchBox.TextChanged += (_, _) =>
         {
             string rawQ = _searchBox.Text.Trim();
-            searchPlaceholder.Visibility = string.IsNullOrEmpty(_searchBox.Text) ? Visibility.Visible : Visibility.Collapsed;
             RenderContacts();
             if (string.IsNullOrEmpty(rawQ))
             {
@@ -652,66 +676,57 @@ public sealed class MainWindow : Window
                 _searchDebounceTimer.Start();
             }
         };
-        searchHost.Children.Add(_searchBox);
-        searchHost.Children.Add(searchIco);
-        searchHost.Children.Add(searchPlaceholder);
-        searchHost.Children.Add(kbdChip);
-        filterStack.Children.Add(searchHost);
+        filterStack.Children.Add(_searchBox);
 
-        // 统一碳灰分段切换器（Agents / 群组 + 新建群）
-        var tabsDock = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
-        var newGroupQuickBtn = UiTheme.CreatePillButton("＋ 建群", quiet: true);
-        newGroupQuickBtn.FontSize = 11.2;
-        newGroupQuickBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
-        newGroupQuickBtn.Foreground = UiTheme.InkSecondary;
-        newGroupQuickBtn.Click += (_, _) => OpenGroupEditor(null);
-        DockPanel.SetDock(newGroupQuickBtn, Dock.Right);
-        tabsDock.Children.Add(newGroupQuickBtn);
-
-        var segTrack = new Border
-        {
-            Background = UiTheme.BrushHex("#13151C"),
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(8),
-            Padding = new Thickness(2),
-            HorizontalAlignment = HorizontalAlignment.Left,
-        };
+        // 仅当存在群聊时按需显示轻量「助手 / 群聊」切换条，零群聊时自动隐身保持侧栏纯净
+        var tabsDock = new DockPanel { Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Collapsed };
+        _sidebarTabsDock = tabsDock;
         var segRow = new StackPanel { Orientation = Orientation.Horizontal };
         _tabPrivateBtn = UiTheme.CreatePillButton("助手");
-        _tabPrivateBtn.FontSize = 11.4;
-        _tabPrivateBtn.Padding = new Thickness(12, 3, 12, 3);
+        _tabPrivateBtn.FontSize = 11.2;
+        _tabPrivateBtn.Padding = new Thickness(10, 2.5, 10, 2.5);
         _tabPrivateBtn.BorderThickness = new Thickness(0);
         _tabPrivateBtn.Click += (_, _) => { _directoryTab = "private"; UpdateDirectoryTabs(); RenderContacts(); };
 
         _tabGroupsBtn = UiTheme.CreatePillButton("群聊");
-        _tabGroupsBtn.FontSize = 11.4;
-        _tabGroupsBtn.Padding = new Thickness(12, 3, 12, 3);
+        _tabGroupsBtn.FontSize = 11.2;
+        _tabGroupsBtn.Padding = new Thickness(10, 2.5, 10, 2.5);
         _tabGroupsBtn.BorderThickness = new Thickness(0);
+        _tabGroupsBtn.Margin = new Thickness(2, 0, 0, 0);
         _tabGroupsBtn.Click += (_, _) => { _directoryTab = "groups"; UpdateDirectoryTabs(); RenderContacts(); };
 
         segRow.Children.Add(_tabPrivateBtn);
         segRow.Children.Add(_tabGroupsBtn);
-        segTrack.Child = segRow;
-        tabsDock.Children.Add(segTrack);
+        tabsDock.Children.Add(segRow);
         filterStack.Children.Add(tabsDock);
         Grid.SetRow(filterStack, 1);
         sideGrid.Children.Add(filterStack);
 
-        _contactsList = new StackPanel { Margin = new Thickness(8, 0, 8, 8) };
+        _contactsList = new StackPanel { Margin = new Thickness(8, 0, 8, 28) };
         var contactsScroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = _contactsList,
         };
-        Grid.SetRow(contactsScroll, 2);
-        sideGrid.Children.Add(contactsScroll);
+        UiMotion.AttachSmoothScroll(contactsScroll);
+        var contactsLayer = new Grid();
+        contactsLayer.Children.Add(contactsScroll);
+        // Croli 同款侧栏底部柔光羽化遮罩（sidebar-footer-frost）：滚过底部的列表自然融入底部栏，告别生硬横线
+        _sidebarFrostOverlay = new Border
+        {
+            Height = 28,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            IsHitTestVisible = false,
+            Background = BuildSidebarFrostBrush(),
+        };
+        contactsLayer.Children.Add(_sidebarFrostOverlay);
+        Grid.SetRow(contactsLayer, 2);
+        sideGrid.Children.Add(contactsLayer);
 
         var recentBox = new Border
         {
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(12, 8, 12, 6),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(10, 10, 10, 4),
             Visibility = Visibility.Collapsed,
         };
         _recentBox = recentBox;
@@ -729,7 +744,7 @@ public sealed class MainWindow : Window
         {
             Text = "最近会话",
             FontSize = 11,
-            FontWeight = FontWeights.SemiBold,
+            FontWeight = FontWeights.Medium,
             Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
         });
@@ -742,38 +757,40 @@ public sealed class MainWindow : Window
 
         var sideFooter = new Border
         {
-            BorderBrush = UiTheme.BrushHex("#1B1E28"),
-            BorderThickness = new Thickness(0, 1, 0, 0),
-            Padding = new Thickness(12, 8, 10, 8),
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(10, 6, 10, 10),
         };
         var footerDock = new DockPanel();
-        var quickSettingsBtn = UiTheme.CreatePillButton("", quiet: true);
-        quickSettingsBtn.Content = UiTheme.CreateIconText("settings", "设置", UiTheme.InkMuted, UiTheme.InkMuted, 12, 11.2);
-        quickSettingsBtn.Padding = new Thickness(7, 3, 7, 3);
-        quickSettingsBtn.ToolTip = "打开设置中心：管理已导入订阅、API Key、Bot 与通用选项（Ctrl+,）";
-        quickSettingsBtn.Click += (_, _) => OpenUnifiedSettings("subscriptions");
-        DockPanel.SetDock(quickSettingsBtn, Dock.Right);
-        footerDock.Children.Add(quickSettingsBtn);
+        var quickGuideBtn = UiTheme.CreatePillButton("", quiet: true);
+        quickGuideBtn.Content = UiTheme.CreateIconText("sparkles", "引导", UiTheme.InkMuted, UiTheme.InkMuted, 11.4, 11.2);
+        quickGuideBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
+        quickGuideBtn.ToolTip = "打开新手引导与 AI 大脑接入向导";
+        quickGuideBtn.Click += (_, _) => OpenOnboardingWizard(0);
+        DockPanel.SetDock(quickGuideBtn, Dock.Left);
+        footerDock.Children.Add(quickGuideBtn);
 
-        var envRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _liveStatusDot = new Ellipse
-        {
-            Width = 6.5,
-            Height = 6.5,
-            Fill = UiTheme.Emerald,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 6, 0),
-            Visibility = Visibility.Collapsed,
-        };
-        _liveStatusText = new TextBlock
-        {
-            Text = "",
-            FontSize = 10.8,
-            Foreground = UiTheme.InkMuted,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-            Visibility = Visibility.Collapsed,
-        };
+        var footerRightOps = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _themeToggleBtn = UiTheme.CreatePillButton("", quiet: true);
+        _themeToggleBtn.Width = 26;
+        _themeToggleBtn.Height = 26;
+        _themeToggleBtn.Padding = new Thickness(0);
+        _themeToggleBtn.Margin = new Thickness(0, 0, 2, 0);
+        RefreshThemeToggleIcon();
+        _themeToggleBtn.Click += (_, _) => ApplyThemeMode(!UiTheme.IsLightTheme);
+
+        var quickSettingsBtn = UiTheme.CreatePillButton("", quiet: true);
+        quickSettingsBtn.Content = UiTheme.CreateIconText("settings", "设置", UiTheme.InkMuted, UiTheme.InkMuted, 11.8, 11.2);
+        quickSettingsBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
+        quickSettingsBtn.ToolTip = "打开设置中心（Ctrl+,）";
+        quickSettingsBtn.Click += (_, _) => OpenUnifiedSettings("subscriptions");
+        footerRightOps.Children.Add(_themeToggleBtn);
+        footerRightOps.Children.Add(quickSettingsBtn);
+        DockPanel.SetDock(footerRightOps, Dock.Right);
+        footerDock.Children.Add(footerRightOps);
+
+        var envRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed };
+        _liveStatusDot = new Ellipse { Width = 6, Height = 6, Fill = UiTheme.Emerald, Visibility = Visibility.Collapsed };
+        _liveStatusText = new TextBlock { Text = "", FontSize = 10.6, Foreground = UiTheme.InkMuted, Visibility = Visibility.Collapsed };
         envRow.Children.Add(_liveStatusDot);
         envRow.Children.Add(_liveStatusText);
         footerDock.Children.Add(envRow);
@@ -795,21 +812,24 @@ public sealed class MainWindow : Window
         _stageGrid = stageGrid;
         stageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Window Caption + Compact Bar
         stageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Room Header
-        stageGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Messages
-        stageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Composer + Meter
+        stageGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Messages / Empty Hero Top
+        stageGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Floating Composer (+ Hero Chips)
+        _heroBottomSpacerRow = new RowDefinition { Height = new GridLength(0) }; // Golden-ratio bottom breathing space when empty hero
+        stageGrid.RowDefinitions.Add(_heroBottomSpacerRow);
 
         // 窗口最顶部通栏简体中文极简菜单栏（星穹小伴 / 工作区 / 视图 / 窗口 + 窗口最小化/最大化/关闭按钮）
         var topMenuBar = BuildTopMenuBar();
 
-        // 极简高定单行顶栏：侧边栏折叠钮 + 头像与会话选择器 + 右侧低噪云电脑/语音/产物入口
+        // 极简高定单行顶栏：空对话时隐去边框与冗余身份卡，有对话时丝滑呈现
         var roomHeaderBorder = new Border
         {
-            Background = UiTheme.BrushHex("#F20B0C11"),
-            BorderBrush = UiTheme.BrushHex("#171A23"),
-            BorderThickness = new Thickness(0, 0, 0, 1),
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(0),
             Margin = new Thickness(0),
-            Padding = new Thickness(14, 9, 14, 9),
+            Padding = new Thickness(14, 10, 16, 8),
         };
+        _roomHeaderBorder = roomHeaderBorder;
         var roomHeadStack = new StackPanel();
         var topIdentityDock = new DockPanel();
 
@@ -817,15 +837,15 @@ public sealed class MainWindow : Window
         _stageRightActions = rightActions;
 
         _cloudPcTopBtn = UiTheme.CreatePillButton("", quiet: true);
-        _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
-        _cloudPcTopBtn.Padding = new Thickness(9, 4.5, 9, 4.5);
-        _cloudPcTopBtn.Margin = new Thickness(0, 0, 4, 0);
+        _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+        _cloudPcTopBtn.Padding = new Thickness(9, 4, 9, 4);
+        _cloudPcTopBtn.Margin = new Thickness(0, 0, 2, 0);
         _cloudPcTopBtn.ToolTip = "展开或收起右侧 Bot 的电脑实时画面";
         _cloudPcTopBtn.Click += (_, _) => ToggleCloudPcView();
 
         var voiceTopBtn = UiTheme.CreatePillButton("", quiet: true);
-        voiceTopBtn.Content = UiTheme.CreateIconText("phone", "语音", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
-        voiceTopBtn.Padding = new Thickness(9, 4.5, 9, 4.5);
+        voiceTopBtn.Content = UiTheme.CreateIconText("phone", "语音", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+        voiceTopBtn.Padding = new Thickness(9, 4, 9, 4);
         _voiceTopBtn = voiceTopBtn;
         voiceTopBtn.Margin = new Thickness(0, 0, 2, 0);
         voiceTopBtn.ToolTip = "打开实时语音通话";
@@ -835,8 +855,8 @@ public sealed class MainWindow : Window
         _teamGroupBtn.Visibility = Visibility.Collapsed;
 
         var detailsTopBtn = UiTheme.CreatePillButton("", quiet: true);
-        detailsTopBtn.Content = UiTheme.CreateIconText("layers", "产物", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
-        detailsTopBtn.Padding = new Thickness(9, 4.5, 9, 4.5);
+        detailsTopBtn.Content = UiTheme.CreateIconText("layers", "产物", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+        detailsTopBtn.Padding = new Thickness(9, 4, 9, 4);
         detailsTopBtn.ToolTip = "展开右侧面板查看任务执行日志与交付产物";
         detailsTopBtn.Click += (_, _) =>
         {
@@ -850,23 +870,23 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(rightActions, Dock.Right);
         topIdentityDock.Children.Add(rightActions);
 
-        // 精密等宽会话选择器（内置截断文本块，分屏或窄窗下自动省略，绝不与右侧按钮重叠）
+        // 极简无框会话标题选择钮（仅开聊态可见，悬停轻现微灰底，零编号零粗框）
         _sessionPickerText = new TextBlock
         {
-            Text = "#1 · 主会话 ▾",
-            FontFamily = UiTheme.MonoFont,
-            FontSize = 11,
+            Text = "新会话 ▾",
+            FontFamily = UiTheme.BodyFont,
+            FontSize = 12.6,
             Foreground = UiTheme.InkSecondary,
             TextTrimming = TextTrimming.CharacterEllipsis,
             VerticalAlignment = VerticalAlignment.Center,
         };
-        _sessionPickerBtn = UiTheme.CreatePillButton("");
+        _sessionPickerBtn = UiTheme.CreatePillButton("", quiet: true);
         _sessionPickerBtn.Content = _sessionPickerText;
-        _sessionPickerBtn.Background = UiTheme.BrushHex("#14161E");
-        _sessionPickerBtn.BorderBrush = UiTheme.LineBorder;
-        _sessionPickerBtn.Padding = new Thickness(8, 2.5, 8, 2.5);
-        _sessionPickerBtn.Margin = new Thickness(9, 0, 0, 0);
-        _sessionPickerBtn.MaxWidth = 175;
+        _sessionPickerBtn.Background = Brushes.Transparent;
+        _sessionPickerBtn.BorderBrush = Brushes.Transparent;
+        _sessionPickerBtn.Padding = new Thickness(7, 3, 7, 3);
+        _sessionPickerBtn.Margin = new Thickness(6, 0, 0, 0);
+        _sessionPickerBtn.MaxWidth = 220;
         _sessionPickerBtn.HorizontalAlignment = HorizontalAlignment.Left;
         _sessionPickerBtn.VerticalAlignment = VerticalAlignment.Center;
         _sessionPickerBtn.ToolTip = "切换会话、新建会话、压缩或清空当前上下文";
@@ -942,22 +962,22 @@ public sealed class MainWindow : Window
         sessPopBody.Children.Add(new Border
         {
             Height = 1,
-            Background = UiTheme.BrushHex("#1E2230"),
+            Background = UiTheme.LineBorder,
             Margin = new Thickness(6, 7, 6, 2),
         });
         sessPopBody.Children.Add(sessFooterGrid);
 
         var sessPopCard = new Border
         {
-            Background = UiTheme.BrushHex("#F711131A"),
-            BorderBrush = UiTheme.BrushHex("#30364A"),
+            Background = UiTheme.CardWhite,
+            BorderBrush = UiTheme.LineStrong,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(15),
+            CornerRadius = new CornerRadius(14),
             Padding = new Thickness(8),
             MinWidth = 264,
             MaxWidth = 340,
             Margin = new Thickness(0, 6, 0, 0),
-            Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.65, Color = Color.FromRgb(2, 5, 16) },
+            Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.28, Color = Colors.Black },
             Child = sessPopBody,
         };
         _sessionPopup = new Popup
@@ -976,6 +996,7 @@ public sealed class MainWindow : Window
 
         var leftIdentity = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0), LastChildFill = true };
         var sidebarToggleBtn = UiTheme.CreatePillButton("", quiet: true);
+        _sidebarToggleBtn = sidebarToggleBtn;
         sidebarToggleBtn.Content = UiTheme.CreateVectorIcon("panel", UiTheme.InkMuted, 13.5);
         sidebarToggleBtn.Width = 28;
         sidebarToggleBtn.Height = 28;
@@ -987,20 +1008,19 @@ public sealed class MainWindow : Window
             _sidebarVisible = !_sidebarVisible;
             if (ShellMode == "main")
             {
-                _sidebarCol.Width = new GridLength(_sidebarVisible ? 232 : 0);
+                AnimateSidebarWidth(_sidebarVisible ? 216 : 0);
             }
         };
         DockPanel.SetDock(sidebarToggleBtn, Dock.Left);
         leftIdentity.Children.Add(sidebarToggleBtn);
 
-        _headerAvatarHost = new Border { Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center, Child = new AvatarControl("lead", 30) };
-        DockPanel.SetDock(_headerAvatarHost, Dock.Left);
+        _headerAvatarHost = new Border { Margin = new Thickness(0, 0, 9, 0), VerticalAlignment = VerticalAlignment.Center, Child = new AvatarControl("lead", 32, roleId: "lead") };
         var titleStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         var titleTopRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center, LastChildFill = true };
         _stageTitle = new TextBlock
         {
             Text = "总管",
-            FontSize = 14.8,
+            FontSize = 14.4,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
@@ -1020,16 +1040,18 @@ public sealed class MainWindow : Window
         };
         titleStack.Children.Add(titleTopRow);
         titleStack.Children.Add(_stageSubtitle);
-        leftIdentity.Children.Add(_headerAvatarHost);
-        leftIdentity.Children.Add(titleStack);
+        _headerIdentityGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _headerIdentityGroup.Children.Add(_headerAvatarHost);
+        _headerIdentityGroup.Children.Add(titleStack);
+        leftIdentity.Children.Add(_headerIdentityGroup);
         topIdentityDock.Children.Add(leftIdentity);
         roomHeadStack.Children.Add(topIdentityDock);
 
         // Non-Blocking Live Background Voice Call Bar (allows chatting & working freely during voice calls!)
         _liveVoiceBar = new Border
         {
-            Background = UiTheme.BrushHex("#121A26"),
-            BorderBrush = UiTheme.BrushHex("#273C52"),
+            Background = UiTheme.LagoonCardBg,
+            BorderBrush = UiTheme.LagoonCardBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
             Padding = new Thickness(12, 7, 12, 7),
@@ -1038,7 +1060,7 @@ public sealed class MainWindow : Window
         };
         var liveVoiceDock = new DockPanel { LastChildFill = true };
         var liveVoiceActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var expandVoiceBtn = UiTheme.CreatePillButton("展开语音窗", lagoon: true);
+        var expandVoiceBtn = UiTheme.CreatePillButton("展开语音窗", quiet: false);
         expandVoiceBtn.Padding = new Thickness(10, 3, 10, 3);
         expandVoiceBtn.Margin = new Thickness(8, 0, 6, 0);
         expandVoiceBtn.Click += async (_, _) => await OpenVoiceStudioAsync();
@@ -1055,8 +1077,17 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(liveVoiceActions, Dock.Right);
         liveVoiceDock.Children.Add(liveVoiceActions);
 
-        var liveBadge = UiTheme.CreateBadge("🎙 小伴实时通话中", UiTheme.LagoonSoft, UiTheme.Lagoon, UiTheme.BrushHex("#26394D"));
-        liveBadge.Margin = new Thickness(0, 0, 10, 0);
+        var liveBadge = new Border
+        {
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(9, 3, 9, 3),
+            Margin = new Thickness(0, 0, 10, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = UiTheme.CreateStatusDotLabel("语音通话中", UiTheme.Emerald, UiTheme.InkPrimary, 11.2),
+        };
         DockPanel.SetDock(liveBadge, Dock.Left);
         liveVoiceDock.Children.Add(liveBadge);
 
@@ -1083,11 +1114,13 @@ public sealed class MainWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = _messagesPanel,
         };
+        UiMotion.AttachSmoothScroll(_messagesScroll);
         Grid.SetRow(_messagesScroll, 2);
         stageGrid.Children.Add(_messagesScroll);
 
-        // 极简高定悬浮输入台（Claude Desktop × Linear 质感：丝滑焦点光晕 + 收纳式工具弹窗 + 零底部噪音条）
-        var composeOuter = new StackPanel { MaxWidth = 780, Margin = new Thickness(24, 0, 24, 16) };
+        // 极简高定悬浮输入台（Claude Desktop × Linear 质感：空会话时黄金居中，开聊后平滑沉底）
+        var composeOuter = new StackPanel { MaxWidth = 668, Margin = new Thickness(24, 0, 24, 16) };
+        _composeOuter = composeOuter;
 
         // 轻量化无边框跟进建议胶囊（仅在空闲且有对话时柔和出现）
         _inChatMagicBar = new StackPanel
@@ -1110,8 +1143,8 @@ public sealed class MainWindow : Window
             mBtn.Foreground = UiTheme.InkMuted;
             mBtn.Padding = new Thickness(10, 3, 10, 3);
             mBtn.Margin = new Thickness(3, 0, 3, 0);
-            mBtn.Background = UiTheme.BrushHex("#101218");
-            mBtn.BorderBrush = UiTheme.BrushHex("#1F222D");
+            mBtn.Background = UiTheme.CardSoft;
+            mBtn.BorderBrush = UiTheme.LineBorder;
             string cap = mFill;
             mBtn.Click += (_, _) =>
             {
@@ -1123,16 +1156,23 @@ public sealed class MainWindow : Window
         }
         composeOuter.Children.Add(_inChatMagicBar);
 
-        var composerShadow = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 4, Opacity = 0.28, Color = Color.FromRgb(0, 0, 0) };
+        var composerShadow = new DropShadowEffect
+        {
+            BlurRadius = 22,
+            ShadowDepth = 6,
+            Opacity = UiTheme.IsLightTheme ? 0.08 : 0.28,
+            Color = UiTheme.IsLightTheme ? Color.FromRgb(0x17, 0x17, 0x17) : Color.FromRgb(0, 0, 0),
+        };
         var composerCard = new Border
         {
-            Background = UiTheme.MakeLinear("#151822", "#11131B", 90),
-            BorderBrush = UiTheme.BrushHex("#282D3D"),
+            Background = UiTheme.SurfaceComposer,
+            BorderBrush = UiTheme.SurfaceComposerBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(18),
-            Padding = new Thickness(16, 12, 12, 10),
+            CornerRadius = new CornerRadius(20),
+            Padding = new Thickness(18, 14, 14, 11),
             Effect = composerShadow,
         };
+        _composerCard = composerCard;
         var compStack = new StackPanel();
 
         // Machine Mode Toolbar
@@ -1188,10 +1228,10 @@ public sealed class MainWindow : Window
         // Queued Messages Dock（对方回复期间可连续输入排队，支持撤回改字、单条移除与清空）
         _queueTitleText = new TextBlock
         {
-            Text = "⏳ 待发队列",
+            Text = "待发队列",
             FontSize = 11.4,
             FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.Lagoon,
+            Foreground = UiTheme.InkSecondary,
             VerticalAlignment = VerticalAlignment.Center,
         };
         var clearQueueBtn = UiTheme.CreatePillButton("清空", quiet: true);
@@ -1216,8 +1256,8 @@ public sealed class MainWindow : Window
         queueInner.Children.Add(queueScroll);
         _queueBar = new Border
         {
-            Background = UiTheme.BrushHex("#EB12141C"),
-            BorderBrush = UiTheme.BrushHex("#2D3448"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(13),
             Padding = new Thickness(11, 7, 10, 6),
@@ -1231,12 +1271,12 @@ public sealed class MainWindow : Window
         _attachmentsBar = new WrapPanel { Margin = new Thickness(0, 0, 0, 8), Visibility = Visibility.Collapsed };
         compStack.Children.Add(_attachmentsBar);
 
-        // Live Voice Dictation Waveform Strip（点击「语音」或按 Ctrl+M 展开，实时 9 柱星海声浪 + 取消 / 转文字 / 转字并发送）
+        // Live Voice Dictation Waveform Strip（点击「语音」或按 Ctrl+M 展开，极简无彩 9 柱声浪 + 取消 / 转文字 / 转字并发送）
         _voicePulseDot = new Ellipse
         {
-            Width = 8,
-            Height = 8,
-            Fill = UiTheme.BrushHex("#FB7185"),
+            Width = 7,
+            Height = 7,
+            Fill = UiTheme.DangerText,
             Margin = new Thickness(0, 0, 8, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
@@ -1248,17 +1288,17 @@ public sealed class MainWindow : Window
             Margin = new Thickness(0, 0, 10, 0),
         };
         _voiceWaveBars = new Rectangle[9];
-        string[] waveColors = { "#38BDF8", "#60A5FA", "#818CF8", "#A78BFA", "#F472B6", "#A78BFA", "#818CF8", "#60A5FA", "#38BDF8" };
         for (int wi = 0; wi < _voiceWaveBars.Length; wi++)
         {
             var bar = new Rectangle
             {
-                Width = 3,
+                Width = 2.8,
                 Height = 5,
-                RadiusX = 1.5,
-                RadiusY = 1.5,
-                Fill = UiTheme.BrushHex(waveColors[wi]),
-                Margin = new Thickness(1.2, 0, 1.2, 0),
+                RadiusX = 1.4,
+                RadiusY = 1.4,
+                Fill = UiTheme.InkPrimary,
+                Opacity = wi % 2 == 0 ? 0.78 : 0.44,
+                Margin = new Thickness(1.4, 0, 1.4, 0),
                 VerticalAlignment = VerticalAlignment.Center,
             };
             _voiceWaveBars[wi] = bar;
@@ -1273,19 +1313,19 @@ public sealed class MainWindow : Window
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         var voiceRightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        _voiceCancelBtn = UiTheme.CreatePillButton("✕ 取消", quiet: true);
+        _voiceCancelBtn = UiTheme.CreatePillButton("取消", quiet: true);
         _voiceCancelBtn.Padding = new Thickness(9, 3, 9, 3);
         _voiceCancelBtn.FontSize = 11.4;
         _voiceCancelBtn.Margin = new Thickness(6, 0, 4, 0);
         _voiceCancelBtn.Click += (_, _) => CancelVoiceInput();
 
-        _voiceDoneBtn = UiTheme.CreatePillButton("✓ 转文字", lagoon: true);
+        _voiceDoneBtn = UiTheme.CreatePillButton("转文字");
         _voiceDoneBtn.Padding = new Thickness(10, 3, 10, 3);
         _voiceDoneBtn.FontSize = 11.4;
         _voiceDoneBtn.Margin = new Thickness(0, 0, 4, 0);
         _voiceDoneBtn.Click += async (_, _) => await StopAndTranscribeVoiceInputAsync(autoSend: false);
 
-        _voiceSendBtn = UiTheme.CreatePillButton("⚡ 转字并发送", primary: true);
+        _voiceSendBtn = UiTheme.CreatePillButton("转字并发送", primary: true);
         _voiceSendBtn.Padding = new Thickness(10, 3, 10, 3);
         _voiceSendBtn.FontSize = 11.4;
         _voiceSendBtn.Click += async (_, _) => await StopAndTranscribeVoiceInputAsync(autoSend: true);
@@ -1305,8 +1345,8 @@ public sealed class MainWindow : Window
 
         _voiceBar = new Border
         {
-            Background = UiTheme.BrushHex("#EB15141E"),
-            BorderBrush = UiTheme.BrushHex("#7E3878"),
+            Background = UiTheme.SpruceCardBg,
+            BorderBrush = UiTheme.SpruceCardBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(13),
             Padding = new Thickness(11, 6, 9, 6),
@@ -1353,10 +1393,10 @@ public sealed class MainWindow : Window
 
         var predictBadge = new TextBlock
         {
-            Text = "✦ 猜你想说",
+            Text = "猜你想说",
             FontSize = 10.8,
             FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.Lagoon,
+            Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
             Margin = new Thickness(0, 0, 8, 0),
         };
@@ -1378,8 +1418,8 @@ public sealed class MainWindow : Window
 
         _predictBar = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(145, 16, 22, 36)),
-            BorderBrush = new SolidColorBrush(Color.FromArgb(115, 56, 189, 248)),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
             Padding = new Thickness(10, 5, 8, 5),
@@ -1396,7 +1436,7 @@ public sealed class MainWindow : Window
             FontFamily = UiTheme.BodyFont,
             FontSize = 13.8,
             Foreground = UiTheme.InkPrimary,
-            CaretBrush = UiTheme.Lagoon,
+            CaretBrush = UiTheme.InkPrimary,
             Background = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             AcceptsReturn = true,
@@ -1407,7 +1447,7 @@ public sealed class MainWindow : Window
         };
         _promptPlaceholder = new TextBlock
         {
-            Text = "给总管发消息…",
+            Text = "发消息给总管，或按 Ctrl+K 呼出全部工具…",
             FontSize = 13.8,
             Foreground = UiTheme.InkMuted,
             IsHitTestVisible = false,
@@ -1415,10 +1455,22 @@ public sealed class MainWindow : Window
         };
         _promptInput.TextChanged += (_, _) =>
         {
-            _promptPlaceholder.Visibility = string.IsNullOrEmpty(_promptInput.Text) ? Visibility.Visible : Visibility.Collapsed;
-            if (!string.IsNullOrEmpty(_promptInput.Text) && _predictBar.Visibility == Visibility.Visible)
+            bool hasText = !string.IsNullOrEmpty(_promptInput.Text);
+            _promptPlaceholder.Visibility = hasText ? Visibility.Collapsed : Visibility.Visible;
+            if (hasText && _predictBar.Visibility == Visibility.Visible)
             {
                 _predictBar.Visibility = Visibility.Collapsed;
+            }
+            if (hasText)
+            {
+                _heroMascotAvatar?.SetTypingActive(true);
+                _typingIdleTimer.Stop();
+                _typingIdleTimer.Start();
+            }
+            else
+            {
+                _typingIdleTimer.Stop();
+                _heroMascotAvatar?.SetTypingActive(false);
             }
             RememberDraft();
             UpdateSendEnabled();
@@ -1492,7 +1544,7 @@ public sealed class MainWindow : Window
         };
         _meterHandle.MouseEnter += (_, _) =>
         {
-            _meterHandle.Background = UiTheme.BrushHex("#1A1E2A");
+            _meterHandle.Background = UiTheme.CardHover;
             _meterHandle.BorderBrush = UiTheme.LineBorder;
         };
         _meterHandle.MouseLeave += (_, _) =>
@@ -1508,25 +1560,19 @@ public sealed class MainWindow : Window
         };
         rightSendStack.Children.Add(_meterHandle);
 
-        _stopRunBtn = UiTheme.CreatePillButton("");
+        _stopRunBtn = UiTheme.CreatePillButton("", danger: true);
         _stopRunBtn.Content = UiTheme.CreateIconText("stop", "停止", UiTheme.DangerText, UiTheme.DangerText, 10, 11.4, FontWeights.SemiBold);
         _stopRunBtn.Padding = new Thickness(10, 4.5, 10, 4.5);
         _stopRunBtn.Margin = new Thickness(0, 0, 6, 0);
-        _stopRunBtn.Background = UiTheme.DangerSoft;
-        _stopRunBtn.BorderBrush = UiTheme.BrushHex("#5C232F");
-        _stopRunBtn.Foreground = UiTheme.DangerText;
         _stopRunBtn.Visibility = Visibility.Collapsed;
         _stopRunBtn.ToolTip = "立即停止当前任务";
         _stopRunBtn.Click += async (_, _) => await CancelCurrentRunAsync();
         rightSendStack.Children.Add(_stopRunBtn);
 
         _interruptSendBtn = UiTheme.CreatePillButton("");
-        _interruptSendBtn.Content = UiTheme.CreateIconText("bolt", "插队发", UiTheme.AmberText, UiTheme.AmberText, 11.2, 11.4, FontWeights.SemiBold);
+        _interruptSendBtn.Content = UiTheme.CreateIconText("bolt", "插队发", UiTheme.InkPrimary, UiTheme.InkPrimary, 11.2, 11.4, FontWeights.SemiBold);
         _interruptSendBtn.Padding = new Thickness(9.5, 4.5, 9.5, 4.5);
         _interruptSendBtn.Margin = new Thickness(0, 0, 6, 0);
-        _interruptSendBtn.Background = UiTheme.AmberSoft;
-        _interruptSendBtn.BorderBrush = UiTheme.AmberBorder;
-        _interruptSendBtn.Foreground = UiTheme.AmberText;
         _interruptSendBtn.Visibility = Visibility.Collapsed;
         _interruptSendBtn.ToolTip = "立即打断当前回复并马上插队发送（快捷键 Ctrl+Enter）";
         _interruptSendBtn.Click += async (_, _) => await SendCurrentAsync(interrupt: true);
@@ -1543,7 +1589,7 @@ public sealed class MainWindow : Window
         rightSendStack.Children.Add(_voiceInputBtn);
 
         _sendBtn = UiTheme.CreatePillButton("", primary: true);
-        _sendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.BrushHex("#09090B"), 14);
+        _sendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 14);
         _sendBtn.Width = 31;
         _sendBtn.Height = 31;
         _sendBtn.Padding = new Thickness(0);
@@ -1648,12 +1694,120 @@ public sealed class MainWindow : Window
         composerCard.Child = compStack;
         composeOuter.Children.Add(composerCard);
 
+        // 空对话居中态专属的 4 枚极轻细线快捷胶囊 + 1 枚「···」溢出收口菜单（使用 WrapPanel 窄窗自动优雅折行，绝不左右裁切遮挡）
+        _heroQuickChipsRow = new WrapPanel
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(6, 15, 6, 0),
+            Visibility = Visibility.Collapsed,
+        };
+        var heroChips = new (string Icon, string Label, string Tip, Action Act)[]
+        {
+            ("code", "审代码", "定位代码问题与边界风险，改前自动留底可回滚", () => FillHeroQuickPrompt("请帮我检查工作区核心代码的问题与潜在风险，并给出清晰的修复建议：")),
+            ("bolt", "批量文档", "打开 32 路并发批量文档流水线，一次汇总整个文件夹", () => OpenBatchMapReduceCenter("files")),
+            ("globe", "深度调研", "派出多路子智能体并发调研并输出横向对比结论", () => FillHeroQuickPrompt("请帮我并发调研并横向对比以下主题的核心方案、优缺点与注意事项：")),
+            ("monitor", "操作网页", "自动打开真实浏览器读取网页信息或协助操作", () => FillHeroQuickPrompt("请帮我打开目标网页，读取页面内容并整理出关键信息：")),
+        };
+        foreach (var (hIco, hLbl, hTip, hAct) in heroChips)
+        {
+            Action capAct = hAct;
+            var chip = new Border
+            {
+                Background = Brushes.Transparent,
+                BorderBrush = UiTheme.LineBorder,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(16),
+                Padding = new Thickness(12, 5.5, 13, 5.5),
+                Margin = new Thickness(4, 0, 4, 8),
+                Cursor = Cursors.Hand,
+                ToolTip = hTip,
+                Child = UiTheme.CreateIconText(hIco, hLbl, UiTheme.InkMuted, UiTheme.InkSecondary, 12, 12.0),
+            };
+            UiMotion.AttachSpring(chip, 1.035, 0.955);
+            chip.MouseEnter += (_, _) => { chip.Background = UiTheme.SurfaceChipHover; chip.BorderBrush = UiTheme.LineStrong; };
+            chip.MouseLeave += (_, _) => { chip.Background = Brushes.Transparent; chip.BorderBrush = UiTheme.LineBorder; };
+            chip.MouseLeftButtonUp += (_, _) => capAct();
+            _heroQuickChipsRow.Children.Add(chip);
+        }
+
+        // 「···」溢出收口按钮：把其余高阶神技优雅收纳进按需下拉，保持首页绝对干净
+        var moreChipsBtn = new Border
+        {
+            Width = 30,
+            Height = 30,
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(15),
+            Margin = new Thickness(4, 0, 4, 8),
+            VerticalAlignment = VerticalAlignment.Top,
+            Cursor = Cursors.Hand,
+            ToolTip = "展开更多快捷能力（导入会话 / 知识库 / 定时值守 / 回滚）",
+            Child = UiTheme.CreateVectorIcon("dots", UiTheme.InkMuted, 13),
+        };
+        UiMotion.AttachSpring(moreChipsBtn, 1.06, 0.94);
+        moreChipsBtn.MouseEnter += (_, _) => { moreChipsBtn.Background = UiTheme.SurfaceChipHover; moreChipsBtn.BorderBrush = UiTheme.LineStrong; };
+        moreChipsBtn.MouseLeave += (_, _) => { moreChipsBtn.Background = Brushes.Transparent; moreChipsBtn.BorderBrush = UiTheme.LineBorder; };
+        moreChipsBtn.MouseLeftButtonUp += (_, _) =>
+        {
+            var cm = new ContextMenu();
+            MenuItem AddM(string hdr, Action act)
+            {
+                var mi = new MenuItem { Header = hdr, Foreground = UiTheme.InkPrimary };
+                mi.Click += (_, _) => act();
+                return mi;
+            }
+            cm.Items.Add(AddM("导入其他 AI 会话（Codex / Claude / DSH）…", OpenSessionImportDialog));
+            cm.Items.Add(AddM("扩展工具、技能与本地知识库…", () => OpenExtensionsCenter("knowledge")));
+            cm.Items.Add(AddM("定时自动化与文件夹值守…", OpenAutomationCenter));
+            cm.Items.Add(AddM("文件修改 Diff 与一键回滚…", () => OpenSafetyCenter("diff")));
+            cm.Items.Add(new Separator());
+            cm.Items.Add(AddM("打开新手引导与接入 AI 大脑…", () => OpenOnboardingWizard(0)));
+            cm.PlacementTarget = moreChipsBtn;
+            cm.Placement = PlacementMode.Bottom;
+            cm.IsOpen = true;
+        };
+        _heroQuickChipsRow.Children.Add(moreChipsBtn);
+        composeOuter.Children.Add(_heroQuickChipsRow);
+
         // 保持底部视觉纯净：隐藏冗余快捷键提示条，保留字段供状态追踪
         _scopeFootText = new TextBlock { Text = "", Visibility = Visibility.Collapsed };
         composeOuter.Children.Add(_scopeFootText);
 
         Grid.SetRow(composeOuter, 3);
         stageGrid.Children.Add(composeOuter);
+
+        // 底部单行极淡动态微贴士（借鉴 Croli WelcomePanel Tips：零干扰教新用户发现神技，点击切换下一条，开聊后自动隐身）
+        _heroTipText = new TextBlock
+        {
+            Text = HeroMicroTips[0],
+            FontSize = 11.4,
+            Foreground = UiTheme.InkMuted,
+            Opacity = 0.76,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        _heroTipHost = new Border
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(24, 0, 24, 18),
+            Padding = new Thickness(10, 4, 10, 4),
+            CornerRadius = new CornerRadius(8),
+            Cursor = Cursors.Hand,
+            ToolTip = "点击查看下一条使用小贴士",
+            Visibility = Visibility.Collapsed,
+            Child = _heroTipText,
+        };
+        _heroTipHost.MouseEnter += (_, _) => _heroTipText.Opacity = 1.0;
+        _heroTipHost.MouseLeave += (_, _) => _heroTipText.Opacity = 0.76;
+        _heroTipHost.MouseLeftButtonUp += (_, _) =>
+        {
+            _heroTipIndex = (_heroTipIndex + 1) % HeroMicroTips.Length;
+            _heroTipText.Text = HeroMicroTips[_heroTipIndex];
+            UiMotion.SlideFadeIn(_heroTipText, fromY: 4, durationMs: 160);
+        };
+        Grid.SetRow(_heroTipHost, 4);
+        stageGrid.Children.Add(_heroTipHost);
 
         // 一体化左右分屏主舞台：左侧永远是主页面 Bot 对话，右侧按需展开或自动联动展开 7×24 云电脑画布
         _splitStageGrid = new Grid();
@@ -1665,18 +1819,33 @@ public sealed class MainWindow : Window
         Grid.SetColumn(stageGrid, 0);
         _splitStageGrid.Children.Add(stageGrid);
 
+        // 1px 建筑级极细分隔线（保留 5px 易拖热区，彻底告别传统 5px 粗灰条）
+        var splitterTpl = new ControlTemplate(typeof(GridSplitter));
+        var spHit = new FrameworkElementFactory(typeof(Grid));
+        spHit.SetValue(Panel.BackgroundProperty, Brushes.Transparent);
+        var spLine = new FrameworkElementFactory(typeof(Border));
+        spLine.Name = "line";
+        spLine.SetValue(FrameworkElement.WidthProperty, 1.0);
+        spLine.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        spLine.SetValue(Border.BackgroundProperty, UiTheme.Dyn("UiTheme.LineBorder"));
+        spHit.AppendChild(spLine);
+        splitterTpl.VisualTree = spHit;
+        var spHover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
+        spHover.Setters.Add(new Setter(Border.BackgroundProperty, UiTheme.Dyn("UiTheme.LineStrong"), "line"));
+        spHover.Setters.Add(new Setter(FrameworkElement.WidthProperty, 2.0, "line"));
+        splitterTpl.Triggers.Add(spHover);
+
         _cloudPcSplitter = new GridSplitter
         {
             Width = 5,
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Stretch,
-            Background = UiTheme.BrushHex("#171B26"),
+            Background = Brushes.Transparent,
+            Template = splitterTpl,
             Cursor = Cursors.SizeWE,
             Visibility = Visibility.Collapsed,
             ToolTip = "左右拖动调节聊天区与云电脑画布比例",
         };
-        _cloudPcSplitter.MouseEnter += (_, _) => _cloudPcSplitter.Background = UiTheme.BrushHex("#4F46E5");
-        _cloudPcSplitter.MouseLeave += (_, _) => _cloudPcSplitter.Background = UiTheme.BrushHex("#171B26");
         Grid.SetColumn(_cloudPcSplitter, 1);
         _splitStageGrid.Children.Add(_cloudPcSplitter);
 
@@ -1746,8 +1915,8 @@ public sealed class MainWindow : Window
 
         _toastCard = new Border
         {
-            Background = UiTheme.BrushHex("#F5121822"),
-            BorderBrush = UiTheme.BrushHex("#2B4666"),
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.PopupBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(12, 8, 12, 8),
@@ -1755,7 +1924,7 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Top,
             Margin = new Thickness(24, 96, 24, 0),
             Visibility = Visibility.Collapsed,
-            Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 6, Opacity = 0.62, Color = Color.FromRgb(2, 5, 16) },
+            Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 6, Opacity = 0.24, Color = Colors.Black },
             Child = toastDock,
         };
         Panel.SetZIndex(_toastCard, 90);
@@ -1764,12 +1933,12 @@ public sealed class MainWindow : Window
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4600) };
         _toastTimer.Tick += (_, _) => HideNoticeToast();
 
-        // Luminous Spatial Glass Drag-and-Drop Overlay
+        // Drag-and-Drop Overlay（统一中性浮层规范，深浅双模自适应）
         _dropOverlay = new Border
         {
-            Background = new SolidColorBrush(Color.FromArgb(204, 10, 16, 38)),
-            BorderBrush = UiTheme.Lagoon,
-            BorderThickness = new Thickness(2),
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.LineStrong,
+            BorderThickness = new Thickness(1.5),
             CornerRadius = new CornerRadius(20),
             Margin = new Thickness(14),
             Visibility = Visibility.Collapsed,
@@ -1836,16 +2005,16 @@ public sealed class MainWindow : Window
         rootGrid.Children.Add(stageHost);
 
         // =====================================================================
-        // COLUMN 3: Floating Spatial Glass Slide-In Right Drawer
+        // COLUMN 3: 极简统一右侧抽屉（与主工作区 100% 同一视觉体系）
         // =====================================================================
         _rightDrawer = new Border
         {
-            Background = SpatialGlass.IslandSurface(216, 190),
-            BorderBrush = SpatialGlass.GlassRimBrush(62, 16),
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.PopupBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(20),
+            CornerRadius = new CornerRadius(16),
             Margin = new Thickness(0, 10, 10, 10),
-            Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 6, Opacity = 0.42, Color = Color.FromRgb(3, 6, 18) },
+            Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 4, Opacity = UiTheme.IsLightTheme ? 0.12 : 0.36, Color = Colors.Black },
             Visibility = Visibility.Collapsed,
         };
         var drawerDock = new DockPanel { Margin = new Thickness(16, 12, 16, 14) };
@@ -1879,7 +2048,8 @@ public sealed class MainWindow : Window
         rootGrid.Children.Add(_rightDrawer);
 
         var appShellGrid = new Grid();
-        appShellGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) }); // 顶栏：简体中文极简菜单栏 + 窗口按钮
+        _topBarRowDef = new RowDefinition { Height = new GridLength(30) };
+        appShellGrid.RowDefinitions.Add(_topBarRowDef); // 顶栏：极轻菜单条 / 小窗精简栏 + 窗口按钮
         appShellGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // 主工作区
         Grid.SetRow(topMenuBar, 0);
         Grid.SetRow(rootGrid, 1);
@@ -2058,7 +2228,7 @@ public sealed class MainWindow : Window
         tpl.VisualTree = bd;
 
         var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Border.BackgroundProperty, UiTheme.PineActive, "b"));
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, UiTheme.Dyn("UiTheme.PineActive"), "b"));
         tpl.Triggers.Add(hover);
         btn.Template = tpl;
         btn.Click += (_, _) => onClick();
@@ -2091,7 +2261,7 @@ public sealed class MainWindow : Window
         tpl.VisualTree = bd;
 
         var hov = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hov.Setters.Add(new Setter(Border.BackgroundProperty, isClose ? UiTheme.BrushHex("#BE123C") : UiTheme.CardHover, "c"));
+        hov.Setters.Add(new Setter(Border.BackgroundProperty, isClose ? UiTheme.BrushHex("#BE123C") : UiTheme.Dyn("UiTheme.CardHover"), "c"));
         if (isClose) hov.Setters.Add(new Setter(Control.ForegroundProperty, Brushes.White));
         tpl.Triggers.Add(hov);
         btn.Template = tpl;
@@ -2101,48 +2271,22 @@ public sealed class MainWindow : Window
 
     private Border BuildStarryHubCard(Action closeAction)
     {
-        var cardBg = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(1, 1),
-            GradientStops =
-            {
-                new GradientStop(Color.FromArgb(248, 12, 18, 42), 0.0),
-                new GradientStop(Color.FromArgb(248, 18, 26, 58), 0.55),
-                new GradientStop(Color.FromArgb(248, 23, 31, 70), 1.0),
-            },
-        };
-        cardBg.Freeze();
-
-        var rimBrush = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(0.25, 1),
-            GradientStops =
-            {
-                new GradientStop(Color.FromArgb(196, 134, 152, 255), 0.0),
-                new GradientStop(Color.FromArgb(128, 72, 94, 174), 0.55),
-                new GradientStop(Color.FromArgb(95, 52, 70, 140), 1.0),
-            },
-        };
-        rimBrush.Freeze();
-
         var card = new Border
         {
             Width = 364,
             Margin = new Thickness(12),
-            Background = cardBg,
-            BorderBrush = rimBrush,
-            BorderThickness = new Thickness(1.1),
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.PopupBorder,
+            BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(18),
             Padding = new Thickness(12),
             Effect = new DropShadowEffect
             {
-                BlurRadius = 26,
-                ShadowDepth = 8,
+                BlurRadius = 24,
+                ShadowDepth = 6,
                 Direction = 270,
-                Opacity = 0.72,
-                Color = Color.FromRgb(2, 4, 14),
+                Opacity = UiTheme.IsLightTheme ? 0.14 : 0.46,
+                Color = Colors.Black,
             },
         };
 
@@ -2155,18 +2299,20 @@ public sealed class MainWindow : Window
             Width = 30,
             Height = 30,
             CornerRadius = new CornerRadius(9),
-            Background = UiTheme.NebulaGradient,
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
             Margin = new Thickness(0, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center,
-            Child = UiTheme.CreateVectorIcon("sparkles", Brushes.White, 15),
+            Child = UiTheme.CreateVectorIcon("sparkles", UiTheme.InkPrimary, 14.5),
         };
         DockPanel.SetDock(headCrest, Dock.Left);
         headDock.Children.Add(headCrest);
 
         var keycap = new Border
         {
-            Background = UiTheme.BrushHex("#0D0F14"),
-            BorderBrush = UiTheme.BrushHex("#28364A"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(7, 2.5, 7, 2.5),
@@ -2176,7 +2322,7 @@ public sealed class MainWindow : Window
                 Text = "Ctrl+K",
                 FontFamily = UiTheme.MonoFont,
                 FontSize = 10.4,
-                Foreground = UiTheme.BrushHex("#BAE6FD"),
+                Foreground = UiTheme.InkSecondary,
             },
         };
         DockPanel.SetDock(keycap, Dock.Right);
@@ -2201,20 +2347,22 @@ public sealed class MainWindow : Window
         headDock.Children.Add(titleStack);
         root.Children.Add(headDock);
 
-        // 2. 2×3 空间玻璃快捷指令磁贴
+        // 2. 2×3 极简中性快捷指令磁贴
         var grid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 2 };
 
-        Border MakeTile(string iconKey, Brush tileBg, Brush iconBrush, string title, string sub, Action onTap, out TextBlock subTb)
+        Border MakeTile(string iconKey, string title, string sub, Action onTap, out TextBlock subTb)
         {
             var iconBox = new Border
             {
                 Width = 26,
                 Height = 26,
                 CornerRadius = new CornerRadius(8),
-                Background = tileBg,
+                Background = UiTheme.CardWhite,
+                BorderBrush = UiTheme.LineBorder,
+                BorderThickness = new Thickness(1),
                 Margin = new Thickness(0, 0, 8, 0),
                 VerticalAlignment = VerticalAlignment.Center,
-                Child = UiTheme.CreateVectorIcon(iconKey, iconBrush, 13),
+                Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkPrimary, 12.5),
             };
             var txtStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
             txtStack.Children.Add(new TextBlock
@@ -2241,8 +2389,8 @@ public sealed class MainWindow : Window
 
             var tile = new Border
             {
-                Background = new SolidColorBrush(Color.FromArgb(128, 13, 20, 48)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(60, 118, 140, 232)),
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(9, 8, 9, 8),
@@ -2252,14 +2400,14 @@ public sealed class MainWindow : Window
             };
             tile.MouseEnter += (_, _) =>
             {
-                tile.Background = UiTheme.BrushHex("#1E212C");
-                tile.BorderBrush = UiTheme.BrushHex("#4E66C2");
+                tile.Background = UiTheme.CardHover;
+                tile.BorderBrush = UiTheme.LineStrong;
             };
             tile.MouseLeave += (_, _) =>
             {
                 bool activeCu = ReferenceEquals(tile, _hubCuTile) && _computerUseEnabled;
-                tile.Background = activeCu ? UiTheme.BrushHex("#1C1B29") : new SolidColorBrush(Color.FromArgb(128, 13, 20, 48));
-                tile.BorderBrush = activeCu ? UiTheme.BrushHex("#7B6BFF") : new SolidColorBrush(Color.FromArgb(60, 118, 140, 232));
+                tile.Background = activeCu ? UiTheme.CardHover : UiTheme.CardSoft;
+                tile.BorderBrush = activeCu ? UiTheme.LineStrong : UiTheme.LineBorder;
             };
             tile.MouseLeftButtonUp += (_, e) =>
             {
@@ -2270,7 +2418,7 @@ public sealed class MainWindow : Window
         }
 
         grid.Children.Add(MakeTile(
-            "plus", UiTheme.BrushHex("#131E2B"), UiTheme.Lagoon,
+            "plus",
             "开启新话题", "清空上下文另起新篇",
             async () =>
             {
@@ -2280,7 +2428,7 @@ public sealed class MainWindow : Window
             }, out _));
 
         grid.Children.Add(MakeTile(
-            "cpu", UiTheme.BrushHex("#1A1926"), UiTheme.BrushHex("#C4B5FD"),
+            "cpu",
             "配置官方 API", "选厂商填 Key 即用",
             () =>
             {
@@ -2289,7 +2437,7 @@ public sealed class MainWindow : Window
             }, out _));
 
         grid.Children.Add(MakeTile(
-            "sparkles", UiTheme.BrushHex("#131D2A"), UiTheme.BrushHex("#7DD3FC"),
+            "sparkles",
             "悬浮快问小窗", "置顶迷你窗随时发问",
             () =>
             {
@@ -2298,8 +2446,8 @@ public sealed class MainWindow : Window
             }, out _));
 
         grid.Children.Add(MakeTile(
-            "planet", UiTheme.BrushHex("#181B26"), UiTheme.BrushHex("#93C5FD"),
-            "变身桌面小宠", "3D 悬浮伴侣摸头互动",
+            "planet",
+            "变身桌面小宠", "桌面灵动悬浮小伴",
             () =>
             {
                 closeAction();
@@ -2307,7 +2455,7 @@ public sealed class MainWindow : Window
             }, out _));
 
         _hubCuTile = MakeTile(
-            "monitor", UiTheme.BrushHex("#1A1924"), UiTheme.BrushHex("#A5B4FC"),
+            "monitor",
             "电脑操控开关", _computerUseEnabled ? "已开启 · 点击关闭" : "未开启 · 点击解锁",
             () =>
             {
@@ -2322,7 +2470,7 @@ public sealed class MainWindow : Window
 
         string wsLeaf = string.IsNullOrEmpty(_workspacePath) ? "默认工作目录" : System.IO.Path.GetFileName(_workspacePath.TrimEnd('\\', '/'));
         grid.Children.Add(MakeTile(
-            "layers", UiTheme.BrushHex("#171A24"), UiTheme.BrushHex("#A5B4FC"),
+            "layers",
             "工作文件夹", wsLeaf,
             async () =>
             {
@@ -2332,46 +2480,33 @@ public sealed class MainWindow : Window
 
         root.Children.Add(grid);
 
-        // 3. 柔和渐隐分割线
-        var divGrad = new LinearGradientBrush
-        {
-            StartPoint = new Point(0, 0),
-            EndPoint = new Point(1, 0),
-            GradientStops =
-            {
-                new GradientStop(Color.FromArgb(0, 62, 83, 156), 0.0),
-                new GradientStop(Color.FromArgb(170, 62, 83, 156), 0.2),
-                new GradientStop(Color.FromArgb(170, 62, 83, 156), 0.8),
-                new GradientStop(Color.FromArgb(0, 62, 83, 156), 1.0),
-            },
-        };
-        divGrad.Freeze();
-        root.Children.Add(new Border { Height = 1, Margin = new Thickness(6, 9, 6, 8), Background = divGrad });
+        // 3. 极细中性分割线
+        root.Children.Add(new Border { Height = 1, Margin = new Thickness(4, 9, 4, 8), Background = UiTheme.LineBorder });
 
-        // 4. 底部三合一常驻入口（语音电话 / 记忆本 / 星海光速跃迁小彩蛋）
+        // 4. 底部三合一常驻入口
         var footGrid = new System.Windows.Controls.Primitives.UniformGrid { Columns = 3 };
 
-        Button MakeFootBtn(string iconKey, string label, Brush accent, Action onTap)
+        Button MakeFootBtn(string iconKey, string label, Action onTap)
         {
             var b = UiTheme.CreatePillButton("", quiet: true);
-            b.Content = UiTheme.CreateIconText(iconKey, label, accent, UiTheme.InkSecondary, 12, 11.4);
+            b.Content = UiTheme.CreateIconText(iconKey, label, UiTheme.InkSecondary, UiTheme.InkSecondary, 12, 11.4);
             b.Padding = new Thickness(6, 5.5, 6, 5.5);
             b.Margin = new Thickness(2, 0, 2, 0);
             b.Click += (_, _) => onTap();
             return b;
         }
 
-        footGrid.Children.Add(MakeFootBtn("phone", "语音通话", UiTheme.Lagoon, async () =>
+        footGrid.Children.Add(MakeFootBtn("phone", "语音通话", async () =>
         {
             closeAction();
             await OpenVoiceStudioAsync();
         }));
-        footGrid.Children.Add(MakeFootBtn("layers", "记忆本", UiTheme.BrushHex("#C4B5FD"), () =>
+        footGrid.Children.Add(MakeFootBtn("layers", "记忆本", () =>
         {
             closeAction();
             OpenMemoryBook();
         }));
-        footGrid.Children.Add(MakeFootBtn("sparkles", "星海跃迁", UiTheme.BrushHex("#7DD3FC"), () =>
+        footGrid.Children.Add(MakeFootBtn("sparkles", "星海跃迁", () =>
         {
             closeAction();
             _starfield.TriggerWarp(1.0);
@@ -2393,16 +2528,12 @@ public sealed class MainWindow : Window
         if (_hubCuSubText != null)
         {
             _hubCuSubText.Text = _computerUseEnabled ? "已开启 · 点击关闭" : "未开启 · 点击解锁";
-            _hubCuSubText.Foreground = _computerUseEnabled ? UiTheme.BrushHex("#C4B5FD") : UiTheme.InkMuted;
+            _hubCuSubText.Foreground = _computerUseEnabled ? UiTheme.Emerald : UiTheme.InkMuted;
         }
         if (_hubCuTile != null)
         {
-            _hubCuTile.Background = _computerUseEnabled
-                ? UiTheme.BrushHex("#1C1B29")
-                : new SolidColorBrush(Color.FromArgb(128, 13, 20, 48));
-            _hubCuTile.BorderBrush = _computerUseEnabled
-                ? UiTheme.BrushHex("#7B6BFF")
-                : new SolidColorBrush(Color.FromArgb(60, 118, 140, 232));
+            _hubCuTile.Background = _computerUseEnabled ? UiTheme.CardHover : UiTheme.CardSoft;
+            _hubCuTile.BorderBrush = _computerUseEnabled ? UiTheme.LineStrong : UiTheme.LineBorder;
         }
         if (_hubWsSubText != null)
         {
@@ -2479,20 +2610,20 @@ public sealed class MainWindow : Window
 
         var card = new Border
         {
-            Background = UiTheme.BrushHex("#FA131620"),
-            BorderBrush = UiTheme.BrushHex("#2E3448"),
+            Background = UiTheme.CardWhite,
+            BorderBrush = UiTheme.LineStrong,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(12, 11, 12, 10),
             Width = 316,
-            Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 6, Opacity = 0.58, Color = Colors.Black },
+            Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 6, Opacity = 0.28, Color = Colors.Black },
         };
         var root = new StackPanel();
 
         // 现代胶囊拨动开关工厂（统一用于工具与权限面板）
         (Border Row, Action SyncVisual) MakeSwitchRow(string iconKey, string title, string sub, Func<bool> getter, Action<bool> setter, Color accentColor)
         {
-            var trackBg = new SolidColorBrush(Color.FromRgb(0x22, 0x26, 0x36));
+            var trackBg = new SolidColorBrush(UiTheme.IsLightTheme ? Color.FromRgb(0xD4, 0xD4, 0xD4) : Color.FromRgb(0x2E, 0x2E, 0x2E));
             var knobTrans = new TranslateTransform(0, 0);
             var track = new Border
             {
@@ -2517,7 +2648,8 @@ public sealed class MainWindow : Window
             {
                 bool on = getter();
                 var dur = new Duration(TimeSpan.FromMilliseconds(160));
-                trackBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(on ? accentColor : Color.FromRgb(0x22, 0x26, 0x36), dur));
+                Color offCol = UiTheme.IsLightTheme ? Color.FromRgb(0xD4, 0xD4, 0xD4) : Color.FromRgb(0x2E, 0x2E, 0x2E);
+                trackBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(on ? accentColor : offCol, dur));
                 UiMotion.AnimateX(knobTrans, on ? 15.0 : 0.0, 160);
             }
 
@@ -2526,16 +2658,18 @@ public sealed class MainWindow : Window
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(9, 7.5, 9, 7.5),
                 Margin = new Thickness(0, 0, 0, 2),
+                Background = Brushes.Transparent,
                 Cursor = Cursors.Hand,
             };
-            UiMotion.AttachSmoothHover(row, Colors.Transparent, Color.FromRgb(0x1B, 0x1F, 0x2D));
+            row.MouseEnter += (_, _) => row.Background = UiTheme.CardHover;
+            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
             var dock = new DockPanel();
             var ico = new Border
             {
                 Width = 26,
                 Height = 26,
                 CornerRadius = new CornerRadius(7),
-                Background = UiTheme.BrushHex("#1A1E2B"),
+                Background = UiTheme.CardSoft,
                 Margin = new Thickness(0, 0, 9, 0),
                 VerticalAlignment = VerticalAlignment.Center,
                 Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkSecondary, 12.5),
@@ -2588,7 +2722,7 @@ public sealed class MainWindow : Window
         root.Children.Add(cuRow);
 
         // 2. 协作模式（4 枚紧凑胶囊，替代单独的模式按钮）
-        root.Children.Add(new Border { Height = 1, Background = UiTheme.BrushHex("#1E2230"), Margin = new Thickness(4, 6, 4, 7) });
+        root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(4, 6, 4, 7) });
         root.Children.Add(new TextBlock { Text = "协作模式", FontSize = 10.8, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkMuted, Margin = new Thickness(6, 0, 0, 5) });
 
         var modeGrid = new UniformGrid { Columns = 4, Margin = new Thickness(4, 0, 4, 2) };
@@ -2618,15 +2752,15 @@ public sealed class MainWindow : Window
             foreach (var (k, b) in modeBtns)
             {
                 bool act = k == ActiveMode;
-                b.Background = act ? UiTheme.BrushHex("#F4F4F6") : UiTheme.BrushHex("#181B26");
-                b.Foreground = act ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-                b.BorderBrush = act ? UiTheme.BrushHex("#F4F4F6") : UiTheme.LineBorder;
+                b.Background = act ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+                b.Foreground = act ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+                b.BorderBrush = act ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
             }
         });
         root.Children.Add(modeGrid);
 
         // 3. 隐私与本地目录权限
-        root.Children.Add(new Border { Height = 1, Background = UiTheme.BrushHex("#1E2230"), Margin = new Thickness(4, 7, 4, 7) });
+        root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(4, 7, 4, 7) });
         root.Children.Add(new TextBlock { Text = "隐私与目录权限", FontSize = 10.8, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkMuted, Margin = new Thickness(6, 0, 0, 4) });
 
         var (locRow, locSync) = MakeSwitchRow("shield", "离线本地模型", "断网仅使用本机推理引擎",
@@ -2644,7 +2778,7 @@ public sealed class MainWindow : Window
         root.Children.Add(editRow);
 
         // 4. 底部直达完整设置中心与工作目录
-        root.Children.Add(new Border { Height = 1, Background = UiTheme.BrushHex("#1E2230"), Margin = new Thickness(4, 6, 4, 6) });
+        root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(4, 6, 4, 6) });
         var footDock = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 0, 4, 0) };
         var wsLink = UiTheme.CreatePillButton("切换工作目录…", quiet: true);
         wsLink.FontSize = 11.2;
@@ -2825,13 +2959,13 @@ public sealed class MainWindow : Window
         };
         var card = new Border
         {
-            Background = UiTheme.BrushHex("#FA11131A"),
-            BorderBrush = UiTheme.BrushHex("#2B3040"),
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.PopupBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(10, 10, 10, 10),
             Width = 326,
-            Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 6, Opacity = 0.65, Color = Colors.Black },
+            Effect = new DropShadowEffect { BlurRadius = 22, ShadowDepth = 6, Opacity = 0.25, Color = Colors.Black },
         };
         var st = new StackPanel();
 
@@ -2850,7 +2984,7 @@ public sealed class MainWindow : Window
         var sep = new Border
         {
             Height = 1,
-            Background = UiTheme.BrushHex("#1F2432"),
+            Background = UiTheme.LineBorder,
             Margin = new Thickness(6, 5, 6, 8),
         };
 
@@ -2906,14 +3040,14 @@ public sealed class MainWindow : Window
         };
         var card = new Border
         {
-            Background = UiTheme.BrushHex("#F711131A"),
-            BorderBrush = UiTheme.BrushHex("#2A3044"),
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.PopupBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(14),
             Padding = new Thickness(14, 11, 14, 13),
             Width = 376,
             MaxHeight = 560,
-            Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 8, Opacity = 0.65, Color = Colors.Black },
+            Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 8, Opacity = 0.26, Color = Colors.Black },
         };
         var rootGrid = new Grid();
         rootGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -2922,7 +3056,7 @@ public sealed class MainWindow : Window
         // 精密分段 Tab 槽：默认直接显示「模型与思考」，点击零延迟切换并同步高亮
         var segTrack = new Border
         {
-            Background = UiTheme.BrushHex("#0B0D13"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9),
@@ -2972,9 +3106,9 @@ public sealed class MainWindow : Window
     {
         void StyleTab(Button btn, bool active)
         {
-            btn.Background = active ? UiTheme.BrushHex("#F4F4F6") : Brushes.Transparent;
-            btn.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-            btn.BorderBrush = active ? UiTheme.BrushHex("#F4F4F6") : Brushes.Transparent;
+            btn.Background = active ? UiTheme.PrimaryBtnBg : Brushes.Transparent;
+            btn.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+            btn.BorderBrush = active ? UiTheme.PrimaryBtnBg : Brushes.Transparent;
             btn.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
         StyleTab(_meterModelTabBtn, _meterShowModel);
@@ -3033,6 +3167,7 @@ public sealed class MainWindow : Window
         {
             RefreshPetMood();
             Pet.Show();
+            Pet.PlaySpringEntrance();
             Pet.Activate();
             Hide();
             return;
@@ -3048,19 +3183,33 @@ public sealed class MainWindow : Window
             Topmost = true;
             MinWidth = 380;
             MinHeight = 500;
-            Width = 432;
-            Height = 630;
+            Width = 424;
+            Height = 610;
             var area = SystemParameters.WorkArea;
-            Left = Math.Max(20, area.Right - Width - 28);
-            Top = Math.Max(20, area.Bottom - Height - 36);
+            Left = Math.Max(20, area.Right - Width - 26);
+            Top = Math.Max(20, area.Bottom - Height - 30);
 
             _railCol.Width = new GridLength(0);
             _sidebarCol.Width = new GridLength(0);
             SetDrawer("");
+            _topBarRowDef.Height = new GridLength(42);
+            _minWinBtn.Visibility = Visibility.Collapsed;
+            _maxWinBtn.Visibility = Visibility.Collapsed;
+            _sidebarToggleBtn.Visibility = Visibility.Collapsed;
             _stageRightActions.Visibility = Visibility.Collapsed;
             _compactTopBar.Visibility = Visibility.Visible;
             if (_topMenusPanel != null) _topMenusPanel.Visibility = Visibility.Collapsed;
-            _compactTitle.Text = $"✦ {_stageTitle.Text}";
+
+            string curRoleId = CurrentView.StartsWith("role:") ? CurrentView[5..] : "lead";
+            string curAvKey = CurrentView.StartsWith("group:") ? "group"
+                : CurrentView.StartsWith("role:") ? (FindRole(curRoleId)?["avatar"]?.GetValue<string>() ?? curRoleId)
+                : "lead";
+            _compactAvatarHost.Child = new AvatarControl(curAvKey, 22, roleId: curRoleId);
+            _compactTitle.Text = _stageTitle.Text;
+
+            ApplyStageHeroMode(_conversationRuns.Count == 0);
+            if (_conversationRuns.Count == 0) RenderMessages(animateStage: false, scrollToBottom: false);
+            UiMotion.SpringPopIn(_outerFrame, fromScale: 0.92, fromY: 16.0, stiffness: 450.0, damping: 29.0);
         }
         else // "main"
         {
@@ -3073,10 +3222,18 @@ public sealed class MainWindow : Window
             Height = _savedMainBounds.Height;
 
             _railCol.Width = new GridLength(0);
-            _sidebarCol.Width = new GridLength(_sidebarVisible ? 252 : 0);
+            _sidebarCol.Width = new GridLength(_sidebarVisible ? 216 : 0);
+            _topBarRowDef.Height = new GridLength(30);
+            _minWinBtn.Visibility = Visibility.Visible;
+            _maxWinBtn.Visibility = Visibility.Visible;
+            _sidebarToggleBtn.Visibility = Visibility.Visible;
             _stageRightActions.Visibility = Visibility.Visible;
             _compactTopBar.Visibility = Visibility.Collapsed;
             if (_topMenusPanel != null) _topMenusPanel.Visibility = Visibility.Visible;
+
+            ApplyStageHeroMode(_conversationRuns.Count == 0);
+            if (_conversationRuns.Count == 0) RenderMessages(animateStage: false, scrollToBottom: false);
+            UiMotion.SpringPopIn(_outerFrame, fromScale: 0.985, fromY: 6.0, stiffness: 480.0, damping: 32.0);
         }
         _promptInput.Focus();
     }
@@ -3198,6 +3355,12 @@ public sealed class MainWindow : Window
         else OpenCloudPcView();
     }
 
+    internal void PreviewCloudPcForTest(string? imagePath, string activeWindow, string[]? windows, bool takeover)
+    {
+        OpenCloudPcView();
+        _cloudPcView.ApplyPreviewForTest(imagePath, activeWindow, windows, takeover);
+    }
+
     public void OpenCloudPcView()
     {
         if (ShellMode != "main") SetShellMode("main");
@@ -3236,21 +3399,28 @@ public sealed class MainWindow : Window
 
     private void UpdateCloudPcEntryVisuals()
     {
+        // 与「语音」「产物」保持完全统一的克制无框风格，在线时仅以 5px 精致状态圆点轻柔示意，彻底告别突兀大绿框
         if (_cloudPcMode)
         {
-            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "收起电脑", UiTheme.Emerald, UiTheme.Emerald, 12.5, 11.8, FontWeights.SemiBold);
-            _cloudPcTopBtn.Background = UiTheme.BrushHex("#122B22");
-            _cloudPcTopBtn.BorderBrush = UiTheme.BrushHex("#28785C");
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(new Ellipse { Width = 5.5, Height = 5.5, Fill = UiTheme.Emerald, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(UiTheme.CreateIconText("monitor", "收起电脑", UiTheme.InkPrimary, UiTheme.InkPrimary, 12.2, 11.6, FontWeights.Medium));
+            _cloudPcTopBtn.Content = row;
+            _cloudPcTopBtn.Background = UiTheme.CardHover;
+            _cloudPcTopBtn.BorderBrush = Brushes.Transparent;
         }
         else if (_cloudPcOnline)
         {
-            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.Emerald, UiTheme.Emerald, 12.5, 11.8, FontWeights.SemiBold);
-            _cloudPcTopBtn.Background = UiTheme.BrushHex("#10221C");
-            _cloudPcTopBtn.BorderBrush = UiTheme.BrushHex("#1F5A46");
+            var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            row.Children.Add(new Ellipse { Width = 5.5, Height = 5.5, Fill = UiTheme.Emerald, Margin = new Thickness(0, 0, 6, 0), VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.2, 11.6));
+            _cloudPcTopBtn.Content = row;
+            _cloudPcTopBtn.Background = Brushes.Transparent;
+            _cloudPcTopBtn.BorderBrush = Brushes.Transparent;
         }
         else
         {
-            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.5, 11.8);
+            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
             _cloudPcTopBtn.Background = Brushes.Transparent;
             _cloudPcTopBtn.BorderBrush = Brushes.Transparent;
         }
@@ -3409,32 +3579,33 @@ public sealed class MainWindow : Window
         _currentSessionsList = sessions;
         _sessionListStack.Children.Clear();
         bool currentLocalOnly = false;
-        string currentBtnLabel = "1 · 最初的会话  ▾";
+        string currentBtnLabel = "新会话 ▾";
         int total = sessions.Count;
 
         for (int i = 0; i < total; i++)
         {
             if (sessions[i] is not JsonObject s) continue;
             string sid = s["id"]?.GetValue<string>() ?? "main";
-            string title = s["title"]?.GetValue<string>() ?? "会话";
+            string title = s["title"]?.GetValue<string>() ?? "新会话";
             bool loc = s["local_only"]?.GetValue<bool>() ?? false;
             bool selected = sid == CurrentSession;
-            string itemLabel = $"{total - i} · {(loc ? "🔒 仅本地 · " : "")}{title}";
+            string cleanTitle = $"{(loc ? "仅本地 · " : "")}{title}";
+            string itemLabel = cleanTitle;
 
             if (selected)
             {
                 currentLocalOnly = loc;
-                string shortLabel = itemLabel.Length > 22 ? itemLabel[..22] + "…" : itemLabel;
-                currentBtnLabel = $"{shortLabel}  ▾";
+                string shortLabel = cleanTitle.Length > 20 ? cleanTitle[..20] + "…" : cleanTitle;
+                currentBtnLabel = $"{shortLabel} ▾";
             }
 
             var rowBorder = new Border
             {
-                Background = selected ? UiTheme.BrushHex("#1D1E2C") : Brushes.Transparent,
-                BorderBrush = selected ? UiTheme.Spruce : Brushes.Transparent,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(10, 6, 6, 6),
+                Background = selected ? UiTheme.CardHover : Brushes.Transparent,
+                BorderBrush = Brushes.Transparent,
+                BorderThickness = new Thickness(0),
+                CornerRadius = new CornerRadius(8),
+                Padding = new Thickness(10, 6.5, 6, 6.5),
                 Margin = new Thickness(0, 1, 0, 1),
                 Cursor = Cursors.Hand,
             };
@@ -3522,7 +3693,7 @@ public sealed class MainWindow : Window
 
         if (CurrentView == "machine")
         {
-            _headerAvatarHost.Child = new AvatarControl("builder", 30);
+            _headerAvatarHost.Child = new AvatarControl("builder", 32);
             _stageTitle.Text = "本机工作目录操作";
             _stageSubtitle.Text = string.IsNullOrEmpty(_workspacePath) ? "未选择目录" : _workspacePath;
             _stageSubtitle.Visibility = Visibility.Visible;
@@ -3542,7 +3713,7 @@ public sealed class MainWindow : Window
         if (CurrentView.StartsWith("group:"))
         {
             var grp = FindGroup(CurrentView[6..]);
-            _headerAvatarHost.Child = new AvatarControl("group", 30);
+            _headerAvatarHost.Child = new AvatarControl("group", 32);
             _stageTitle.Text = grp?["name"]?.GetValue<string>() ?? "星团群聊";
             var memArr = grp?["members"]?.AsArray() ?? new JsonArray();
             _stageSubtitle.Text = $"群聊 · {memArr.Count} 位成员";
@@ -3585,7 +3756,7 @@ public sealed class MainWindow : Window
         {
             string rid = CurrentView.StartsWith("role:") ? CurrentView[5..] : "lead";
             var rObj = FindRole(rid);
-            _headerAvatarHost.Child = new AvatarControl(rObj?["avatar"]?.GetValue<string>() ?? rid, 30);
+            _headerAvatarHost.Child = new AvatarControl(rObj?["avatar"]?.GetValue<string>() ?? rid, 32, roleId: rid);
             _stageTitle.Text = rObj?["name"]?.GetValue<string>() ?? rid;
             string rawDesc = rObj?["description"]?.GetValue<string>() ?? "";
             _stageSubtitle.Text = FriendlyPartnerDesc(rid, rawDesc);
@@ -3597,7 +3768,15 @@ public sealed class MainWindow : Window
             _teamGroupBtn.Visibility = rid == "lead" ? Visibility.Visible : Visibility.Collapsed;
         }
 
-        if (ShellMode == "compact") _compactTitle.Text = $"✦ {_stageTitle.Text}";
+        if (ShellMode == "compact")
+        {
+            string curRoleId = CurrentView.StartsWith("role:") ? CurrentView[5..] : "lead";
+            string curAvKey = CurrentView.StartsWith("group:") ? "group"
+                : CurrentView.StartsWith("role:") ? (FindRole(curRoleId)?["avatar"]?.GetValue<string>() ?? curRoleId)
+                : "lead";
+            _compactAvatarHost.Child = new AvatarControl(curAvKey, 22, roleId: curRoleId);
+            _compactTitle.Text = _stageTitle.Text;
+        }
     }
 
     private static string FriendlyPartnerDesc(string roleId, string fallback)
@@ -3664,8 +3843,8 @@ public sealed class MainWindow : Window
             };
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(UiTheme.CreateVectorIcon(iconKey, fg, 11));
-            row.Children.Add(new TextBlock { Text = label, FontSize = 11.2, FontWeight = FontWeights.Medium, Foreground = fg, Margin = new Thickness(4.5, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center });
-            row.Children.Add(new TextBlock { Text = "×", FontSize = 11.5, Foreground = fg, Opacity = 0.72, VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = label, FontSize = 11.2, FontWeight = FontWeights.Medium, Foreground = UiTheme.InkPrimary, Margin = new Thickness(4.5, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center });
+            row.Children.Add(new TextBlock { Text = "×", FontSize = 11.5, Foreground = UiTheme.InkMuted, VerticalAlignment = VerticalAlignment.Center });
             pill.Child = row;
             pill.MouseLeftButtonUp += (_, _) => { onClear(); UpdateScopeUi(); };
             _activeCapsRow.Children.Add(pill);
@@ -3673,15 +3852,15 @@ public sealed class MainWindow : Window
 
         if (!isMachine)
         {
-            if (webOn) AddActiveChip("globe", "联网", UiTheme.LagoonSoft, UiTheme.BrushHex("#243C5E"), UiTheme.Lagoon, () => _webSearchEnabled = false);
-            if (_computerUseEnabled) AddActiveChip("monitor", "电脑操控", UiTheme.AmberSoft, UiTheme.AmberBorder, UiTheme.AmberText, () => _computerUseEnabled = false);
+            if (webOn) AddActiveChip("globe", "联网", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.InkPrimary, () => _webSearchEnabled = false);
+            if (_computerUseEnabled) AddActiveChip("monitor", "电脑操控", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.AmberText, () => _computerUseEnabled = false);
             if (isSingleRole && ActiveMode != "chat")
             {
                 string mLbl = ActiveMode == "fanout" ? "并行" : (ActiveMode == "dispatch" ? "指定" : "协同");
-                AddActiveChip("sparkles", mLbl, UiTheme.SpruceSoft, UiTheme.BrushHex("#383E6B"), UiTheme.BrushHex("#A5B4FC"), () => ActiveMode = "chat");
+                AddActiveChip("sparkles", mLbl, UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.InkPrimary, () => ActiveMode = "chat");
             }
-            if (locMod) AddActiveChip("shield", "离线本地", UiTheme.EmeraldSoft, UiTheme.BrushHex("#1D4B3B"), UiTheme.Emerald, () => _localModelCheck.IsChecked = false);
-            else if (allowEdit) AddActiveChip("folder", "可编辑目录", UiTheme.SpruceSoft, UiTheme.BrushHex("#383E6B"), UiTheme.BrushHex("#A5B4FC"), () => _allowEditsCheck.IsChecked = false);
+            if (locMod) AddActiveChip("shield", "离线本地", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.Emerald, () => _localModelCheck.IsChecked = false);
+            else if (allowEdit) AddActiveChip("folder", "可编辑目录", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.InkPrimary, () => _allowEditsCheck.IsChecked = false);
         }
 
         int activeCount = _activeCapsRow.Children.Count;
@@ -3698,7 +3877,7 @@ public sealed class MainWindow : Window
             ? (machOp == "powershell" ? "输入要运行的命令（Ctrl+Enter 执行）…" : machOp == "write" ? "输入要写入文件的内容（Ctrl+Enter 执行）…" : "点右侧直接查看文件夹…")
             : _computerUseEnabled
                 ? $"电脑操控已开启，直接向「{_stageTitle.Text}」描述目标…"
-                : $"向「{_stageTitle.Text}」提问或下达任务…";
+                : $"给{_stageTitle.Text}发消息，或按 Ctrl+K 呼出全部工具…";
 
         _scopeFootText.Text = "";
         UpdateSendEnabled();
@@ -3769,14 +3948,19 @@ public sealed class MainWindow : Window
     // =====================================================================
     private void UpdateDirectoryTabs()
     {
-        _tabPrivateBtn.Background = _directoryTab == "private" ? UiTheme.BrushHex("#232735") : Brushes.Transparent;
+        _tabPrivateBtn.Background = _directoryTab == "private" ? UiTheme.CardHover : Brushes.Transparent;
         _tabPrivateBtn.Foreground = _directoryTab == "private" ? UiTheme.InkPrimary : UiTheme.InkMuted;
-        _tabGroupsBtn.Background = _directoryTab == "groups" ? UiTheme.BrushHex("#232735") : Brushes.Transparent;
+        _tabGroupsBtn.Background = _directoryTab == "groups" ? UiTheme.CardHover : Brushes.Transparent;
         _tabGroupsBtn.Foreground = _directoryTab == "groups" ? UiTheme.InkPrimary : UiTheme.InkMuted;
     }
 
     private void RenderContacts()
     {
+        if (_sidebarTabsDock != null)
+        {
+            _sidebarTabsDock.Visibility = _groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            if (_groups.Count == 0 && _directoryTab == "groups") _directoryTab = "private";
+        }
         string q = _searchBox.Text.Trim().ToLowerInvariant();
         _contactsList.Children.Clear();
 
@@ -3822,48 +4006,122 @@ public sealed class MainWindow : Window
             {
                 bool showAllSpecs = _teamSectionExpanded || !string.IsNullOrEmpty(q);
 
-                // 可折叠「专业团队」抽屉头（带微缩头像群预览 + 数量 + 展开箭头）
+                // 可折叠「专业团队」抽屉头（收起时微缩陶瓷色点预告，展开时自带一键配色小钮）
                 var drawerHead = new Border
                 {
                     Background = Brushes.Transparent,
                     CornerRadius = new CornerRadius(9),
-                    Padding = new Thickness(9, 7, 9, 7),
+                    Padding = new Thickness(9, 7, 7, 7),
                     Margin = new Thickness(0, 4, 0, showAllSpecs ? 4 : 2),
                     Cursor = Cursors.Hand,
                     ToolTip = showAllSpecs ? "点击收起专业团队成员" : "点击展开全部专业团队成员",
                 };
-                drawerHead.MouseEnter += (_, _) => drawerHead.Background = UiTheme.BrushHex("#141722");
+                drawerHead.MouseEnter += (_, _) => drawerHead.Background = UiTheme.CardHover;
                 drawerHead.MouseLeave += (_, _) => drawerHead.Background = Brushes.Transparent;
 
                 var dhDock = new DockPanel();
                 var rightMeta = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-                // 3 颗小色点作为团队成员微缩预览
-                var dotColors = new[] { "#60A5FA", "#34D399", "#C084FC" };
-                for (int di = 0; di < Math.Min(3, visibleSpecs.Count); di++)
+
+                if (!showAllSpecs && AvatarAppearanceStore.PaletteMode != "mono")
                 {
-                    rightMeta.Children.Add(new Ellipse
+                    // 收起态：3 颗极克制 5.5px 陶瓷色微缩圆点，一眼感知多彩专业团队
+                    var previewDots = new StackPanel
                     {
-                        Width = 6.5,
-                        Height = 6.5,
-                        Fill = UiTheme.BrushHex(dotColors[di]),
-                        Stroke = UiTheme.LinenSidebar,
-                        StrokeThickness = 1,
-                        Margin = new Thickness(di == 0 ? 0 : -2, 0, 0, 0),
+                        Orientation = Orientation.Horizontal,
                         VerticalAlignment = VerticalAlignment.Center,
-                    });
+                        Margin = new Thickness(0, 0, 6, 0),
+                    };
+                    foreach (string dotHex in new[] { "#4888D8", "#2BA283", "#E47C3E" })
+                    {
+                        previewDots.Children.Add(new Ellipse
+                        {
+                            Width = 5.5,
+                            Height = 5.5,
+                            Fill = UiTheme.BrushHex(dotHex),
+                            Margin = new Thickness(0, 0, 2.5, 0),
+                            Opacity = 0.88,
+                        });
+                    }
+                    rightMeta.Children.Add(previewDots);
                 }
+                else if (showAllSpecs)
+                {
+                    // 展开态：一键配色按钮（切换陶瓷多彩 / 极简黑白 / 自定义当前助手颜色与造型）
+                    var paletteBtn = new Border
+                    {
+                        Width = 22,
+                        Height = 22,
+                        CornerRadius = new CornerRadius(6),
+                        Background = Brushes.Transparent,
+                        Margin = new Thickness(0, 0, 4, 0),
+                        VerticalAlignment = VerticalAlignment.Center,
+                        Cursor = Cursors.Hand,
+                        ToolTip = "自定义小伴颜色与全员配色风格",
+                        Child = UiTheme.CreateVectorIcon("palette", UiTheme.InkMuted, 11.8),
+                    };
+                    paletteBtn.MouseEnter += (_, _) => paletteBtn.Background = UiTheme.CardSoft;
+                    paletteBtn.MouseLeave += (_, _) => paletteBtn.Background = Brushes.Transparent;
+                    paletteBtn.MouseLeftButtonUp += (_, pe) =>
+                    {
+                        pe.Handled = true;
+                        var pcm = new ContextMenu
+                        {
+                            Background = UiTheme.PopupBg,
+                            Foreground = UiTheme.InkPrimary,
+                            BorderBrush = UiTheme.PopupBorder,
+                        };
+                        bool isMono = AvatarAppearanceStore.PaletteMode == "mono";
+                        var miCeramic = new MenuItem
+                        {
+                            Header = (isMono ? "   " : "✓ ") + "陶瓷多彩（2026 默认）",
+                            Foreground = UiTheme.InkPrimary,
+                        };
+                        miCeramic.Click += (_, _) => { AvatarAppearanceStore.SetPaletteMode("ceramic"); RenderContacts(); };
+                        var miMono = new MenuItem
+                        {
+                            Header = (isMono ? "✓ " : "   ") + "极简黑白雕塑",
+                            Foreground = UiTheme.InkPrimary,
+                        };
+                        miMono.Click += (_, _) => { AvatarAppearanceStore.SetPaletteMode("mono"); RenderContacts(); };
+                        var miCustomCur = new MenuItem
+                        {
+                            Header = "自定义当前助手颜色与造型…",
+                            Foreground = UiTheme.InkPrimary,
+                        };
+                        miCustomCur.Click += (_, _) =>
+                        {
+                            string curRid = CurrentView.StartsWith("role:") ? CurrentView[5..] : "lead";
+                            OpenAvatarCustomizer(curRid);
+                        };
+                        var miResetAll = new MenuItem
+                        {
+                            Header = "全部恢复默认多彩",
+                            Foreground = UiTheme.InkMuted,
+                        };
+                        miResetAll.Click += (_, _) => { AvatarAppearanceStore.ResetAllOverrides(); RenderContacts(); };
+                        pcm.Items.Add(miCeramic);
+                        pcm.Items.Add(miMono);
+                        pcm.Items.Add(new Separator());
+                        pcm.Items.Add(miCustomCur);
+                        pcm.Items.Add(miResetAll);
+                        pcm.PlacementTarget = paletteBtn;
+                        pcm.IsOpen = true;
+                    };
+                    rightMeta.Children.Add(paletteBtn);
+                }
+
                 rightMeta.Children.Add(new TextBlock
                 {
                     Text = $"{visibleSpecs.Count}",
                     FontSize = 10.6,
                     Foreground = UiTheme.InkMuted,
-                    Margin = new Thickness(6, 0, 5, 0),
+                    Margin = new Thickness(0, 0, 5, 0),
                     VerticalAlignment = VerticalAlignment.Center,
                 });
                 rightMeta.Children.Add(new TextBlock
                 {
                     Text = showAllSpecs ? "▾" : "▸",
-                    FontSize = 11.5,
+                    FontSize = 11.2,
                     Foreground = UiTheme.InkMuted,
                     VerticalAlignment = VerticalAlignment.Center,
                 });
@@ -3873,7 +4131,7 @@ public sealed class MainWindow : Window
                 dhDock.Children.Add(new TextBlock
                 {
                     Text = "专业团队",
-                    FontSize = 11.6,
+                    FontSize = 11.4,
                     FontWeight = FontWeights.Medium,
                     Foreground = showAllSpecs ? UiTheme.InkSecondary : UiTheme.InkMuted,
                     VerticalAlignment = VerticalAlignment.Center,
@@ -3886,13 +4144,15 @@ public sealed class MainWindow : Window
                 };
                 _contactsList.Children.Add(drawerHead);
 
+                // 展开时使用极细竖向引导线缩进容器，与顶部 40px 总管拉开精致树形层级
+                var specStack = new StackPanel();
+                int addedSpecs = 0;
                 foreach (var r in visibleSpecs)
                 {
                     string rid = r["id"]?.GetValue<string>() ?? "";
                     string roomKey = "role:" + rid;
                     bool active = CurrentView == roomKey;
                     bool running = _activeRuns.Any(a => a?["room"]?.GetValue<string>() == roomKey);
-                    // 收起状态下仅保留当前正在对话或运行中的那位专员，避免丢失上下文
                     if (!showAllSpecs && !active && !running) continue;
 
                     string rName = r["name"]?.GetValue<string>() ?? rid;
@@ -3909,8 +4169,29 @@ public sealed class MainWindow : Window
                         async () => await OpenConversationAsync(roomKey),
                         showSubtitle: showSub,
                         editRoleId: rid);
-                    specCard.Margin = new Thickness(6, 0, 0, 2);
-                    _contactsList.Children.Add(specCard);
+                    specCard.Margin = new Thickness(0, 0, 0, 1.5);
+                    specStack.Children.Add(specCard);
+                    addedSpecs++;
+                }
+                if (addedSpecs > 0)
+                {
+                    if (showAllSpecs)
+                    {
+                        var teamGroupBorder = new Border
+                        {
+                            BorderBrush = UiTheme.LineBorder,
+                            BorderThickness = new Thickness(1, 0, 0, 0),
+                            Margin = new Thickness(12, 0, 0, 4),
+                            Padding = new Thickness(6, 1, 0, 2),
+                            Child = specStack,
+                        };
+                        _contactsList.Children.Add(teamGroupBorder);
+                    }
+                    else
+                    {
+                        specStack.Margin = new Thickness(6, 0, 0, 2);
+                        _contactsList.Children.Add(specStack);
+                    }
                 }
             }
         }
@@ -4054,38 +4335,24 @@ public sealed class MainWindow : Window
     {
         var card = new Border
         {
-            Background = selected ? UiTheme.BrushHex("#171B26") : Brushes.Transparent,
-            BorderBrush = selected ? UiTheme.BrushHex("#2A3044") : Brushes.Transparent,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(8, showSubtitle ? 6.5 : 6, 8, showSubtitle ? 6.5 : 6),
-            Margin = new Thickness(0, 0, 0, 2),
+            Background = selected ? UiTheme.CardHover : Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8, showSubtitle ? 6.5 : 5.5, 8, showSubtitle ? 6.5 : 5.5),
+            Margin = new Thickness(0, 0, 0, 1.5),
             Cursor = Cursors.Hand,
             ToolTip = string.IsNullOrWhiteSpace(snippet) ? name : $"{name} · {snippet}",
         };
         var contentShift = new TranslateTransform(0, 0);
         if (!selected)
         {
-            UiMotion.AttachSmoothHover(card, Colors.Transparent, Color.FromRgb(0x13, 0x16, 0x20), contentShift, nudgePx: 2.0);
+            UiMotion.AttachSmoothHover(card, Colors.Transparent, UiTheme.CardHover.Color, contentShift, nudgePx: 1.5);
         }
 
         var dock = new DockPanel { RenderTransform = contentShift };
-        if (selected)
-        {
-            var bar = new Border
-            {
-                Width = 2.5,
-                Height = 16,
-                CornerRadius = new CornerRadius(1.5),
-                Background = UiTheme.SpruceHover,
-                Margin = new Thickness(0, 0, 7, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            DockPanel.SetDock(bar, Dock.Left);
-            dock.Children.Add(bar);
-        }
 
-        var av = new AvatarControl(avatarKey, showSubtitle ? 30 : 26)
+        var av = new AvatarControl(avatarKey, showSubtitle ? 30 : 28, roleId: editRoleId)
         {
             Margin = new Thickness(0, 0, 9, 0),
             VerticalAlignment = VerticalAlignment.Center,
@@ -4093,10 +4360,27 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(av, Dock.Left);
         dock.Children.Add(av);
 
-        // 悬停才轻柔浮现的快捷操作「···」钮（编辑人设 / 开启新话题），彻底免去常驻视觉噪音
+        // 悬停才轻柔浮现的快捷操作「···」钮 + 卡片右键菜单（支持随时自定义颜色与造型）
         if (!string.IsNullOrEmpty(editRoleId))
         {
             string capRid = editRoleId;
+            ContextMenu BuildRoleMenu()
+            {
+                var cm = new ContextMenu { Background = UiTheme.PopupBg, Foreground = UiTheme.InkPrimary, BorderBrush = UiTheme.PopupBorder };
+                var miColor = new MenuItem { Header = "自定义颜色与造型…", Foreground = UiTheme.InkPrimary };
+                miColor.Click += (_, _) => OpenAvatarCustomizer(capRid);
+                var miNew = new MenuItem { Header = "开启新话题", Foreground = UiTheme.InkPrimary };
+                miNew.Click += async (_, _) => { await OpenConversationAsync("role:" + capRid); await ChangeSessionAsync("new"); };
+                var miEdit = new MenuItem { Header = "编辑助手人设与模型…", Foreground = UiTheme.InkPrimary };
+                miEdit.Click += (_, _) => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: capRid);
+                cm.Items.Add(miColor);
+                cm.Items.Add(new Separator());
+                cm.Items.Add(miNew);
+                cm.Items.Add(miEdit);
+                return cm;
+            }
+            card.ContextMenu = BuildRoleMenu();
+
             var moreBtn = new Border
             {
                 Width = 22,
@@ -4106,21 +4390,15 @@ public sealed class MainWindow : Window
                 VerticalAlignment = VerticalAlignment.Center,
                 Opacity = 0,
                 Cursor = Cursors.Hand,
-                ToolTip = "助手快捷菜单",
+                ToolTip = "助手快捷菜单（可自定义颜色与造型）",
                 Child = UiTheme.CreateVectorIcon("dots", UiTheme.InkMuted, 12),
             };
-            moreBtn.MouseEnter += (_, _) => moreBtn.Background = UiTheme.BrushHex("#23283A");
+            moreBtn.MouseEnter += (_, _) => moreBtn.Background = UiTheme.CardHover;
             moreBtn.MouseLeave += (_, _) => moreBtn.Background = Brushes.Transparent;
             moreBtn.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
-                var cm = new ContextMenu { Background = UiTheme.CardWhite, Foreground = UiTheme.InkPrimary, BorderBrush = UiTheme.LineStrong };
-                var miNew = new MenuItem { Header = "开启新话题", Foreground = UiTheme.InkPrimary };
-                miNew.Click += async (_, _) => { await OpenConversationAsync("role:" + capRid); await ChangeSessionAsync("new"); };
-                var miEdit = new MenuItem { Header = "编辑助手人设与模型…", Foreground = UiTheme.InkPrimary };
-                miEdit.Click += (_, _) => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: capRid);
-                cm.Items.Add(miNew);
-                cm.Items.Add(miEdit);
+                var cm = BuildRoleMenu();
                 cm.PlacementTarget = moreBtn;
                 cm.IsOpen = true;
             };
@@ -4150,7 +4428,7 @@ public sealed class MainWindow : Window
             Text = name,
             FontSize = 12.6,
             FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
-            Foreground = selected ? UiTheme.InkPrimary : UiTheme.BrushHex("#C9CDD9"),
+            Foreground = selected ? UiTheme.InkPrimary : UiTheme.InkSecondary,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
         if (showSubtitle && !string.IsNullOrWhiteSpace(snippet))
@@ -4173,7 +4451,7 @@ public sealed class MainWindow : Window
     }
 
     /// <summary>
-    /// 左侧栏顶部「总管」主角大卡：独立大骨架、42px 专属星穹机甲 Bot 头像、柔和深蓝镜面边框，确立主叙事视觉中心。
+    /// 左侧栏顶部「总管」主角卡：纯无彩色中性灰质感，深浅双模同步响应，去除多余徽章和重边框。
     /// </summary>
     private Border CreateLeadHeroCard(
         string avatarKey,
@@ -4183,58 +4461,47 @@ public sealed class MainWindow : Window
         bool running,
         Func<Task> onSelect)
     {
-        Brush normalBg = selected
-            ? new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#182136"),
-                (Color)ColorConverter.ConvertFromString("#111624"),
-                135)
-            : UiTheme.BrushHex("#11141E");
-        Brush hoverBg = selected
-            ? new LinearGradientBrush(
-                (Color)ColorConverter.ConvertFromString("#1C2740"),
-                (Color)ColorConverter.ConvertFromString("#141A2A"),
-                135)
-            : UiTheme.BrushHex("#161B29");
+        Brush normalBg = selected ? UiTheme.CardHover : Brushes.Transparent;
+        Brush hoverBg = UiTheme.CardHover;
 
         var card = new Border
         {
             Background = normalBg,
-            BorderBrush = selected ? UiTheme.BrushHex("#3E588F") : UiTheme.BrushHex("#212738"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(11, 11, 10, 11),
-            Margin = new Thickness(0, 2, 0, 8),
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(9),
+            Padding = new Thickness(8, 7.5, 8, 7.5),
+            Margin = new Thickness(0, 2, 0, 6),
             Cursor = Cursors.Hand,
         };
         card.MouseEnter += (_, _) => card.Background = hoverBg;
         card.MouseLeave += (_, _) => card.Background = normalBg;
 
         var dock = new DockPanel();
-        if (selected)
+        var av = new AvatarControl(avatarKey, 40, roleId: "lead")
         {
-            var bar = new Border
-            {
-                Width = 3,
-                Height = 28,
-                CornerRadius = new CornerRadius(2),
-                Background = new LinearGradientBrush(
-                    (Color)ColorConverter.ConvertFromString("#7DD3FC"),
-                    (Color)ColorConverter.ConvertFromString("#818CF8"),
-                    90),
-                Margin = new Thickness(0, 0, 9, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-            };
-            DockPanel.SetDock(bar, Dock.Left);
-            dock.Children.Add(bar);
-        }
-
-        var av = new AvatarControl(avatarKey, 42)
-        {
-            Margin = new Thickness(0, 0, 11, 0),
+            Margin = new Thickness(0, 0, 10, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
         DockPanel.SetDock(av, Dock.Left);
         dock.Children.Add(av);
+
+        ContextMenu BuildLeadMenu()
+        {
+            var cm = new ContextMenu { Background = UiTheme.PopupBg, Foreground = UiTheme.InkPrimary, BorderBrush = UiTheme.PopupBorder };
+            var miColor = new MenuItem { Header = "自定义总管颜色与造型…", Foreground = UiTheme.InkPrimary };
+            miColor.Click += (_, _) => OpenAvatarCustomizer("lead");
+            var miNew = new MenuItem { Header = "开启新话题", Foreground = UiTheme.InkPrimary };
+            miNew.Click += async (_, _) => { await OpenConversationAsync("role:lead"); await ChangeSessionAsync("new"); };
+            var miEdit = new MenuItem { Header = "自定义总管人设与模型…", Foreground = UiTheme.InkPrimary };
+            miEdit.Click += (_, _) => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: "lead");
+            cm.Items.Add(miColor);
+            cm.Items.Add(new Separator());
+            cm.Items.Add(miNew);
+            cm.Items.Add(miEdit);
+            return cm;
+        }
+        card.ContextMenu = BuildLeadMenu();
 
         var moreBtn = new Border
         {
@@ -4245,21 +4512,15 @@ public sealed class MainWindow : Window
             VerticalAlignment = VerticalAlignment.Center,
             Opacity = 0,
             Cursor = Cursors.Hand,
-            ToolTip = "总管快捷操作",
+            ToolTip = "总管快捷操作（可自定义颜色与造型）",
             Child = UiTheme.CreateVectorIcon("dots", UiTheme.InkMuted, 12.5),
         };
-        moreBtn.MouseEnter += (_, _) => moreBtn.Background = UiTheme.BrushHex("#25304A");
+        moreBtn.MouseEnter += (_, _) => moreBtn.Background = UiTheme.CardHover;
         moreBtn.MouseLeave += (_, _) => moreBtn.Background = Brushes.Transparent;
         moreBtn.MouseLeftButtonUp += (_, e) =>
         {
             e.Handled = true;
-            var cm = new ContextMenu { Background = UiTheme.CardWhite, Foreground = UiTheme.InkPrimary, BorderBrush = UiTheme.LineStrong };
-            var miNew = new MenuItem { Header = "开启新话题", Foreground = UiTheme.InkPrimary };
-            miNew.Click += async (_, _) => { await OpenConversationAsync("role:lead"); await ChangeSessionAsync("new"); };
-            var miEdit = new MenuItem { Header = "自定义总管人设与模型…", Foreground = UiTheme.InkPrimary };
-            miEdit.Click += (_, _) => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: "lead");
-            cm.Items.Add(miNew);
-            cm.Items.Add(miEdit);
+            var cm = BuildLeadMenu();
             cm.PlacementTarget = moreBtn;
             cm.IsOpen = true;
         };
@@ -4269,36 +4530,22 @@ public sealed class MainWindow : Window
         dock.Children.Add(moreBtn);
 
         var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        var titleRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        titleRow.Children.Add(new TextBlock
+        info.Children.Add(new TextBlock
         {
             Text = name,
-            FontSize = 14.8,
+            FontSize = 13.8,
             FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.InkPrimary,
+            Foreground = selected ? UiTheme.InkPrimary : UiTheme.InkSecondary,
             VerticalAlignment = VerticalAlignment.Center,
         });
-        var leadTag = new Border
-        {
-            Background = UiTheme.BrushHex("#1B2845"),
-            BorderBrush = UiTheme.BrushHex("#2E4678"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(5),
-            Padding = new Thickness(5.5, 1, 5.5, 1),
-            Margin = new Thickness(7, 0, 0, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock { Text = "主理", FontSize = 9.8, FontWeight = FontWeights.Medium, Foreground = UiTheme.BrushHex("#93C5FD") },
-        };
-        titleRow.Children.Add(leadTag);
-        info.Children.Add(titleRow);
 
-        var subRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 3.5, 0, 0) };
+        var subRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 2, 0, 0) };
         if (running)
         {
             subRow.Children.Add(new Ellipse
             {
-                Width = 6,
-                Height = 6,
+                Width = 5.5,
+                Height = 5.5,
                 Fill = UiTheme.Emerald,
                 VerticalAlignment = VerticalAlignment.Center,
                 Margin = new Thickness(0, 0, 5, 0),
@@ -4307,8 +4554,8 @@ public sealed class MainWindow : Window
         subRow.Children.Add(new TextBlock
         {
             Text = subtitle,
-            FontSize = 11.2,
-            Foreground = running ? UiTheme.BrushHex("#6EE7B7") : UiTheme.InkMuted,
+            FontSize = 10.8,
+            Foreground = running ? UiTheme.Emerald : UiTheme.InkMuted,
             TextTrimming = TextTrimming.CharacterEllipsis,
         });
         info.Children.Add(subRow);
@@ -4328,7 +4575,7 @@ public sealed class MainWindow : Window
         int shown = 0;
         foreach (var item in _recentRuns)
         {
-            if (shown >= 4) break;
+            if (shown >= 5) break;
             if (item is not JsonObject r) continue;
             string room = r["room"]?.GetValue<string>() ?? "";
             string sess = r["session"]?.GetValue<string>() ?? "main";
@@ -4337,37 +4584,40 @@ public sealed class MainWindow : Window
             if (!seen.Add(key)) continue;
             shown++;
 
-            string prompt = r["prompt"]?.GetValue<string>() ?? "对话";
+            string prompt = (r["prompt"]?.GetValue<string>() ?? "对话").Replace("\r", " ").Replace("\n", " ").Trim();
             string badgeName = RoomDisplayName(room);
 
-            var row = new Border
+            // 彻底移除杂乱的蓝紫胶囊标签，以清爽通栏单行标题呈现完整对话主题（悬停提示所属助手）
+            var titleTb = new TextBlock
             {
-                Background = Brushes.Transparent,
-                CornerRadius = new CornerRadius(9),
-                Padding = new Thickness(8, 5, 8, 5),
-                Margin = new Thickness(0, 0, 0, 2),
-                Cursor = Cursors.Hand,
-            };
-            row.MouseEnter += (_, _) => row.Background = UiTheme.CardHover;
-            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
-
-            var dock = new DockPanel();
-            var pill = UiTheme.CreateBadge(badgeName, UiTheme.SpruceSoft, UiTheme.BrushHex("#B4A6FF"));
-            DockPanel.SetDock(pill, Dock.Right);
-            dock.Children.Add(pill);
-            dock.Children.Add(new TextBlock
-            {
-                Text = prompt.Replace("\n", " "),
-                FontSize = 11.8,
+                Text = prompt,
+                FontSize = 12.0,
                 Foreground = UiTheme.InkSecondary,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0),
-            });
-            row.Child = dock;
+            };
+            var row = new Border
+            {
+                Background = Brushes.Transparent,
+                CornerRadius = new CornerRadius(7),
+                Padding = new Thickness(8, 5.5, 8, 5.5),
+                Margin = new Thickness(0, 0, 0, 1.5),
+                Cursor = Cursors.Hand,
+                ToolTip = $"{badgeName} · {prompt}",
+                Child = titleTb,
+            };
+            row.MouseEnter += (_, _) =>
+            {
+                row.Background = UiTheme.CardHover;
+                titleTb.Foreground = UiTheme.InkPrimary;
+            };
+            row.MouseLeave += (_, _) =>
+            {
+                row.Background = Brushes.Transparent;
+                titleTb.Foreground = UiTheme.InkSecondary;
+            };
             row.MouseLeftButtonUp += async (_, _) => await OpenConversationAsync(room, sess);
             _recentList.Children.Add(row);
-            if (seen.Count >= 4) break;
         }
         _recentBox.Visibility = shown > 0 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -4573,11 +4823,11 @@ public sealed class MainWindow : Window
 
         var card = new Border
         {
-            Background = UiTheme.BrushHex("#111320"),
-            BorderBrush = isLive ? UiTheme.BrushHex("#6366F1") : UiTheme.BrushHex("#2D3048"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = isLive ? UiTheme.LineStrong : UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(11),
-            Padding = new Thickness(11, 8, 11, 8),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12, 9, 12, 9),
             Margin = new Thickness(0, 0, 0, 8),
         };
         var root = new StackPanel();
@@ -4599,18 +4849,11 @@ public sealed class MainWindow : Window
         headDock.Children.Add(rightMeta);
 
         string headTitle = isLive
-            ? $"⚡ 子智能体并行执行中（已完成 {okN + errN}/{total}）"
-            : $"⚡ 子智能体并行完成（成功 {okN}/{total}" + (errN > 0 ? $" · 失败 {errN}" : "") + "）";
-        var titleTb = new TextBlock
-        {
-            Text = headTitle,
-            FontSize = 11.8,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = isLive ? UiTheme.BrushHex("#A5B4FC") : UiTheme.BrushHex("#C4B5FD"),
-            VerticalAlignment = VerticalAlignment.Center,
-            Cursor = Cursors.Hand,
-        };
-        headDock.Children.Add(titleTb);
+            ? $"子智能体并行执行中（已完成 {okN + errN}/{total}）"
+            : $"子智能体并行完成（成功 {okN}/{total}" + (errN > 0 ? $" · 失败 {errN}" : "") + "）";
+        var titleRow = UiTheme.CreateStatusDotLabel(headTitle, isLive ? UiTheme.AmberText : (errN > 0 ? UiTheme.DangerText : UiTheme.Emerald), UiTheme.InkPrimary, 11.8);
+        titleRow.Cursor = Cursors.Hand;
+        headDock.Children.Add(titleRow);
         root.Children.Add(headDock);
 
         var bodyStack = new StackPanel
@@ -4636,9 +4879,9 @@ public sealed class MainWindow : Window
 
             (string icon, Brush fg) = st switch
             {
-                "done" => ("✓", UiTheme.BrushHex("#6EE7B7")),
+                "done" => ("✓", UiTheme.Emerald),
                 "error" => ("✕", UiTheme.DangerText),
-                "running" => ("◉", UiTheme.BrushHex("#60A5FA")),
+                "running" => ("◉", UiTheme.InkPrimary),
                 _ => ("○", UiTheme.InkMuted),
             };
             var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
@@ -4689,31 +4932,30 @@ public sealed class MainWindow : Window
         int doneN = latestItems.OfType<JsonObject>().Count(x => x["status"]?.GetValue<string>() == "completed");
         var card = new Border
         {
-            Background = UiTheme.BrushHex("#0F1419"),
-            BorderBrush = UiTheme.BrushHex("#22323D"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(11, 8, 11, 8),
+            CornerRadius = new CornerRadius(12),
+            Padding = new Thickness(12, 9, 12, 9),
             Margin = new Thickness(0, 0, 0, 8),
         };
         var sp = new StackPanel();
-        sp.Children.Add(new TextBlock
-        {
-            Text = $"📋 执行计划清单（已完成 {doneN}/{latestItems.Count}）",
-            FontSize = 11.6,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.Lagoon,
-            Margin = new Thickness(0, 0, 0, 4),
-        });
+        var planHead = UiTheme.CreateStatusDotLabel(
+            $"执行计划清单（已完成 {doneN}/{latestItems.Count}）",
+            doneN == latestItems.Count ? UiTheme.Emerald : UiTheme.InkMuted,
+            UiTheme.InkPrimary,
+            11.6);
+        planHead.Margin = new Thickness(0, 0, 0, 5);
+        sp.Children.Add(planHead);
         foreach (var item in latestItems.OfType<JsonObject>())
         {
             string st = item["status"]?.GetValue<string>() ?? "pending";
             string txt = item["content"]?.GetValue<string>() ?? "";
             (string ico, Brush fg) = st switch
             {
-                "completed" => ("☑", UiTheme.BrushHex("#6EE7B7")),
-                "in_progress" => ("◐", UiTheme.BrushHex("#60A5FA")),
-                _ => ("☐", UiTheme.InkMuted),
+                "completed" => ("✓", UiTheme.Emerald),
+                "in_progress" => ("◉", UiTheme.InkPrimary),
+                _ => ("○", UiTheme.InkMuted),
             };
             var row = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 1.5, 0, 1.5) };
             row.Children.Add(new TextBlock { Text = ico, FontSize = 11.5, Foreground = fg, Width = 18 });
@@ -4762,8 +5004,8 @@ public sealed class MainWindow : Window
             string cacheKey = $"{runId}::{capName}";
             var frame = new Border
             {
-                Background = UiTheme.BrushHex("#0E1017"),
-                BorderBrush = UiTheme.LineStrong,
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(6),
@@ -4854,8 +5096,8 @@ public sealed class MainWindow : Window
                 : "";
             var vCard = new Border
             {
-                Background = UiTheme.BrushHex("#101420"),
-                BorderBrush = UiTheme.LineStrong,
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(14, 11, 14, 11),
@@ -4864,15 +5106,16 @@ public sealed class MainWindow : Window
                 MaxWidth = 340,
                 ToolTip = "点击打开星穹视频播放器（支持画面放大缩放、拖拽进度条与全屏）",
             };
-            UiMotion.AttachSmoothHover(vCard, Color.FromRgb(0x10, 0x14, 0x20), Color.FromRgb(0x17, 0x1E, 0x30));
+            vCard.MouseEnter += (_, _) => vCard.Background = UiTheme.CardHover;
+            vCard.MouseLeave += (_, _) => vCard.Background = UiTheme.CardSoft;
             var vRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             var playBadge = new Border
             {
                 Width = 38,
                 Height = 38,
                 CornerRadius = new CornerRadius(10),
-                Background = UiTheme.BrushHex("#1B2542"),
-                BorderBrush = UiTheme.BrushHex("#384B82"),
+                Background = UiTheme.LagoonSoft,
+                BorderBrush = UiTheme.LagoonCardBorder,
                 BorderThickness = new Thickness(1),
                 Margin = new Thickness(0, 0, 11, 0),
                 Child = new TextBlock
@@ -4979,24 +5222,17 @@ public sealed class MainWindow : Window
 
         var pill = new Border
         {
-            Background = UiTheme.BrushHex("#101218"),
-            BorderBrush = UiTheme.BrushHex("#1F222D"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(9, 3.5, 11, 3.5),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(0, 2, 4, 6),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Cursor = Cursors.Hand,
             Child = headRow,
         };
+        UiMotion.AttachShimmerText(label);
 
-        var tb = new TextBlock
-        {
-            FontFamily = UiTheme.BodyFont,
-            FontSize = 12.2,
-            LineHeight = 19.5,
-            Foreground = UiTheme.BrushHex("#8E95A8"),
-            TextWrapping = TextWrapping.Wrap,
-        };
+        var tb = UiTheme.CreateSelectableTextBox("", UiTheme.InkMuted, 12.2, 19.5);
         var scroller = new ScrollViewer
         {
             MaxHeight = 220,
@@ -5004,34 +5240,30 @@ public sealed class MainWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = tb,
         };
+        UiMotion.AttachSmoothScroll(scroller);
         var body = new Border
         {
-            Background = UiTheme.BrushHex("#0C0E13"),
-            BorderBrush = UiTheme.BrushHex("#2E3446"),
-            BorderThickness = new Thickness(2, 0, 0, 0),
-            CornerRadius = new CornerRadius(0, 8, 8, 0),
-            Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(4, 6, 0, 2),
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1.5, 0, 0, 0),
+            Padding = new Thickness(12, 4, 4, 6),
+            Margin = new Thickness(3, 6, 0, 4),
             Child = scroller,
         };
 
         pill.MouseEnter += (_, _) =>
         {
-            pill.Background = UiTheme.BrushHex("#171A23");
-            pill.BorderBrush = UiTheme.BrushHex("#2D3242");
-            label.Foreground = UiTheme.InkPrimary;
+            if (_streamShownLen > 0) label.Foreground = UiTheme.InkPrimary;
         };
         pill.MouseLeave += (_, _) =>
         {
-            pill.Background = UiTheme.BrushHex("#101218");
-            pill.BorderBrush = UiTheme.BrushHex("#1F222D");
-            label.Foreground = UiTheme.InkSecondary;
+            if (_streamShownLen > 0) label.Foreground = UiTheme.InkMuted;
         };
         pill.MouseLeftButtonUp += (_, _) =>
         {
             _streamThoughtUserToggled = true;
             bool open = body.Visibility != Visibility.Visible;
-            body.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            UiMotion.AnimateFold(body, open);
             RefreshLiveThoughtHeaderText(answerStarted: _streamShownLen > 0, finished: false, persistedMs: 0);
         };
 
@@ -5063,14 +5295,16 @@ public sealed class MainWindow : Window
 
         if (!answerStarted && !finished)
         {
-            if (_streamThoughtDot != null) _streamThoughtDot.Fill = UiTheme.BrushHex("#38BDF8");
+            if (_streamThoughtDot != null) _streamThoughtDot.Fill = UiTheme.Spruce;
+            UiMotion.AttachShimmerText(_streamThoughtLabel);
             _streamThoughtLabel.Text = open
                 ? (chars > 0 ? $"▾ 正在深度思考… · {meta}" : "▾ 正在深度思考…")
                 : $"▸ 深度思考中 · {meta}";
         }
         else
         {
-            if (_streamThoughtDot != null) _streamThoughtDot.Fill = UiTheme.BrushHex("#686E80");
+            if (_streamThoughtDot != null) _streamThoughtDot.Fill = UiTheme.InkMuted;
+            _streamThoughtLabel.Foreground = UiTheme.InkMuted;
             _streamThoughtLabel.Text = open
                 ? $"▾ 收起思考 · {meta}"
                 : $"▸ 思考过程 · {meta}";
@@ -5116,49 +5350,46 @@ public sealed class MainWindow : Window
         string dur = FormatThoughtDuration(durationMs);
         string meta = string.IsNullOrEmpty(dur) ? $"{chars} 字" : $"{dur} · {chars} 字";
 
+        // Croli 同款无框极简思考折叠条：思考中扫光 Shimmer，结束后 1px 细线分隔，慢开快收非对称折叠
         var wrap = new StackPanel();
         var dot = new Ellipse
         {
-            Width = 6,
-            Height = 6,
-            Fill = isLive ? UiTheme.BrushHex("#38BDF8") : UiTheme.BrushHex("#686E80"),
+            Width = 5.5,
+            Height = 5.5,
+            Fill = isLive ? UiTheme.Spruce : UiTheme.InkMuted,
             Margin = new Thickness(0, 0, 7, 0),
             VerticalAlignment = VerticalAlignment.Center,
         };
         var label = new TextBlock
         {
-            FontSize = 11.4,
-            Foreground = isLive ? UiTheme.InkSecondary : UiTheme.InkMuted,
+            FontSize = 11.6,
+            Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
             Text = expandedByDefault
                 ? (isLive ? $"▾ 正在深度思考… · {meta}" : $"▾ 收起思考 · {meta}")
                 : $"▸ 思考过程 · {meta}",
         };
+        if (isLive) UiMotion.AttachShimmerText(label);
         var headRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         headRow.Children.Add(dot);
         headRow.Children.Add(label);
 
         var togglePill = new Border
         {
-            Background = UiTheme.BrushHex("#101218"),
-            BorderBrush = UiTheme.BrushHex("#1F222D"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(9, 3.5, 11, 3.5),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(0, 2, 6, 6),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Cursor = Cursors.Hand,
             Child = headRow,
         };
 
-        var bodyText = new TextBlock
-        {
-            Text = isLive ? (clean + " ▍") : clean,
-            FontFamily = UiTheme.BodyFont,
-            FontSize = 12.2,
-            LineHeight = 19.5,
-            Foreground = UiTheme.BrushHex("#8E95A8"),
-            TextWrapping = TextWrapping.Wrap,
-        };
+        var bodyText = UiTheme.CreateSelectableTextBox(
+            isLive ? (clean + " ▍") : clean,
+            UiTheme.InkMuted,
+            12.2,
+            19.5);
         var bodyScroll = new ScrollViewer
         {
             MaxHeight = 260,
@@ -5166,34 +5397,24 @@ public sealed class MainWindow : Window
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
             Content = bodyText,
         };
+        UiMotion.AttachSmoothScroll(bodyScroll);
         var bodyBorder = new Border
         {
-            Background = UiTheme.BrushHex("#0C0E13"),
-            BorderBrush = UiTheme.BrushHex("#2E3446"),
-            BorderThickness = new Thickness(2, 0, 0, 0),
-            CornerRadius = new CornerRadius(0, 8, 8, 0),
-            Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(4, 6, 0, 2),
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1.5, 0, 0, 0),
+            Padding = new Thickness(12, 4, 4, 6),
+            Margin = new Thickness(3, 6, 0, 4),
             Visibility = expandedByDefault ? Visibility.Visible : Visibility.Collapsed,
             Child = bodyScroll,
         };
 
-        togglePill.MouseEnter += (_, _) =>
-        {
-            togglePill.Background = UiTheme.BrushHex("#171A23");
-            togglePill.BorderBrush = UiTheme.BrushHex("#2D3242");
-            label.Foreground = UiTheme.InkPrimary;
-        };
-        togglePill.MouseLeave += (_, _) =>
-        {
-            togglePill.Background = UiTheme.BrushHex("#101218");
-            togglePill.BorderBrush = UiTheme.BrushHex("#1F222D");
-            label.Foreground = isLive ? UiTheme.InkSecondary : UiTheme.InkMuted;
-        };
+        togglePill.MouseEnter += (_, _) => { if (!isLive) label.Foreground = UiTheme.InkPrimary; };
+        togglePill.MouseLeave += (_, _) => { if (!isLive) label.Foreground = UiTheme.InkMuted; };
         togglePill.MouseLeftButtonUp += (_, _) =>
         {
             bool open = bodyBorder.Visibility != Visibility.Visible;
-            bodyBorder.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            UiMotion.AnimateFold(bodyBorder, open);
             label.Text = open
                 ? (isLive ? $"▾ 正在深度思考… · {meta}" : $"▾ 收起思考 · {meta}")
                 : $"▸ 思考过程 · {meta}";
@@ -5333,8 +5554,8 @@ public sealed class MainWindow : Window
                         if (!string.IsNullOrEmpty(stTxt))
                         {
                             if (stTxt.Length > 130) stTxt = stTxt[..130] + "…";
-                            _streamTextBlock.Text = stTxt.StartsWith("⚡") || stTxt.StartsWith("🧠") ? stTxt : "⚡ " + stTxt;
-                            _streamTextBlock.Foreground = UiTheme.BrushHex("#C4B5FD");
+                            _streamTextBlock.Text = UiTheme.StripDecorativeEmoji(stTxt);
+                            _streamTextBlock.Foreground = UiTheme.InkSecondary;
                         }
                     }
                 }
@@ -5580,10 +5801,13 @@ public sealed class MainWindow : Window
             _trailingEpochDivider = null;
             _renderedStageHeaderSig = $"{CurrentView}|{CurrentSession}|{CurrentEpoch}|{_hasMoreHistory}|empty";
             _messagesPanel.Children.Clear();
+            ApplyStageHeroMode(CurrentView != "machine");
             RenderEmptyHero();
             if (animateStage) UiMotion.CrossfadeStage(_messagesPanel);
             return;
         }
+
+        ApplyStageHeroMode(false);
 
         string headerSig = $"{CurrentView}|{CurrentSession}|{_hasMoreHistory}|nonempty";
         bool orderMatches = _renderedTurnOrder.Count <= _conversationRuns.Count;
@@ -5826,6 +6050,128 @@ public sealed class MainWindow : Window
         };
     }
 
+    private static readonly string[] HeroMicroTips =
+    {
+        "小贴士 · 按 Ctrl+K 随时检索助手、历史聊天与全部工具",
+        "小贴士 · 直接粘贴截图或把文档拖入输入框，即可让总管分析",
+        "小贴士 · 回复进行中也能继续发消息排队，上一条结束自动续发",
+        "小贴士 · 文件修改前自动留底，点顶部「工作区 → 文件修改与回滚」随时反悔",
+        "小贴士 · 点左下角太阳 / 月亮图标，可随时切换深色纯黑与浅色纯白主题",
+    };
+
+    private static LinearGradientBrush BuildSidebarFrostBrush()
+    {
+        Color c = UiTheme.LinenSidebar.Color;
+        var g = new LinearGradientBrush { StartPoint = new Point(0, 0), EndPoint = new Point(0, 1) };
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(0, c.R, c.G, c.B), 0.0));
+        g.GradientStops.Add(new GradientStop(Color.FromArgb(245, c.R, c.G, c.B), 0.85));
+        g.GradientStops.Add(new GradientStop(c, 1.0));
+        return g;
+    }
+
+    private void RefreshThemeToggleIcon()
+    {
+        bool light = UiTheme.IsLightTheme;
+        _themeToggleBtn.Content = UiTheme.CreateVectorIcon(light ? "moon" : "sun", UiTheme.InkMuted, 12.6);
+        _themeToggleBtn.ToolTip = light ? "切换为深邃纯黑主题" : "切换为柔和纯白主题";
+    }
+
+    public void ApplyThemeMode(bool light)
+    {
+        UiTheme.SetLightTheme(light, Engine.DataDir);
+        RefreshThemeToggleIcon();
+        _sidebarFrostOverlay.Background = BuildSidebarFrostBrush();
+        if (_sendBtn.Tag is not string || _sendBtnVisualTag == "send")
+        {
+            _sendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 14);
+        }
+        if (_roomHeaderBorder.BorderThickness.Bottom > 0)
+        {
+            _roomHeaderBorder.Background = ShellMode == "compact" ? Brushes.Transparent : UiTheme.SurfaceHeaderGlass;
+        }
+        UpdateDirectoryTabs();
+        UpdateCloudPcEntryVisuals();
+        SyncMeterTabVisuals();
+        _rightDrawer.Background = SpatialGlass.IslandSurface(216, 190);
+        _rightDrawer.BorderBrush = SpatialGlass.GlassRimBrush(62, 16);
+        RenderContacts();
+        RenderRecentSessions();
+        ResetMessageStreamCache(clearAnimated: false);
+        RenderMessages(animateStage: false, scrollToBottom: false);
+    }
+
+    private void ApplyStageHeroMode(bool isEmptyHero)
+    {
+        bool isCompact = ShellMode == "compact";
+        if (isEmptyHero)
+        {
+            _heroBottomSpacerRow.Height = new GridLength(isCompact ? 0.85 : 1.02, GridUnitType.Star);
+            _messagesScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
+            _messagesPanel.VerticalAlignment = VerticalAlignment.Bottom;
+            _messagesPanel.Margin = new Thickness(isCompact ? 14 : 20, 0, isCompact ? 14 : 20, isCompact ? 18 : 22);
+            _composeOuter.MaxWidth = 668;
+            _composeOuter.Margin = new Thickness(isCompact ? 16 : 24, 0, isCompact ? 16 : 24, 0);
+            _promptInput.MinHeight = isCompact ? 42 : 46;
+            _heroQuickChipsRow.Visibility = Visibility.Visible;
+            _heroTipHost.Visibility = Visibility.Collapsed;
+            _roomHeaderBorder.Background = Brushes.Transparent;
+            _roomHeaderBorder.BorderThickness = new Thickness(0);
+            _roomHeaderBorder.Padding = new Thickness(14, 10, 16, 8);
+            _roomHeaderBorder.Visibility = isCompact ? Visibility.Collapsed : Visibility.Visible;
+            _headerIdentityGroup.Visibility = Visibility.Collapsed;
+            _headerAvatarHost.Visibility = Visibility.Visible;
+            _stageTitle.Visibility = Visibility.Visible;
+            _sessionPickerBtn.Margin = new Thickness(6, 0, 0, 0);
+            _sessionPickerBtn.MaxWidth = 220;
+        }
+        else
+        {
+            _heroBottomSpacerRow.Height = new GridLength(0);
+            _messagesScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Auto;
+            _messagesPanel.VerticalAlignment = VerticalAlignment.Top;
+            _messagesPanel.Margin = new Thickness(isCompact ? 12 : 20, 14, isCompact ? 12 : 20, 14);
+            _composeOuter.MaxWidth = 780;
+            _composeOuter.Margin = new Thickness(isCompact ? 14 : 24, 0, isCompact ? 14 : 24, isCompact ? 12 : 16);
+            _promptInput.MinHeight = 40;
+            _heroQuickChipsRow.Visibility = Visibility.Collapsed;
+            _heroTipHost.Visibility = Visibility.Collapsed;
+            _roomHeaderBorder.Visibility = Visibility.Visible;
+            _headerIdentityGroup.Visibility = Visibility.Visible;
+            if (isCompact)
+            {
+                // 小窗口顶栏已呈现头像与名称，次栏仅保留极简通透的会话切换条，杜绝双头栏重复
+                _headerAvatarHost.Visibility = Visibility.Collapsed;
+                _stageTitle.Visibility = Visibility.Collapsed;
+                _sessionPickerBtn.Margin = new Thickness(0);
+                _sessionPickerBtn.MaxWidth = 360;
+                _roomHeaderBorder.Padding = new Thickness(12, 4, 12, 6);
+                _roomHeaderBorder.Background = Brushes.Transparent;
+                _roomHeaderBorder.BorderThickness = new Thickness(0, 0, 0, 1);
+            }
+            else
+            {
+                _headerAvatarHost.Visibility = Visibility.Visible;
+                _stageTitle.Visibility = Visibility.Visible;
+                _sessionPickerBtn.Margin = new Thickness(6, 0, 0, 0);
+                _sessionPickerBtn.MaxWidth = 220;
+                _roomHeaderBorder.Padding = new Thickness(14, 10, 16, 8);
+                _roomHeaderBorder.Background = UiTheme.SurfaceHeaderGlass;
+                _roomHeaderBorder.BorderThickness = new Thickness(0, 0, 0, 1);
+            }
+        }
+    }
+
+    private void FillHeroQuickPrompt(string fillText)
+    {
+        _promptInput.Text = fillText;
+        _promptInput.Focus();
+        _promptInput.CaretIndex = _promptInput.Text.Length;
+        if (_composerCard != null)
+        {
+            UiMotion.PulseBorder(_composerCard, UiTheme.Spruce.Color, UiTheme.SurfaceComposerBorder.Color, 480);
+        }
+    }
+
     private void RenderEmptyHero()
     {
         string avKind = CurrentView.StartsWith("group:") ? "group"
@@ -5833,161 +6179,90 @@ public sealed class MainWindow : Window
         JsonObject? activeRoleObj = CurrentView.StartsWith("role:") ? FindRole(avKind) : null;
         string cardAvatarKey = activeRoleObj?["avatar"]?.GetValue<string>() ?? avKind;
 
+        // 极致减法单焦点 + 活物微互动：居中打字联动吉祥物 + 时段问候逐字轻浮入场
         var wrapper = new StackPanel
         {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            MaxWidth = 632,
-            Margin = new Thickness(8, 32, 8, 12),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Bottom,
+            Margin = new Thickness(8, 0, 8, 2),
         };
 
-        // 1. 顶部中央：主角大尺寸实时视线追踪 Bot 头像（总管 72px 配光晕底座，其余 60px）
-        bool isLeadHero = avKind == "lead";
-        double heroAvSize = isLeadHero ? 72 : 60;
-        var heroAvatar = new AvatarControl(cardAvatarKey, heroAvSize)
+        bool isCompact = ShellMode == "compact";
+        double heroAvSize = isCompact
+            ? (avKind == "lead" ? 68 : 60)
+            : (avKind == "lead" ? 84 : 74);
+        var heroAvatar = new AvatarControl(cardAvatarKey, heroAvSize, roleId: avKind == "group" ? null : avKind)
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, isCompact ? 12 : 14),
+            Cursor = avKind == "group" ? Cursors.Arrow : Cursors.Hand,
+            ToolTip = avKind == "group" ? null : "双击或右键自定义小伴颜色与造型",
         };
-        UiMotion.AttachSpring(heroAvatar, 1.07, 0.94);
-        var heroHaloWrap = new Border
+        if (avKind != "group")
         {
-            Width = heroAvSize + 14,
-            Height = heroAvSize + 14,
-            CornerRadius = new CornerRadius((heroAvSize + 14) * 0.30),
-            Background = isLeadHero
-                ? new RadialGradientBrush(Color.FromArgb(60, 56, 189, 248), Color.FromArgb(0, 56, 189, 248))
-                : Brushes.Transparent,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 14),
-            Child = heroAvatar,
-        };
-        wrapper.Children.Add(heroHaloWrap);
-
-        wrapper.Children.Add(new TextBlock
-        {
-            Text = CurrentView == "machine"
-                ? "本机目录工具"
-                : CurrentView.StartsWith("group:")
-                    ? _stageTitle.Text
-                    : "今天想一起处理什么？",
-            FontSize = 26,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.InkPrimary,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            TextAlignment = TextAlignment.Center,
-        });
-
-        string activeModelTag = activeRoleObj?["model"]?.GetValue<string>() ?? "gemini-4-neon";
-        string subMode = _subagentConfig["mode"]?.GetValue<string>() ?? "high";
-        int subConc = _subagentConfig["max_concurrency"]?.GetValue<int>() ?? 6;
-        string subHint = subMode == "off" ? "单模型直出" : $"并行 {subConc} 路";
-        string cpcHint = _cloudPcOnline ? "  ·  Bot 的电脑在线" : "";
-        var kickerRow = new StackPanel
-        {
-            Orientation = Orientation.Horizontal,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        kickerRow.Children.Add(new Ellipse
-        {
-            Width = 6,
-            Height = 6,
-            Fill = UiTheme.Emerald,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 7, 0),
-        });
-        kickerRow.Children.Add(new TextBlock
-        {
-            Text = $"{activeModelTag}  ·  {subHint}{cpcHint}",
-            FontSize = 11.4,
-            Foreground = UiTheme.InkMuted,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        var kickerPill = new Border
-        {
-            Background = UiTheme.BrushHex("#11141C"),
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(12, 4.5, 12, 4.5),
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 11, 0, 28),
-            Cursor = Cursors.Hand,
-            ToolTip = "点击调整子智能体并发与调度策略",
-            Child = kickerRow,
-        };
-        UiMotion.AttachSmoothHover(kickerPill, Color.FromRgb(0x11, 0x14, 0x1C), Color.FromRgb(0x1A, 0x1F, 0x2D));
-        kickerPill.MouseLeftButtonUp += (_, _) => OpenUnifiedSettings("subagents");
-        wrapper.Children.Add(kickerPill);
-
-        // 2. 极简 2×2 响应式任务卡片（自适应单栏与云电脑分屏宽度，绝不裁切）
-        var missionGrid = new System.Windows.Controls.Primitives.UniformGrid
-        {
-            Columns = 2,
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-        };
-
-        var proMissions = new[]
-        {
-            ("code", "代码审查", "定位真实缺陷与边界风险，修改前自动留存可回滚快照", "#A78BFA", "请帮我检查工作区核心代码的问题与潜在风险，并给出清晰的修复建议："),
-            ("globe", "深度调研", "派出多路子智能体检索资料，输出结构化对比与结论", "#60A5FA", "请帮我并发调研并横向对比以下主题的核心方案、优缺点与注意事项："),
-            ("image", "视觉生图", "创作概念设计图与海报，聊天内直接高清预览与保存", "#34D399", "请帮我生成一张高质感的概念设计图，主题是："),
-            _cloudPcConfigured
-                ? ("monitor", "Bot 的电脑", "让助手直接查看云端桌面、操作软件或在浏览器执行任务", "#FBBF24", "请帮我查看 Bot 的电脑当前画面，并在电脑上帮我处理以下任务：")
-                : ("monitor", "网页自动化", "静默后台操作浏览器读取网页信息或执行定时流程", "#FBBF24", "请帮我后台打开目标网页，读取页面内容并整理出关键信息："),
-        };
-
-        foreach (var (iconKey, title, sub, accentHex, fillText) in proMissions)
-        {
-            var cardStack = new StackPanel { Margin = new Thickness(13, 12, 13, 12) };
-
-            var headRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 0, 7) };
-            var iconBox = new Border
+            string capAvRole = avKind;
+            heroAvatar.MouseLeftButtonDown += (_, me) =>
             {
-                Width = 28,
-                Height = 28,
-                CornerRadius = new CornerRadius(8),
-                Background = UiTheme.BrushHex("#181C28"),
-                BorderBrush = UiTheme.BrushHex("#272D40"),
-                BorderThickness = new Thickness(1),
-                Margin = new Thickness(0, 0, 10, 0),
-                Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.BrushHex(accentHex), 13.8),
+                if (me.ClickCount == 2)
+                {
+                    me.Handled = true;
+                    OpenAvatarCustomizer(capAvRole);
+                }
             };
-            headRow.Children.Add(iconBox);
-            headRow.Children.Add(new TextBlock
-            {
-                Text = title,
-                FontSize = 13.4,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = UiTheme.InkPrimary,
-                VerticalAlignment = VerticalAlignment.Center,
-            });
-            cardStack.Children.Add(headRow);
-            cardStack.Children.Add(new TextBlock
-            {
-                Text = sub,
-                FontSize = 11.4,
-                Foreground = UiTheme.InkMuted,
-                TextWrapping = TextWrapping.Wrap,
-                LineHeight = 16.5,
-            });
-
-            var card3D = new Starry3DCard(cardStack, accentHex)
-            {
-                Margin = new Thickness(5.5),
-            };
-            string capturedFill = fillText;
-            card3D.MouseLeftButtonUp += (_, _) =>
-            {
-                _promptInput.Text = capturedFill;
-                _promptInput.Focus();
-                _promptInput.CaretIndex = _promptInput.Text.Length;
-            };
-            missionGrid.Children.Add(card3D);
+            var hcm = new ContextMenu { Background = UiTheme.PopupBg, Foreground = UiTheme.InkPrimary, BorderBrush = UiTheme.PopupBorder };
+            var miCustomHero = new MenuItem { Header = "自定义小伴颜色与造型…", Foreground = UiTheme.InkPrimary };
+            miCustomHero.Click += (_, _) => OpenAvatarCustomizer(capAvRole);
+            hcm.Items.Add(miCustomHero);
+            heroAvatar.ContextMenu = hcm;
         }
-        wrapper.Children.Add(missionGrid);
+        _heroMascotAvatar = heroAvatar;
+        UiMotion.AttachSpring(heroAvatar, 1.06, 0.95);
+        wrapper.Children.Add(heroAvatar);
+
+        int hr = DateTime.Now.Hour;
+        string timeGreet = hr is >= 5 and < 12
+            ? "早上好，今天想做什么？"
+            : hr is >= 12 and < 19
+                ? "下午好，今天想做什么？"
+                : "晚上好，今天想做什么？";
+
+        string heroHeading = CurrentView == "machine"
+            ? "本机目录工具"
+            : CurrentView.StartsWith("group:")
+                ? _stageTitle.Text
+                : avKind == "lead"
+                    ? timeGreet
+                    : $"与 {activeRoleObj?["name"]?.GetValue<string>() ?? _stageTitle.Text} 对话";
+
+        wrapper.Children.Add(UiMotion.CreateStaggeredRevealHeading(heroHeading, isCompact ? 21 : 26));
         _messagesPanel.Children.Add(wrapper);
-        UiMotion.SlideFadeIn(wrapper, fromY: 12, durationMs: 240);
+    }
+
+    private void AnimateSidebarWidth(double targetWidth)
+    {
+        _sidebarAnimTimer?.Stop();
+        double startWidth = _sidebarCol.Width.IsAbsolute ? _sidebarCol.Width.Value : (_sidebarVisible ? 0 : 216);
+        if (Math.Abs(targetWidth - startWidth) < 1)
+        {
+            _sidebarCol.Width = new GridLength(targetWidth);
+            return;
+        }
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        const double durMs = 190.0;
+        _sidebarAnimTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
+        _sidebarAnimTimer.Tick += (_, _) =>
+        {
+            double t = Math.Clamp(sw.Elapsed.TotalMilliseconds / durMs, 0.0, 1.0);
+            double ease = 1.0 - Math.Pow(1.0 - t, 4.0);
+            _sidebarCol.Width = new GridLength(startWidth + (targetWidth - startWidth) * ease);
+            if (t >= 1.0)
+            {
+                _sidebarCol.Width = new GridLength(targetWidth);
+                _sidebarAnimTimer?.Stop();
+            }
+        };
+        _sidebarAnimTimer.Start();
     }
 
     private static (string Icon, string Title, string Sub, string Fill, string Accent, bool AutoSend)[] GetKidFriendlyMissions(string kind)
@@ -6188,8 +6463,8 @@ public sealed class MainWindow : Window
                     string localPath = attNode["local_path"]?.GetValue<string>() ?? "";
                     var vidChip = new Border
                     {
-                        Background = UiTheme.BrushHex("#172038"),
-                        BorderBrush = UiTheme.BrushHex("#384B82"),
+                        Background = UiTheme.CardSoft,
+                        BorderBrush = UiTheme.LineBorder,
                         BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(10),
                         Padding = new Thickness(10, 5, 10, 5),
@@ -6199,9 +6474,9 @@ public sealed class MainWindow : Window
                         ToolTip = $"{attName}（点击播放，支持缩放与拖拽进度条）",
                         Child = new TextBlock
                         {
-                            Text = $"🎬 {attName}" + (string.IsNullOrEmpty(attSize) ? "" : $" · {attSize}") + "  ▶",
+                            Text = $"{attName}" + (string.IsNullOrEmpty(attSize) ? "" : $" · {attSize}") + "  ▶",
                             FontSize = 11.8,
-                            Foreground = Brushes.White,
+                            Foreground = UiTheme.InkPrimary,
                             TextTrimming = TextTrimming.CharacterEllipsis,
                             MaxWidth = 300,
                         },
@@ -6254,16 +6529,9 @@ public sealed class MainWindow : Window
             if (imgWrap.Children.Count > 0) userBubbleContent.Children.Add(imgWrap);
             if (docWrap.Children.Count > 0) userBubbleContent.Children.Add(docWrap);
         }
-        userBubbleContent.Children.Add(new TextBlock
-        {
-            Text = prompt,
-            FontSize = 13.8,
-            LineHeight = 22,
-            Foreground = UiTheme.BrushHex("#F4F4F6"),
-            TextWrapping = TextWrapping.Wrap,
-        });
+        userBubbleContent.Children.Add(UiTheme.CreateSelectableTextBox(prompt, UiTheme.InkPrimary, 13.8, 22));
 
-        // 旗舰极简用户指令块（无尖角 IM 气泡尾巴，类 Claude / ChatGPT 哑光碳黑圆角胶囊）
+        // 旗舰极简用户指令块（纯中性灰圆角胶囊，深浅双模自动协调）
         var userBlockWrap = new StackPanel
         {
             HorizontalAlignment = HorizontalAlignment.Right,
@@ -6272,7 +6540,7 @@ public sealed class MainWindow : Window
         };
         var userBubble = new Border
         {
-            Background = UiTheme.BrushHex("#1A1D25"),
+            Background = UiTheme.SurfaceUserBubble,
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(18),
             Padding = new Thickness(16, 10, 16, 10),
@@ -6385,10 +6653,10 @@ public sealed class MainWindow : Window
 
                 var stepCard = new Border
                 {
-                    Background = phase == "assign" ? UiTheme.TerracottaSoft : UiTheme.CardWhite,
-                    BorderBrush = phase == "assign" ? UiTheme.BrushHex("#583E8C") : UiTheme.LineBorder,
+                    Background = phase == "assign" ? UiTheme.CardSoft : UiTheme.CardWhite,
+                    BorderBrush = phase == "assign" ? UiTheme.LineStrong : UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(14),
+                    CornerRadius = new CornerRadius(12),
                     Padding = new Thickness(14, 10, 14, 10),
                     Margin = new Thickness(44, 0, 40, 8),
                 };
@@ -6415,7 +6683,7 @@ public sealed class MainWindow : Window
             {
                 var gb = groupBubbles[gi];
                 var memberRow = new DockPanel { Margin = new Thickness(0, 2, 8, gi == groupBubbles.Count - 1 ? 6 : 16) };
-                var memberAv = new AvatarControl(gb.AvatarKey, 26)
+                var memberAv = new AvatarControl(gb.AvatarKey, 34, roleId: gb.RoleId)
                 {
                     VerticalAlignment = VerticalAlignment.Top,
                     Margin = new Thickness(0, 1, 12, 0),
@@ -6425,8 +6693,8 @@ public sealed class MainWindow : Window
 
                 var memberCard = new Border
                 {
-                    Background = gb.IsError ? UiTheme.BrushHex("#170E12") : Brushes.Transparent,
-                    BorderBrush = gb.IsError ? UiTheme.BrushHex("#4B1F2E") : Brushes.Transparent,
+                    Background = gb.IsError ? UiTheme.DangerCardBg : Brushes.Transparent,
+                    BorderBrush = gb.IsError ? UiTheme.DangerCardBorder : Brushes.Transparent,
                     BorderThickness = gb.IsError ? new Thickness(1) : new Thickness(0),
                     CornerRadius = gb.IsError ? new CornerRadius(10) : new CornerRadius(0),
                     Padding = gb.IsError ? new Thickness(14, 10, 14, 10) : new Thickness(0, 1, 0, 2),
@@ -6462,15 +6730,11 @@ public sealed class MainWindow : Window
                     memberStack.Children.Add(thoughtHost);
 
                     var bodyHost = new StackPanel();
-                    var streamTb = new TextBlock
-                    {
-                        FontFamily = UiTheme.BodyFont,
-                        FontSize = 13.8,
-                        Foreground = UiTheme.InkSecondary,
-                        TextWrapping = TextWrapping.Wrap,
-                        LineHeight = Math.Round(13.8 * 1.55),
-                        Text = "✦ 正在思考与输入…",
-                    };
+                    var streamTb = UiTheme.CreateSelectableTextBox(
+                        "✦ 正在思考与输入…",
+                        UiTheme.InkSecondary,
+                        13.8,
+                        Math.Round(13.8 * 1.55));
                     bodyHost.Children.Add(streamTb);
                     memberStack.Children.Add(bodyHost);
 
@@ -6575,15 +6839,15 @@ public sealed class MainWindow : Window
             {
                 // 旗舰无框文档流回复（Cursor / Claude Desktop / Linear 风格：告别笨重套娃气泡框）
                 var replyRow = new DockPanel { Margin = new Thickness(0, 2, 8, 6) };
-                var av = new AvatarControl(primaryAvatar, 30) { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 12, 0) };
+                var av = new AvatarControl(primaryAvatar, 36, roleId: primaryRole) { VerticalAlignment = VerticalAlignment.Top, Margin = new Thickness(0, 1, 12, 0) };
                 DockPanel.SetDock(av, Dock.Left);
                 replyRow.Children.Add(av);
 
                 bool isErrCard = !string.IsNullOrEmpty(error);
                 var card = new Border
                 {
-                    Background = isErrCard ? UiTheme.BrushHex("#170E12") : Brushes.Transparent,
-                    BorderBrush = isErrCard ? UiTheme.BrushHex("#4B1F2E") : Brushes.Transparent,
+                    Background = isErrCard ? UiTheme.DangerCardBg : Brushes.Transparent,
+                    BorderBrush = isErrCard ? UiTheme.DangerCardBorder : Brushes.Transparent,
                     BorderThickness = isErrCard ? new Thickness(1) : new Thickness(0),
                     CornerRadius = isErrCard ? new CornerRadius(10) : new CornerRadius(0),
                     Padding = isErrCard ? new Thickness(14, 11, 14, 11) : new Thickness(0, 1, 0, 4),
@@ -6608,8 +6872,8 @@ public sealed class MainWindow : Window
                 {
                     var errBadge = new Border
                     {
-                        Background = UiTheme.BrushHex("#381626"),
-                        BorderBrush = UiTheme.BrushHex("#802C49"),
+                        Background = UiTheme.DangerSoft,
+                        BorderBrush = UiTheme.DangerCardBorder,
                         BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(8),
                         Padding = new Thickness(7, 1.5, 7, 1.5),
@@ -6648,15 +6912,11 @@ public sealed class MainWindow : Window
                     cardStack.Children.Add(subagentHost);
 
                     var bodyHost = new StackPanel();
-                    var streamTb = new TextBlock
-                    {
-                        FontFamily = UiTheme.BodyFont,
-                        FontSize = 13.8,
-                        Foreground = UiTheme.InkSecondary,
-                        TextWrapping = TextWrapping.Wrap,
-                        LineHeight = Math.Round(13.8 * 1.58),
-                        Text = "✦ 正在星穹轨道中推演与处理…",
-                    };
+                    var streamTb = UiTheme.CreateSelectableTextBox(
+                        "✦ 正在星穹轨道中推演与处理…",
+                        UiTheme.InkSecondary,
+                        13.8,
+                        Math.Round(13.8 * 1.58));
                     bodyHost.Children.Add(streamTb);
                     cardStack.Children.Add(bodyHost);
 
@@ -6902,11 +7162,12 @@ public sealed class MainWindow : Window
                 replyRow.Children.Add(card);
                 container.Children.Add(replyRow);
 
-                // 回合极细底部分隔线，让多轮 Agent 对话具备精致文档节奏
+                // 回合极细底部分隔线，让多轮 Agent 对话具备精致文档节奏（深/浅双模自适应发丝线）
                 container.Children.Add(new Border
                 {
                     Height = 1,
-                    Background = UiTheme.BrushHex("#14161E"),
+                    Background = UiTheme.LineBorder,
+                    Opacity = 0.55,
                     Margin = new Thickness(38, 12, 8, 2),
                 });
             }
@@ -6922,15 +7183,16 @@ public sealed class MainWindow : Window
 
             var appCard = new Border
             {
-                Background = UiTheme.AmberSoft,
-                BorderBrush = UiTheme.AmberBorder,
-                BorderThickness = new Thickness(1.3),
-                CornerRadius = new CornerRadius(14),
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineStrong,
+                BorderThickness = new Thickness(1),
+                CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(16, 12, 16, 12),
                 Margin = new Thickness(44, 6, 36, 4),
             };
             var ast = new StackPanel();
-            ast.Children.Add(new TextBlock { Text = $"🔒 待你批准电脑操作：{label}", FontWeight = FontWeights.Bold, FontSize = 13.5, Foreground = UiTheme.AmberText });
+            var appHead = UiTheme.CreateStatusDotLabel($"待你批准电脑操作：{label}", UiTheme.AmberText, UiTheme.InkPrimary, 13.2);
+            ast.Children.Add(appHead);
             if (!string.IsNullOrEmpty(target))
             {
                 ast.Children.Add(new TextBlock { Text = $"目标：{target}", FontSize = 12, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 4, 0, 4) });
@@ -7226,12 +7488,11 @@ public sealed class MainWindow : Window
         var wrap = new StackPanel();
         var logBorder = new Border
         {
-            Background = UiTheme.BrushHex("#0D0F14"),
-            BorderBrush = UiTheme.BrushHex("#252936"),
-            BorderThickness = new Thickness(2, 0, 0, 0),
-            CornerRadius = new CornerRadius(0, 8, 8, 0),
-            Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(4, 6, 0, 2),
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1.5, 0, 0, 0),
+            Padding = new Thickness(12, 4, 4, 6),
+            Margin = new Thickness(3, 6, 0, 4),
             Visibility = Visibility.Collapsed,
         };
         var logStack = new StackPanel();
@@ -7247,24 +7508,24 @@ public sealed class MainWindow : Window
 
             (string tagLabel, Brush dotBrush, Brush tagBg, Brush tagFg) = ep switch
             {
-                "active" => ("启动大脑", UiTheme.BrushHex("#818CF8"), UiTheme.BrushHex("#181A26"), UiTheme.BrushHex("#C7D2FE")),
-                "native_tool" or "tool_call" => ("调用工具", UiTheme.Lagoon, UiTheme.BrushHex("#111C28"), UiTheme.BrushHex("#7DD3FC")),
-                "cloud_pc_activity" => ("云电脑", UiTheme.Emerald, UiTheme.BrushHex("#10241D"), UiTheme.BrushHex("#6EE7B7")),
-                "subagent_batch" => ("并发派发", UiTheme.BrushHex("#C084FC"), UiTheme.BrushHex("#1B1726"), UiTheme.BrushHex("#E9D5FF")),
-                "subagent_done" => ("子代理完成", UiTheme.Lagoon, UiTheme.BrushHex("#111C28"), UiTheme.BrushHex("#7DD3FC")),
+                "active" => ("启动大脑", UiTheme.Spruce, UiTheme.SpruceSoft, UiTheme.Spruce),
+                "native_tool" or "tool_call" => ("调用工具", UiTheme.Lagoon, UiTheme.LagoonSoft, UiTheme.Lagoon),
+                "cloud_pc_activity" => ("云电脑", UiTheme.Emerald, UiTheme.EmeraldSoft, UiTheme.Emerald),
+                "subagent_batch" => ("并发派发", UiTheme.Terracotta, UiTheme.TerracottaSoft, UiTheme.Terracotta),
+                "subagent_done" => ("子代理完成", UiTheme.Lagoon, UiTheme.LagoonSoft, UiTheme.Lagoon),
                 "subagent_error" => ("子代理失败", UiTheme.DangerText, UiTheme.DangerSoft, UiTheme.DangerText),
-                "skill_active" => ("技能 SOP", UiTheme.BrushHex("#A78BFA"), UiTheme.BrushHex("#1A1826"), UiTheme.BrushHex("#DDD6FE")),
-                "context_ref" => ("上下文引用", UiTheme.Lagoon, UiTheme.BrushHex("#111C28"), UiTheme.BrushHex("#7DD3FC")),
+                "skill_active" => ("技能 SOP", UiTheme.Terracotta, UiTheme.TerracottaSoft, UiTheme.Terracotta),
+                "context_ref" => ("上下文引用", UiTheme.Lagoon, UiTheme.LagoonSoft, UiTheme.Lagoon),
                 "file_diff" => ("文件改动", UiTheme.AmberText, UiTheme.AmberSoft, UiTheme.AmberText),
                 "tool_request" => ("申请批准", UiTheme.AmberText, UiTheme.AmberSoft, UiTheme.AmberText),
-                "tool_approved" => ("已批准", UiTheme.Lagoon, UiTheme.BrushHex("#111C28"), UiTheme.BrushHex("#7DD3FC")),
+                "tool_approved" => ("已批准", UiTheme.Lagoon, UiTheme.LagoonSoft, UiTheme.Lagoon),
                 "tool_denied" => ("已拒绝", UiTheme.DangerText, UiTheme.DangerSoft, UiTheme.DangerText),
-                "tool_running" => ("执行中", UiTheme.BrushHex("#818CF8"), UiTheme.BrushHex("#181A26"), UiTheme.BrushHex("#C7D2FE")),
-                "tool_result" => ("工具返回", UiTheme.BrushHex("#A78BFA"), UiTheme.BrushHex("#1A1826"), UiTheme.BrushHex("#DDD6FE")),
+                "tool_running" => ("执行中", UiTheme.Spruce, UiTheme.SpruceSoft, UiTheme.Spruce),
+                "tool_result" => ("工具返回", UiTheme.Terracotta, UiTheme.TerracottaSoft, UiTheme.Terracotta),
                 "approval" => ("等待批准", UiTheme.AmberText, UiTheme.AmberSoft, UiTheme.AmberText),
                 "error" or "tool_error" => ("执行中断", UiTheme.DangerText, UiTheme.DangerSoft, UiTheme.DangerText),
                 "verification_required" => ("需要验证", UiTheme.AmberText, UiTheme.AmberSoft, UiTheme.AmberText),
-                _ => ("过程记录", UiTheme.InkMuted, UiTheme.BrushHex("#151821"), UiTheme.InkSecondary),
+                _ => ("过程记录", UiTheme.InkMuted, UiTheme.CardSoft, UiTheme.InkSecondary),
             };
 
             string cleanText = et.Replace("conversation · ", "").Trim();
@@ -7357,37 +7618,26 @@ public sealed class MainWindow : Window
 
         var togglePill = new Border
         {
-            Background = UiTheme.BrushHex("#101218"),
-            BorderBrush = UiTheme.BrushHex("#1F222D"),
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(7),
-            Padding = new Thickness(9, 3.5, 10, 3.5),
-            HorizontalAlignment = HorizontalAlignment.Left,
+            Background = Brushes.Transparent,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(0, 0, 0, 1),
+            Padding = new Thickness(0, 2, 6, 6),
+            HorizontalAlignment = HorizontalAlignment.Stretch,
             Cursor = Cursors.Hand,
         };
         var toggleLabel = new TextBlock
         {
             Text = $"▸ 已执行 {Math.Max(count, 1)} 步",
-            FontSize = 11.2,
+            FontSize = 11.4,
             Foreground = UiTheme.InkMuted,
         };
         togglePill.Child = toggleLabel;
-        togglePill.MouseEnter += (_, _) =>
-        {
-            togglePill.Background = UiTheme.BrushHex("#171A23");
-            togglePill.BorderBrush = UiTheme.BrushHex("#2D3242");
-            toggleLabel.Foreground = UiTheme.InkPrimary;
-        };
-        togglePill.MouseLeave += (_, _) =>
-        {
-            togglePill.Background = UiTheme.BrushHex("#101218");
-            togglePill.BorderBrush = UiTheme.BrushHex("#1F222D");
-            toggleLabel.Foreground = UiTheme.InkMuted;
-        };
+        togglePill.MouseEnter += (_, _) => toggleLabel.Foreground = UiTheme.InkPrimary;
+        togglePill.MouseLeave += (_, _) => toggleLabel.Foreground = UiTheme.InkMuted;
         togglePill.MouseLeftButtonUp += (_, _) =>
         {
             bool open = logBorder.Visibility != Visibility.Visible;
-            logBorder.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            UiMotion.AnimateFold(logBorder, open);
             toggleLabel.Text = open
                 ? $"▾ 收起执行链路 · {Math.Max(count, 1)} 步"
                 : $"▸ 已执行 {Math.Max(count, 1)} 步";
@@ -7424,8 +7674,8 @@ public sealed class MainWindow : Window
         });
         return new Border
         {
-            Background = UiTheme.BrushHex("#101218"),
-            BorderBrush = UiTheme.BrushHex("#1F222D"),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(6),
             Padding = new Thickness(7, 2, 8, 2),
@@ -7511,10 +7761,10 @@ public sealed class MainWindow : Window
         // Details / Deliverable Mode
         _drawerTitle.Text = "会话详情与交付";
         _drawerTabsRow.Visibility = Visibility.Visible;
-        _drawerMembersTab.Background = !_drawerShowResult ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-        _drawerMembersTab.Foreground = !_drawerShowResult ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-        _drawerResultTab.Background = _drawerShowResult ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-        _drawerResultTab.Foreground = _drawerShowResult ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
+        _drawerMembersTab.Background = !_drawerShowResult ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+        _drawerMembersTab.Foreground = !_drawerShowResult ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+        _drawerResultTab.Background = _drawerShowResult ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+        _drawerResultTab.Foreground = _drawerShowResult ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
 
         if (!_drawerShowResult)
         {
@@ -7535,8 +7785,9 @@ public sealed class MainWindow : Window
                     Margin = new Thickness(0, 0, 0, 6),
                 };
                 var dk = new DockPanel();
-                string rAvKey = r["avatar"]?.GetValue<string>() ?? r["id"]?.GetValue<string>() ?? "";
-                var avCtrl = new AvatarControl(rAvKey, 32) { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
+                string rAvId = r["id"]?.GetValue<string>() ?? "";
+                string rAvKey = r["avatar"]?.GetValue<string>() ?? rAvId;
+                var avCtrl = new AvatarControl(rAvKey, 32, roleId: rAvId) { Margin = new Thickness(0, 0, 10, 0), VerticalAlignment = VerticalAlignment.Center };
                 DockPanel.SetDock(avCtrl, Dock.Left);
                 dk.Children.Add(avCtrl);
 
@@ -7654,7 +7905,7 @@ public sealed class MainWindow : Window
         _meterPopup.Child = null;
         var host = new Border
         {
-            Background = UiTheme.BrushHex("#0B0C11"),
+            Background = UiTheme.WarmPaper,
             Padding = new Thickness(18),
             Child = src,
         };
@@ -7724,8 +7975,8 @@ public sealed class MainWindow : Window
             var headRow = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 6) };
             var modeTag = UiTheme.CreateBadge(
                 isEstimated ? "字符估算" : "真实用量",
-                isEstimated ? UiTheme.BrushHex("#241E36") : UiTheme.BrushHex("#102926"),
-                isEstimated ? UiTheme.BrushHex("#C4B5FD") : UiTheme.BrushHex("#6EE7B7"));
+                isEstimated ? UiTheme.SpruceSoft : UiTheme.EmeraldSoft,
+                isEstimated ? UiTheme.Spruce : UiTheme.Emerald);
             headRow.Children.Add(modeTag);
 
             long? totalTok = totals?["total_tokens"]?.GetValue<long>();
@@ -7808,8 +8059,8 @@ public sealed class MainWindow : Window
             int sCalls = sessUsage["calls"]?.GetValue<int>() ?? 0;
             var sessCard = new Border
             {
-                Background = UiTheme.BrushHex("#111521"),
-                BorderBrush = UiTheme.BrushHex("#242C40"),
+                Background = UiTheme.LagoonCardBg,
+                BorderBrush = UiTheme.LagoonCardBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(9, 6, 9, 6),
@@ -7818,7 +8069,7 @@ public sealed class MainWindow : Window
                 {
                     Text = $"本会话累计（{sCalls} 次调用）：输入 {sIn:N0} · 输出 {sOut:N0} · 缓存读 {sRead:N0}",
                     FontSize = 10.8,
-                    Foreground = UiTheme.BrushHex("#93C5FD"),
+                    Foreground = UiTheme.Lagoon,
                     TextWrapping = TextWrapping.Wrap,
                 },
             };
@@ -8071,7 +8322,7 @@ public sealed class MainWindow : Window
         // 1. 高定原生模型单选列表（告别嵌套下拉框抢焦点闪退，点选即刻生效！）
         var modelListBorder = new Border
         {
-            Background = UiTheme.BrushHex("#0C0E14"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -8116,9 +8367,9 @@ public sealed class MainWindow : Window
             {
                 string id = obj["id"]?.GetValue<string>() ?? "";
                 bool active = string.Equals(id, activeMid, StringComparison.Ordinal);
-                row.Background = active ? UiTheme.BrushHex("#1A1F30") : Brushes.Transparent;
-                row.BorderBrush = active ? UiTheme.BrushHex("#38436A") : Brushes.Transparent;
-                dot.Fill = active ? UiTheme.Emerald : UiTheme.BrushHex("#34394A");
+                row.Background = active ? UiTheme.CardHover : Brushes.Transparent;
+                row.BorderBrush = active ? UiTheme.LineStrong : Brushes.Transparent;
+                dot.Fill = active ? UiTheme.Emerald : UiTheme.LineStrong;
                 nameTb.Foreground = active ? UiTheme.InkPrimary : UiTheme.InkSecondary;
                 nameTb.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
                 checkTb.Visibility = active ? Visibility.Visible : Visibility.Collapsed;
@@ -8210,9 +8461,9 @@ public sealed class MainWindow : Window
                 foreach (var (b, k, _) in pillMap)
                 {
                     bool on = string.Equals(k, activeKey, StringComparison.OrdinalIgnoreCase);
-                    b.Background = on ? UiTheme.BrushHex("#F4F4F6") : UiTheme.BrushHex("#171A24");
-                    b.Foreground = on ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-                    b.BorderBrush = on ? UiTheme.BrushHex("#F4F4F6") : UiTheme.LineBorder;
+                    b.Background = on ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+                    b.Foreground = on ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+                    b.BorderBrush = on ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
                     b.FontWeight = on ? FontWeights.SemiBold : FontWeights.Normal;
                 }
             }
@@ -8286,7 +8537,7 @@ public sealed class MainWindow : Window
             row.MouseEnter += (_, _) =>
             {
                 if (!string.Equals(mid, selectedModelObj?["id"]?.GetValue<string>(), StringComparison.Ordinal))
-                    row.Background = UiTheme.BrushHex("#141824");
+                    row.Background = UiTheme.CardHover;
             };
             row.MouseLeave += (_, _) =>
             {
@@ -8349,7 +8600,7 @@ public sealed class MainWindow : Window
 
         var card = new Border
         {
-            Background = UiTheme.BrushHex("#0C0E14"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(10),
@@ -8398,8 +8649,8 @@ public sealed class MainWindow : Window
         {
             Text = "⚡ 子智能体并发调度",
             FontSize = 12,
-            FontWeight = FontWeights.Bold,
-            Foreground = UiTheme.BrushHex("#E9D5FF"),
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
         });
         sp.Children.Add(topDock);
@@ -8414,9 +8665,9 @@ public sealed class MainWindow : Window
             foreach (var (k, b) in modeButtons)
             {
                 bool active = k == activeM;
-                b.Background = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-                b.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-                b.BorderBrush = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.LineBorder;
+                b.Background = active ? UiTheme.PrimaryBtnBg : UiTheme.CardWhite;
+                b.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+                b.BorderBrush = active ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
             }
         }
         void StyleConcButtons(int activeN)
@@ -8424,9 +8675,9 @@ public sealed class MainWindow : Window
             foreach (var (n, b) in concButtons)
             {
                 bool active = n == activeN;
-                b.Background = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.CardSoft;
-                b.Foreground = active ? UiTheme.BrushHex("#09090B") : UiTheme.InkSecondary;
-                b.BorderBrush = active ? UiTheme.BrushHex("#F4F4F6") : UiTheme.LineBorder;
+                b.Background = active ? UiTheme.PrimaryBtnBg : UiTheme.CardWhite;
+                b.Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
+                b.BorderBrush = active ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
             }
         }
 
@@ -8704,8 +8955,8 @@ public sealed class MainWindow : Window
 
         bool busy = IsCurrentRoomBusy();
         _queueTitleText.Text = busy
-            ? $"⏳ 待发队列（{list.Count} 条）· 点「插队发」立即打断当前回复，或等待顺序自动发"
-            : $"⏳ 待发队列（{list.Count} 条）· 正在准备发送下一条…";
+            ? $"待发队列（{list.Count} 条）· 点「插队发」立即打断当前回复，或等待顺序自动发"
+            : $"待发队列（{list.Count} 条）· 正在准备发送下一条…";
         _queueItemsStack.Children.Clear();
 
         for (int i = 0; i < list.Count; i++)
@@ -8714,8 +8965,8 @@ public sealed class MainWindow : Window
             int idx = i;
             var row = new Border
             {
-                Background = new SolidColorBrush(Color.FromArgb(115, 22, 32, 68)),
-                BorderBrush = new SolidColorBrush(Color.FromArgb(62, 118, 144, 232)),
+                Background = UiTheme.CardWhite,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(8, 4.5, 6, 4.5),
@@ -8726,8 +8977,8 @@ public sealed class MainWindow : Window
 
             var numPill = new Border
             {
-                Background = UiTheme.SpruceSoft,
-                BorderBrush = UiTheme.BrushHex("#283448"),
+                Background = UiTheme.CardSoft,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(5.5, 1, 5.5, 1),
@@ -8739,28 +8990,20 @@ public sealed class MainWindow : Window
                     FontFamily = UiTheme.MonoFont,
                     FontSize = 10.2,
                     FontWeight = FontWeights.SemiBold,
-                    Foreground = UiTheme.Lagoon,
+                    Foreground = UiTheme.InkSecondary,
                 },
             };
             DockPanel.SetDock(numPill, Dock.Left);
             dock.Children.Add(numPill);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var sendNowBtn = UiTheme.CreatePillButton(busy ? "⚡ 插队发" : "立即发", lagoon: !busy);
+            var sendNowBtn = UiTheme.CreatePillButton(busy ? "插队发" : "立即发");
             sendNowBtn.Padding = new Thickness(8, 1.5, 8, 1.5);
             sendNowBtn.FontSize = 10.6;
             sendNowBtn.Margin = new Thickness(4, 0, 3, 0);
-            if (busy)
-            {
-                sendNowBtn.Background = UiTheme.AmberSoft;
-                sendNowBtn.BorderBrush = UiTheme.AmberBorder;
-                sendNowBtn.Foreground = UiTheme.AmberText;
-                sendNowBtn.ToolTip = "立即打断当前正在执行的回复，并马上发送这一条消息";
-            }
-            else
-            {
-                sendNowBtn.ToolTip = "立即发送这一条消息";
-            }
+            sendNowBtn.ToolTip = busy
+                ? "立即打断当前正在执行的回复，并马上发送这一条消息"
+                : "立即发送这一条消息";
             sendNowBtn.Click += async (_, _) => await InterruptAndSendItemAsync(qItem);
             actions.Children.Add(sendNowBtn);
 
@@ -9180,8 +9423,8 @@ public sealed class MainWindow : Window
         };
         chip.MouseEnter += (_, _) =>
         {
-            chip.Background = new SolidColorBrush(Color.FromArgb(148, 25, 36, 78));
-            chip.BorderBrush = new SolidColorBrush(Color.FromArgb(62, 130, 152, 240));
+            chip.Background = UiTheme.CardHover;
+            chip.BorderBrush = UiTheme.LineBorder;
             tb.Foreground = UiTheme.InkPrimary;
             icoHost.Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkPrimary, 11.5);
         };
@@ -9233,8 +9476,8 @@ public sealed class MainWindow : Window
         };
         chip.MouseEnter += (_, _) =>
         {
-            chip.Background = new SolidColorBrush(Color.FromArgb(148, 25, 36, 78));
-            chip.BorderBrush = new SolidColorBrush(Color.FromArgb(62, 130, 152, 240));
+            chip.Background = UiTheme.CardHover;
+            chip.BorderBrush = UiTheme.LineBorder;
             if (!copied)
             {
                 tb.Foreground = UiTheme.InkPrimary;
@@ -9395,6 +9638,28 @@ public sealed class MainWindow : Window
 
             if (anyRunning)
             {
+                // 电脑操控实时点击涟漪消费：检测到 AI 在本机点击/拖拽坐标立即在屏幕对应位置绽放透明光环
+                try
+                {
+                    var pm = await Engine.GetAsync($"/api/pointer-markers?since={_lastPointerMarkerSeq}");
+                    int nextSeq = pm["seq"]?.GetValue<int>() ?? _lastPointerMarkerSeq;
+                    if (nextSeq > _lastPointerMarkerSeq)
+                    {
+                        _lastPointerMarkerSeq = nextSeq;
+                        if (pm["markers"] is JsonArray marr)
+                        {
+                            foreach (var mk in marr.OfType<JsonObject>())
+                            {
+                                int mx = mk["x"]?.GetValue<int>() ?? 0;
+                                int my = mk["y"]?.GetValue<int>() ?? 0;
+                                string act = mk["action"]?.GetValue<string>() ?? "点击";
+                                ComputerUseMarkerOverlay.ShowClickRipple(mx, my, act);
+                            }
+                        }
+                    }
+                }
+                catch { }
+
                 bool justFinished = false;
                 for (int i = 0; i < _conversationRuns.Count; i++)
                 {
@@ -9968,12 +10233,12 @@ public sealed class MainWindow : Window
                 {
                     string sid = s["id"]?.GetValue<string>() ?? "";
                     string sname = s["name"]?.GetValue<string>() ?? sid;
-                    AddInsertItem($"/{sid}  ·  {sname}", $"/{sid} ", UiTheme.BrushHex("#C4B5FD"));
+                    AddInsertItem($"/{sid}  ·  {sname}", $"/{sid} ", UiTheme.InkPrimary);
                 }
             }
 
             cm.Items.Add(new Separator());
-            AddInsertItem("📚 @kb:关键词  ·  检索本地知识库（RAG）", "@kb:", UiTheme.Lagoon);
+            AddInsertItem("@kb:关键词  ·  检索本地知识库（RAG）", "@kb:", UiTheme.InkPrimary);
 
             var wsData = await Engine.GetAsync("/api/workspace-files");
             var files = wsData["files"]?.AsArray() ?? new JsonArray();
@@ -10277,24 +10542,23 @@ public sealed class MainWindow : Window
     {
         var bar = new Border
         {
-            Background = UiTheme.BrushHex("#0A0B0F"),
-            BorderBrush = UiTheme.BrushHex("#1A1D26"),
-            BorderThickness = new Thickness(0, 0, 0, 1),
+            Background = UiTheme.SurfaceTopBar,
+            BorderThickness = new Thickness(0),
             Padding = new Thickness(10, 0, 4, 0),
         };
         var dock = new DockPanel { VerticalAlignment = VerticalAlignment.Stretch };
 
         // 右侧：原生窗口控制按钮
         var winBtns = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-        var minBtn = CreateCaptionButton("—", false, () => WindowState = WindowState.Minimized);
-        var maxBtn = CreateCaptionButton("□", false, () =>
+        _minWinBtn = CreateCaptionButton("—", false, () => WindowState = WindowState.Minimized);
+        _maxWinBtn = CreateCaptionButton("□", false, () =>
         {
             if (ShellMode == "compact") SetShellMode("main");
             else WindowState = WindowState == WindowState.Maximized ? WindowState.Normal : WindowState.Maximized;
         });
         var closeBtn = CreateCaptionButton("✕", true, Close);
-        winBtns.Children.Add(minBtn);
-        winBtns.Children.Add(maxBtn);
+        winBtns.Children.Add(_minWinBtn);
+        winBtns.Children.Add(_maxWinBtn);
         winBtns.Children.Add(closeBtn);
         DockPanel.SetDock(winBtns, Dock.Right);
         dock.Children.Add(winBtns);
@@ -10308,12 +10572,13 @@ public sealed class MainWindow : Window
             var btn = new Button
             {
                 Content = label,
-                FontSize = 12.2,
-                Foreground = UiTheme.BrushHex("#A6B0C3"),
+                FontSize = 11.4,
+                Foreground = UiTheme.InkMuted,
+                Opacity = 0.84,
                 Background = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
-                Padding = new Thickness(9, 4, 9, 4),
-                Margin = new Thickness(0, 0, 2, 0),
+                Padding = new Thickness(7, 3, 7, 3),
+                Margin = new Thickness(0, 0, 1, 0),
                 Cursor = Cursors.Hand,
                 VerticalAlignment = VerticalAlignment.Center,
             };
@@ -10331,9 +10596,9 @@ public sealed class MainWindow : Window
 
         ContextMenu NewDarkMenu() => new()
         {
-            Background = UiTheme.BrushHex("#12151E"),
+            Background = UiTheme.CardWhite,
             Foreground = UiTheme.InkPrimary,
-            BorderBrush = UiTheme.LineStrong,
+            BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             Padding = new Thickness(4),
         };
@@ -10407,10 +10672,11 @@ public sealed class MainWindow : Window
                 _sidebarVisible = toggleSide.IsChecked;
                 if (ShellMode == "main")
                 {
-                    _sidebarCol.Width = new GridLength(_sidebarVisible ? 232 : 0);
+                    AnimateSidebarWidth(_sidebarVisible ? 216 : 0);
                 }
             };
             cm.Items.Add(toggleSide);
+            cm.Items.Add(Item(UiTheme.IsLightTheme ? "切换为深邃纯黑主题" : "切换为柔和纯白主题", () => ApplyThemeMode(!UiTheme.IsLightTheme)));
             cm.Items.Add(Item("任务进度看板", () => SetDrawer(_drawerKind == "inbox" ? "" : "inbox")));
             cm.Items.Add(Item("产物与成员详情", () =>
             {
@@ -10443,40 +10709,63 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(menus, Dock.Left);
         dock.Children.Add(menus);
 
-        // 置顶小窗精简条（仅在 compact 模式显示）
-        _compactTopBar = new Border { Visibility = Visibility.Collapsed };
-        var compactRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        // Apple Spotlight 风格极简小窗单行顶栏（仅在 compact 模式显示：左侧雕塑小伴+标题，右侧 3 枚极净图标钮，彻底去除老旧黑框按钮堆砌）
+        _compactTopBar = new Border
+        {
+            Visibility = Visibility.Collapsed,
+            Padding = new Thickness(4, 0, 2, 0),
+        };
+        var compactDock = new DockPanel { LastChildFill = true, VerticalAlignment = VerticalAlignment.Center };
+
+        Button MakeCompactIconBtn(string iconKey, string tip, Action act)
+        {
+            var b = UiTheme.CreatePillButton("", quiet: true);
+            b.Width = 28;
+            b.Height = 28;
+            b.Padding = new Thickness(0);
+            b.Margin = new Thickness(1, 0, 1, 0);
+            b.ToolTip = tip;
+            b.Content = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkSecondary, 13.0);
+            b.Click += (_, _) => act();
+            WindowChrome.SetIsHitTestVisibleInChrome(b, true);
+            return b;
+        }
+
+        var compactRightOps = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        compactRightOps.Children.Add(MakeCompactIconBtn("phone", "实时语音通话", () => _ = OpenVoiceStudioAsync()));
+        compactRightOps.Children.Add(MakeCompactIconBtn("expand", "展开完整主窗口", () => SetShellMode("main")));
+        compactRightOps.Children.Add(MakeCompactIconBtn("tuck", "收为桌面悬浮小伴", () => SetShellMode("pet")));
+        compactRightOps.Children.Add(new Border
+        {
+            Width = 1,
+            Height = 13,
+            Background = UiTheme.LineBorder,
+            Margin = new Thickness(5, 0, 3, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        DockPanel.SetDock(compactRightOps, Dock.Right);
+        compactDock.Children.Add(compactRightOps);
+
+        var compactLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _compactAvatarHost = new Border
+        {
+            Margin = new Thickness(2, 0, 8, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = new AvatarControl("lead", 22, roleId: "lead"),
+        };
         _compactTitle = new TextBlock
         {
-            Text = "✦ 小伴置顶小窗",
-            FontSize = 12.2,
+            Text = "总管",
+            FontSize = 13.0,
             FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.Lagoon,
+            Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(4, 0, 10, 0),
         };
-        var compactVoiceBtn = UiTheme.CreatePillButton("语音", lagoon: true);
-        compactVoiceBtn.Padding = new Thickness(9, 2, 9, 2);
-        compactVoiceBtn.Margin = new Thickness(0, 0, 5, 0);
-        compactVoiceBtn.Click += async (_, _) => await OpenVoiceStudioAsync();
-        WindowChrome.SetIsHitTestVisibleInChrome(compactVoiceBtn, true);
+        compactLeft.Children.Add(_compactAvatarHost);
+        compactLeft.Children.Add(_compactTitle);
+        compactDock.Children.Add(compactLeft);
 
-        var compactPetBtn = UiTheme.CreatePillButton("收为小伴");
-        compactPetBtn.Padding = new Thickness(9, 2, 9, 2);
-        compactPetBtn.Margin = new Thickness(0, 0, 5, 0);
-        compactPetBtn.Click += (_, _) => SetShellMode("pet");
-        WindowChrome.SetIsHitTestVisibleInChrome(compactPetBtn, true);
-
-        var compactMainBtn = UiTheme.CreatePillButton("主窗口 ↗");
-        compactMainBtn.Padding = new Thickness(9, 2, 9, 2);
-        compactMainBtn.Click += (_, _) => SetShellMode("main");
-        WindowChrome.SetIsHitTestVisibleInChrome(compactMainBtn, true);
-
-        compactRow.Children.Add(_compactTitle);
-        compactRow.Children.Add(compactVoiceBtn);
-        compactRow.Children.Add(compactPetBtn);
-        compactRow.Children.Add(compactMainBtn);
-        _compactTopBar.Child = compactRow;
+        _compactTopBar.Child = compactDock;
         dock.Children.Add(_compactTopBar);
 
         bar.Child = dock;
@@ -10498,8 +10787,8 @@ public sealed class MainWindow : Window
         tpl.VisualTree = bd;
 
         var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        hover.Setters.Add(new Setter(Border.BackgroundProperty, UiTheme.BrushHex("#1A1E2A"), "bd"));
-        hover.Setters.Add(new Setter(Control.ForegroundProperty, UiTheme.InkPrimary));
+        hover.Setters.Add(new Setter(Border.BackgroundProperty, UiTheme.Dyn("UiTheme.CardHover"), "bd"));
+        hover.Setters.Add(new Setter(Control.ForegroundProperty, UiTheme.Dyn("UiTheme.InkPrimary")));
         tpl.Triggers.Add(hover);
         return tpl;
     }
@@ -10592,6 +10881,23 @@ public sealed class MainWindow : Window
             },
         };
         var dlg = new UnifiedSettingsDialog(_roles, _apiPresets, _workspacePath, cb, initialTab, Engine) { Owner = this };
+        ShowModalWithDepth(dlg);
+    }
+
+    public void SetTeamExpandedForTest(bool expanded)
+    {
+        _teamSectionExpanded = expanded;
+        RenderContacts();
+    }
+
+    public void OpenAvatarCustomizer(string roleId)
+    {
+        string cleanId = string.IsNullOrWhiteSpace(roleId) ? "lead" : roleId.Trim();
+        if (cleanId.StartsWith("role:", StringComparison.OrdinalIgnoreCase)) cleanId = cleanId[5..];
+        var rObj = FindRole(cleanId);
+        string rName = rObj?["name"]?.GetValue<string>() ?? (cleanId == "lead" ? "总管" : cleanId);
+        string baseAv = rObj?["avatar"]?.GetValue<string>() ?? cleanId;
+        var dlg = new AvatarCustomizerDialog(cleanId, rName, baseAv) { Owner = this };
         ShowModalWithDepth(dlg);
     }
 
@@ -10692,20 +10998,29 @@ public sealed class MainWindow : Window
             : "info"
         );
 
-        (Brush bg, Brush border, Brush fg, Brush iconBg, string iconKey) = resolved switch
+        // 2026 统一浮条度量衡：纯净中性浮层（PopupBg + 1px PopupBorder）+ 清晰主墨色正文，仅用左侧一枚极简语义图标表达成功/警告/错误
+        (Brush iconFg, string iconKey) = resolved switch
         {
-            "error" => (UiTheme.BrushHex("#F22E1322"), UiTheme.BrushHex("#8E2E4E"), UiTheme.BrushHex("#FECDD3"), UiTheme.BrushHex("#4A1B31"), "alert"),
-            "warning" => (UiTheme.BrushHex("#F22A2010"), UiTheme.BrushHex("#946E24"), UiTheme.BrushHex("#FDE68A"), UiTheme.BrushHex("#423112"), "alert"),
-            "success" => (UiTheme.BrushHex("#F5181624"), UiTheme.BrushHex("#6C5CE7"), UiTheme.BrushHex("#E0D7FF"), UiTheme.BrushHex("#242238"), "check"),
-            _ => (UiTheme.BrushHex("#F5121822"), UiTheme.BrushHex("#2B4666"), UiTheme.BrushHex("#E0F2FE"), UiTheme.BrushHex("#172638"), "info"),
+            "error" => (UiTheme.DangerText, "alert"),
+            "warning" => (UiTheme.AmberText, "alert"),
+            "success" => (UiTheme.Emerald, "check"),
+            _ => (UiTheme.InkSecondary, "info"),
         };
 
-        _toastCard.Background = bg;
-        _toastCard.BorderBrush = border;
-        _toastText.Text = msg;
-        _toastText.Foreground = fg;
-        _toastIconHost.Background = iconBg;
-        _toastIconHost.Child = UiTheme.CreateVectorIcon(iconKey, fg, 12.5);
+        _toastCard.Background = UiTheme.IsLightTheme ? UiTheme.BrushHex("#FFFFFF") : UiTheme.BrushHex("#18181B");
+        _toastCard.BorderBrush = resolved == "error" ? UiTheme.DangerCardBorder : UiTheme.PopupBorder;
+        _toastCard.CornerRadius = new CornerRadius(12);
+        _toastCard.Effect = new DropShadowEffect
+        {
+            BlurRadius = 20,
+            ShadowDepth = 4,
+            Opacity = UiTheme.IsLightTheme ? 0.12 : 0.42,
+            Color = Colors.Black,
+        };
+        _toastText.Text = UiTheme.StripDecorativeEmoji(msg);
+        _toastText.Foreground = UiTheme.InkPrimary;
+        _toastIconHost.Background = Brushes.Transparent;
+        _toastIconHost.Child = UiTheme.CreateVectorIcon(iconKey, iconFg, 13.5);
         _toastCard.Visibility = Visibility.Visible;
         UiMotion.SlideFadeIn(_toastCard, fromY: -10, fromX: 0, durationMs: 180);
 
@@ -10911,8 +11226,8 @@ public sealed class MainWindow : Window
                     Width = 18,
                     Height = 18,
                     CornerRadius = new CornerRadius(9),
-                    Background = new SolidColorBrush(Color.FromArgb(220, 14, 20, 44)),
-                    BorderBrush = SpatialGlass.GlassRimBrush(110, 40),
+                    Background = UiTheme.PrimaryBtnBg,
+                    BorderBrush = UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
                     HorizontalAlignment = HorizontalAlignment.Right,
                     VerticalAlignment = VerticalAlignment.Top,
@@ -10924,7 +11239,7 @@ public sealed class MainWindow : Window
                         Text = "×",
                         FontSize = 11.5,
                         FontWeight = FontWeights.Bold,
-                        Foreground = Brushes.White,
+                        Foreground = UiTheme.PrimaryBtnFg,
                         HorizontalAlignment = HorizontalAlignment.Center,
                         VerticalAlignment = VerticalAlignment.Center,
                         Margin = new Thickness(0, -1, 0, 0),
@@ -10945,11 +11260,11 @@ public sealed class MainWindow : Window
                 bool isVidItem = item.Kind == "video" && !string.IsNullOrEmpty(item.LocalPath) && File.Exists(item.LocalPath);
                 var chip = new Border
                 {
-                    Background = isVidItem ? UiTheme.BrushHex("#151C30") : SpatialGlass.IslandSurface(186, 160),
-                    BorderBrush = isVidItem ? UiTheme.BrushHex("#384B82") : SpatialGlass.GlassRimBrush(66, 20),
+                    Background = UiTheme.CardSoft,
+                    BorderBrush = UiTheme.LineBorder,
                     BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(12),
-                    Padding = new Thickness(10, 6, 7, 6),
+                    CornerRadius = new CornerRadius(10),
+                    Padding = new Thickness(10, 5.5, 7, 5.5),
                     Margin = new Thickness(0, 0, 8, 4),
                     VerticalAlignment = VerticalAlignment.Center,
                     Cursor = isVidItem ? Cursors.Hand : Cursors.Arrow,
@@ -10961,9 +11276,11 @@ public sealed class MainWindow : Window
                         ShowModalWithDepth(new VideoPreviewDialog(this, item.Name, item.SizeLabel, item.LocalPath));
                 }
                 var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+                row.Children.Add(UiTheme.CreateVectorIcon(isVidItem ? "image" : "file", UiTheme.InkSecondary, 12.5));
                 row.Children.Add(new TextBlock
                 {
-                    Text = $"{(isVidItem ? "🎬" : "📄")} {item.Name}",
+                    Text = item.Name,
+                    Margin = new Thickness(5.5, 0, 0, 0),
                     FontSize = 12,
                     Foreground = UiTheme.InkPrimary,
                     MaxWidth = 190,
@@ -11131,9 +11448,9 @@ public sealed class MainWindow : Window
             return;
         }
 
-        _voiceBar.Background = UiTheme.BrushHex("#EB15141E");
-        _voiceBar.BorderBrush = UiTheme.BrushHex("#9D3B8A");
-        _voicePulseDot.Fill = UiTheme.BrushHex("#FB7185");
+        _voiceBar.Background = UiTheme.PopupBg;
+        _voiceBar.BorderBrush = UiTheme.PopupBorder;
+        _voicePulseDot.Fill = UiTheme.DangerText;
         _voicePulseDot.Opacity = 1.0;
         _voiceStatusText.Text = "正在聆听 · 00:00 · 说完点右侧转文字或按 Ctrl+M（Esc 取消）";
         _voiceCancelBtn.Visibility = Visibility.Visible;
@@ -11142,9 +11459,9 @@ public sealed class MainWindow : Window
         _voiceBar.Visibility = Visibility.Visible;
         UiMotion.SlideFadeIn(_voiceBar, fromY: 6, fromX: 0, durationMs: 150);
 
-        _voiceInputBtn.Background = UiTheme.BrushHex("#2A131A");
-        _voiceInputBtn.BorderBrush = UiTheme.BrushHex("#7F2B41");
-        _voiceInputBtn.Content = UiTheme.CreateVectorIcon("stop", UiTheme.BrushHex("#FB7185"), 10.5);
+        _voiceInputBtn.Background = UiTheme.DangerSoft;
+        _voiceInputBtn.BorderBrush = UiTheme.DangerCardBorder;
+        _voiceInputBtn.Content = UiTheme.CreateVectorIcon("stop", UiTheme.DangerText, 10.5);
         _voiceInputBtn.ToolTip = "正在录音（点击停止并转文字，按 Esc 取消）";
         UpdateVoiceWaveform(0.08);
     }
@@ -11201,16 +11518,16 @@ public sealed class MainWindow : Window
 
         _voiceTranscribing = true;
         _voiceInputBtn.IsEnabled = false;
-        _voiceInputBtn.Background = UiTheme.LagoonSoft;
-        _voiceInputBtn.BorderBrush = UiTheme.BrushHex("#273D54");
-        _voiceInputBtn.Content = UiTheme.CreateVectorIcon("mic", UiTheme.Lagoon, 13.5);
+        _voiceInputBtn.Background = UiTheme.CardHover;
+        _voiceInputBtn.BorderBrush = UiTheme.LineBorder;
+        _voiceInputBtn.Content = UiTheme.CreateVectorIcon("mic", UiTheme.InkPrimary, 13.5);
         _voiceInputBtn.ToolTip = "正在把语音转为文字…";
 
-        _voiceBar.Background = UiTheme.BrushHex("#EB111924");
-        _voiceBar.BorderBrush = UiTheme.BrushHex("#2A4159");
-        _voicePulseDot.Fill = UiTheme.Lagoon;
+        _voiceBar.Background = UiTheme.PopupBg;
+        _voiceBar.BorderBrush = UiTheme.PopupBorder;
+        _voicePulseDot.Fill = UiTheme.Emerald;
         _voicePulseDot.Opacity = 1.0;
-        _voiceStatusText.Text = $"⏳ 正在把 {durSec:F1} 秒语音转为文字…";
+        _voiceStatusText.Text = $"正在将 {durSec:F1} 秒语音转为文字…";
         _voiceCancelBtn.Visibility = Visibility.Collapsed;
         _voiceDoneBtn.Visibility = Visibility.Collapsed;
         _voiceSendBtn.Visibility = Visibility.Collapsed;
@@ -11248,12 +11565,12 @@ public sealed class MainWindow : Window
 
             if (autoSend && CurrentView != "machine")
             {
-                ShowNotice($"🎙 已识别并发送（{engName}）", "success");
+                ShowNotice($"语音已识别并发送（{engName}）", "success");
                 await SendCurrentAsync();
             }
             else
             {
-                ShowNotice($"🎙 语音转文字完成（{engName}），按 Enter 即可发送。", "success");
+                ShowNotice($"语音转文字完成（{engName}），按 Enter 即可发送。", "success");
             }
         }
         catch (Exception ex)
@@ -11270,18 +11587,18 @@ public sealed class MainWindow : Window
             ResetVoiceInputUi();
             return;
         }
-        _voiceBar.Background = UiTheme.BrushHex("#EB15141E");
-        _voiceBar.BorderBrush = UiTheme.BrushHex("#9D3B8A");
-        _voicePulseDot.Fill = UiTheme.BrushHex("#FB7185");
+        _voiceBar.Background = UiTheme.PopupBg;
+        _voiceBar.BorderBrush = UiTheme.PopupBorder;
+        _voicePulseDot.Fill = UiTheme.DangerText;
         _voicePulseDot.Opacity = 1.0;
         _voiceStatusText.Text = "正在聆听 · 00:03 · 说完点右侧转文字或按 Ctrl+M（Esc 取消）";
         _voiceCancelBtn.Visibility = Visibility.Visible;
         _voiceDoneBtn.Visibility = Visibility.Visible;
         _voiceSendBtn.Visibility = Visibility.Visible;
         _voiceBar.Visibility = Visibility.Visible;
-        _voiceInputBtn.Background = UiTheme.BrushHex("#2A131A");
-        _voiceInputBtn.BorderBrush = UiTheme.BrushHex("#7F2B41");
-        _voiceInputBtn.Content = UiTheme.CreateVectorIcon("stop", UiTheme.BrushHex("#FB7185"), 10.5);
+        _voiceInputBtn.Background = UiTheme.DangerSoft;
+        _voiceInputBtn.BorderBrush = UiTheme.DangerCardBorder;
+        _voiceInputBtn.Content = UiTheme.CreateVectorIcon("stop", UiTheme.DangerText, 10.5);
         _voiceSmoothLevel = sampleLevel;
         UpdateVoiceWaveform(sampleLevel);
     }

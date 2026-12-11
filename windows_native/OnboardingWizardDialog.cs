@@ -11,7 +11,9 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Animation;
 using System.Windows.Shapes;
+using System.Windows.Threading;
 
 namespace AgyWorkbench;
 
@@ -71,7 +73,7 @@ public sealed class OnboardingWizardDialog : Window
 
     private static readonly BeginnerProviderOption[] BeginnerProviders =
     {
-        new("siliconflow", "硅基流动 SiliconFlow", "注册送免费额度", "国内直连无需代理，支持 DeepSeek / Qwen 等主流模型，适合作为免配额扩充主力。", "openai", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "https://cloud.siliconflow.cn/i/DeG8SDq5", "sk-...", "cn", "提示：点击链接含作者邀请码，新用户注册双方均可获赠官方免费额度（完全自愿，也可自行前往官网注册）。"),
+        new("siliconflow", "硅基流动", "注册送免费额度", "国内直连无需代理（SiliconFlow），支持 DeepSeek / Qwen 等主流模型，适合免配额扩充主力。", "openai", "https://api.siliconflow.cn/v1", "deepseek-ai/DeepSeek-V3", "https://cloud.siliconflow.cn/i/DeG8SDq5", "sk-...", "cn", "提示：点击链接含作者邀请码，新用户注册双方均可获赠官方免费额度（完全自愿，也可自行前往官网注册）。"),
         new("zhipu", "智谱 AI", "GLM-4-Flash 免费", "国内直连，注册即可创建免费 API Key 立即开聊。", "openai", "https://open.bigmodel.cn/api/paas/v4", "glm-4-flash", "https://open.bigmodel.cn/usercenter/apikeys", "xxxx.xxxx", "cn"),
         new("bailian", "阿里云百炼", "新用户免费额度", "通义千问官方平台，国内直连稳定，也支持语音通话。", "openai", "https://dashscope.aliyuncs.com/compatible-mode/v1", "qwen-plus", "https://bailian.console.aliyun.com/?apiKey=1", "sk-...", "cn"),
         new("volcengine", "火山方舟 · 豆包", "国内直连", "字节跳动豆包官方平台，也可调用 DeepSeek 等模型。", "openai", "https://ark.cn-beijing.volces.com/api/v3", "doubao-1-5-pro-32k-250115", "https://console.volcengine.com/ark/region:ark+cn-beijing/apiKey", "填写方舟 Key", "cn"),
@@ -88,6 +90,8 @@ public sealed class OnboardingWizardDialog : Window
 
     private int _step = 0; // 0 = Welcome, 1 = Connect Brain, 2 = Ready
     private string _activeConnectTab = "cn";
+    private bool _expandManualApiInStep2;
+    private bool _showMoreProviders;
     private readonly Border[] _stepPills = new Border[3];
     private readonly TextBlock[] _stepLabels = new TextBlock[3];
     private readonly ContentControl _stageHost = new();
@@ -106,31 +110,45 @@ public sealed class OnboardingWizardDialog : Window
         _dataDir = dataDir;
         _step = Math.Clamp(initialStep, 0, 2);
 
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "新手引导", 780, 668);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "新手引导", 720, 620);
 
-        var root = new Grid();
+        var root = new Grid { Height = 542 };
         root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
 
-        // 顶部三步极简进度条
-        var stepBar = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 16) };
-        var stepNames = new[] { "1 · 认识星穹小伴", "2 · 接入 AI 大脑", "3 · 开始使用" };
+        // 顶部无框排版式三步进度条（去掉厚重矩形卡片框，用纯字体层级与底部细线指示进度）
+        var stepBar = new StackPanel
+        {
+            Orientation = Orientation.Horizontal,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 2, 0, 18),
+        };
+        var stepNames = new[] { "1  认识小伴", "2  接入大脑", "3  开始使用" };
         for (int i = 0; i < 3; i++)
         {
             int idx = i;
+            if (i > 0)
+            {
+                stepBar.Children.Add(new Border
+                {
+                    Width = 24,
+                    Height = 1,
+                    Background = UiTheme.LineBorder,
+                    VerticalAlignment = VerticalAlignment.Center,
+                    Margin = new Thickness(10, 0, 10, 0),
+                });
+            }
             var tb = new TextBlock
             {
                 Text = stepNames[i],
-                FontSize = 11.8,
-                HorizontalAlignment = HorizontalAlignment.Center,
+                FontSize = 12.2,
                 VerticalAlignment = VerticalAlignment.Center,
             };
             var pill = new Border
             {
-                CornerRadius = new CornerRadius(9),
-                BorderThickness = new Thickness(1),
-                Padding = new Thickness(10, 6.5, 10, 6.5),
-                Margin = new Thickness(i == 0 ? 0 : 4, 0, i == 2 ? 0 : 4, 0),
+                Background = Brushes.Transparent,
+                BorderThickness = new Thickness(0, 0, 0, 2),
+                Padding = new Thickness(4, 2, 4, 6),
                 Cursor = idx < 2 ? Cursors.Hand : Cursors.Arrow,
                 Child = tb,
             };
@@ -257,9 +275,32 @@ public sealed class OnboardingWizardDialog : Window
         _detectedLocal.Clear();
         _detectedLocal.AddRange(hits);
         _localScanDone = true;
-        if (_step == 1)
+        if (_step == 0)
+        {
+            UpdateWelcomeRadarBanner();
+        }
+        else if (_step == 1)
         {
             SetStep(1);
+        }
+    }
+
+    private TextBlock? _welcomeRadarText;
+
+    private void UpdateWelcomeRadarBanner()
+    {
+        if (_welcomeRadarText == null) return;
+        if (_detectedLocal.Count > 0)
+        {
+            string firstName = _detectedLocal[0].Title;
+            string suffix = _detectedLocal.Count > 1 ? $" 等 {_detectedLocal.Count} 个本机引擎" : " 本机引擎";
+            _welcomeRadarText.Foreground = UiTheme.Emerald;
+            _welcomeRadarText.Text = $"✓ 已检测到 {firstName}{suffix}，下一步点一下即可免 Key 开聊";
+        }
+        else if (_localScanDone)
+        {
+            _welcomeRadarText.Foreground = UiTheme.InkMuted;
+            _welcomeRadarText.Text = "下一步 30 秒即可完成接入，支持国内免费额度、原厂订阅与本地离线模型";
         }
     }
 
@@ -270,18 +311,19 @@ public sealed class OnboardingWizardDialog : Window
         {
             bool active = i == _step;
             bool done = i < _step;
-            _stepPills[i].Background = active ? UiTheme.BrushHex("#182136") : (done ? UiTheme.BrushHex("#10221C") : UiTheme.BrushHex("#10121A"));
-            _stepPills[i].BorderBrush = active ? UiTheme.BrushHex("#3E588F") : (done ? UiTheme.BrushHex("#1F5A46") : UiTheme.LineBorder);
-            _stepLabels[i].Foreground = active ? UiTheme.InkPrimary : (done ? UiTheme.BrushHex("#6EE7B7") : UiTheme.InkMuted);
+            _stepPills[i].BorderBrush = active ? UiTheme.Spruce : Brushes.Transparent;
+            _stepLabels[i].Foreground = active ? UiTheme.InkPrimary : (done ? UiTheme.Emerald : UiTheme.InkMuted);
             _stepLabels[i].FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
         }
 
-        _stageHost.Content = _step switch
+        UIElement nextView = _step switch
         {
             0 => BuildWelcomeStep(),
             1 => BuildConnectStep(),
             _ => BuildReadyStep(),
         };
+        _stageHost.Content = nextView;
+        UiMotion.CrossfadeStage(nextView);
     }
 
     private UIElement BuildWelcomeStep()
@@ -290,24 +332,24 @@ public sealed class OnboardingWizardDialog : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var center = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-
-        // 主角总管头像 + 柔和光晕
-        var avWrap = new Border
+        // 极致减法欢迎页：居中视线追踪吉祥物 + 一句大白话定位 + 3 行无框细线核心价值（彻底去除繁杂图表框）
+        var center = new StackPanel
         {
-            Width = 84,
-            Height = 84,
-            CornerRadius = new CornerRadius(24),
-            Background = new RadialGradientBrush(Color.FromArgb(65, 56, 189, 248), Color.FromArgb(0, 56, 189, 248)),
+            VerticalAlignment = VerticalAlignment.Center,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 14),
-            Child = new AvatarControl("lead", 68) { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            MaxWidth = 500,
         };
-        center.Children.Add(avWrap);
+
+        center.Children.Add(new AvatarControl("lead", 78)
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 0, 14),
+        });
 
         center.Children.Add(new TextBlock
         {
-            Text = "欢迎来到 StarBot",
+            Text = "你好，我是星穹小伴",
             FontSize = 26,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -315,65 +357,89 @@ public sealed class OnboardingWizardDialog : Window
         });
         center.Children.Add(new TextBlock
         {
-            Text = "不是浏览器插件，也不是网页 —— 这是装在你电脑上的原生个人 AI 工作台。",
-            FontSize = 13.2,
-            Foreground = UiTheme.InkSecondary,
+            Text = "装在你电脑上的原生个人 AI 工作台",
+            FontSize = 13.4,
+            Foreground = UiTheme.InkMuted,
             HorizontalAlignment = HorizontalAlignment.Center,
-            TextAlignment = TextAlignment.Center,
-            Margin = new Thickness(24, 8, 24, 24),
+            Margin = new Thickness(0, 6, 0, 28),
         });
 
-        var cards = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 10) };
         var pillars = new[]
         {
-            ("sparkles", "总管与专业团队", "平时直接找总管聊天，遇到复杂任务会自动派发多路子智能体并行处理。", "#7DD3FC"),
-            ("cpu", "聚合任意 AI 大脑", "支持免费 API Key、国内主流大模型与本地 Ollama，一次配置全队复用。", "#A78BFA"),
-            ("monitor", "语音与 Bot 的电脑", "点右上角即可和总管直接实时通话，也可以连接远程电脑 24 小时替你干活。", "#34D399"),
+            ("01", "一句话派活", "复杂任务与百份文档自动并行处理，几秒汇总成品"),
+            ("02", "替你操作电脑与网页", "改前自动留底，任何文件修改随时一键反悔"),
+            ("03", "自由接入 AI 大脑", "原厂订阅、免费额度或本机离线模型全都能用"),
         };
-        foreach (var (ico, title, desc, hex) in pillars)
+        for (int pi = 0; pi < pillars.Length; pi++)
         {
-            var st = new StackPanel();
-            var icoBox = new Border
+            var (num, title, desc) = pillars[pi];
+            var row = new Border
             {
-                Width = 30,
-                Height = 30,
-                CornerRadius = new CornerRadius(9),
-                Background = UiTheme.BrushHex("#171C2A"),
-                BorderBrush = UiTheme.BrushHex("#283047"),
-                BorderThickness = new Thickness(1),
-                HorizontalAlignment = HorizontalAlignment.Left,
-                Margin = new Thickness(0, 0, 0, 10),
-                Child = UiTheme.CreateVectorIcon(ico, UiTheme.BrushHex(hex), 14.5),
-            };
-            st.Children.Add(icoBox);
-            st.Children.Add(new TextBlock { Text = title, FontSize = 13.4, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 0, 5) });
-            st.Children.Add(new TextBlock { Text = desc, FontSize = 11.6, Foreground = UiTheme.InkMuted, TextWrapping = TextWrapping.Wrap, LineHeight = 18 });
-
-            cards.Children.Add(new Border
-            {
-                Background = UiTheme.BrushHex("#10131C"),
                 BorderBrush = UiTheme.LineBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(13),
-                Padding = new Thickness(14, 14, 14, 14),
-                Margin = new Thickness(5),
-                Child = st,
+                BorderThickness = new Thickness(0, pi == 0 ? 1 : 0, 0, 1),
+                Padding = new Thickness(4, 13, 4, 13),
+            };
+            var dock = new DockPanel();
+            var numTb = new TextBlock
+            {
+                Text = num,
+                FontFamily = UiTheme.MonoFont,
+                FontSize = 11.8,
+                Foreground = UiTheme.InkMuted,
+                Width = 34,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+            DockPanel.SetDock(numTb, Dock.Left);
+            dock.Children.Add(numTb);
+
+            var linePanel = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            linePanel.Children.Add(new TextBlock
+            {
+                Text = title,
+                FontSize = 13.4,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiTheme.InkPrimary,
+                Width = 148,
+                VerticalAlignment = VerticalAlignment.Center,
             });
+            linePanel.Children.Add(new TextBlock
+            {
+                Text = desc,
+                FontSize = 12.2,
+                Foreground = UiTheme.InkMuted,
+                VerticalAlignment = VerticalAlignment.Center,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+            dock.Children.Add(linePanel);
+            row.Child = dock;
+            center.Children.Add(row);
         }
-        center.Children.Add(cards);
+
+        _welcomeRadarText = new TextBlock
+        {
+            Text = "正在检测本机可用引擎…",
+            FontSize = 11.8,
+            Foreground = UiTheme.InkMuted,
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(0, 22, 0, 0),
+        };
+        center.Children.Add(_welcomeRadarText);
+        UpdateWelcomeRadarBanner();
+
         Grid.SetRow(center, 0);
         grid.Children.Add(center);
 
-        // 底部操作栏
         var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 12, 0, 0) };
-        var skipBtn = UiTheme.CreatePillButton("稍后再说", quiet: true);
+        var skipBtn = UiTheme.CreatePillButton("先逛逛", quiet: true);
         skipBtn.Foreground = UiTheme.InkMuted;
         skipBtn.Click += (_, _) => { MarkCompleted(_dataDir); Close(); };
         DockPanel.SetDock(skipBtn, Dock.Left);
         footer.Children.Add(skipBtn);
 
-        var nextBtn = UiTheme.CreatePillButton("下一步：接入 AI 大脑 →", primary: true);
-        nextBtn.Padding = new Thickness(18, 8, 18, 8);
+        var nextBtn = UiTheme.CreatePillButton("开始接入 →", primary: true);
+        nextBtn.Padding = new Thickness(20, 8, 20, 8);
         nextBtn.FontSize = 12.8;
         nextBtn.Click += (_, _) => SetStep(1);
         DockPanel.SetDock(nextBtn, Dock.Right);
@@ -393,99 +459,176 @@ public sealed class OnboardingWizardDialog : Window
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 4, 0) };
         var stack = new StackPanel();
 
-        stack.Children.Add(new TextBlock
-        {
-            Text = "接入你的第一个 AI 大脑",
-            FontSize = 19,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.InkPrimary,
-        });
-        stack.Children.Add(new TextBlock
-        {
-            Text = "没有 Key 也没关系 —— 选一家提供免费额度的国内平台 30 秒领一个，或者直接使用本机已安装的免费引擎。",
-            FontSize = 12,
-            Foreground = UiTheme.InkMuted,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 4, 0, 12),
-        });
-
         var noticeText = new TextBlock
         {
             FontSize = 11.8,
             TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 4),
+            Margin = new Thickness(0, 8, 0, 4),
             Visibility = Visibility.Collapsed,
         };
 
-        // 1. 本机自动体检卡片（如发现 Ollama / Codex / Antigravity 直接一键使用！）
-        if (_detectedLocal.Count > 0)
+        // 渐进式聚焦：若本机已检测到可用引擎且用户未主动展开手动 Key，仅呈现干净的本机引擎一键列表（告别 25 控件信息轰炸）
+        if (_detectedLocal.Count > 0 && !_expandManualApiInStep2)
         {
-            var localBox = new Border
+            stack.VerticalAlignment = VerticalAlignment.Center;
+            stack.Margin = new Thickness(28, 6, 28, 0);
+            stack.Children.Add(new TextBlock
             {
-                Background = UiTheme.BrushHex("#0E1D19"),
-                BorderBrush = UiTheme.BrushHex("#1E5745"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(12, 10, 12, 10),
-                Margin = new Thickness(0, 0, 0, 12),
-            };
-            var lStack = new StackPanel();
-            lStack.Children.Add(new TextBlock
-            {
-                Text = "检测到本机可用引擎 · 无需填 Key",
-                FontSize = 12,
+                Text = "选择你的 AI 大脑",
+                FontSize = 21,
                 FontWeight = FontWeights.SemiBold,
-                Foreground = UiTheme.BrushHex("#6EE7B7"),
-                Margin = new Thickness(0, 0, 0, 7),
+                Foreground = UiTheme.InkPrimary,
             });
-            foreach (var hit in _detectedLocal)
+            stack.Children.Add(new TextBlock
             {
-                var cap = hit;
-                var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
-                var useBtn = UiTheme.CreatePillButton("直接使用 →", primary: true);
-                useBtn.Padding = new Thickness(12, 4.5, 12, 4.5);
-                useBtn.FontSize = 11.6;
+                Text = "已在本机找到可用引擎，点一下即可免填 Key 直接开聊。",
+                FontSize = 12.6,
+                Foreground = UiTheme.InkMuted,
+                Margin = new Thickness(0, 5, 0, 20),
+            });
+
+            for (int hi = 0; hi < _detectedLocal.Count; hi++)
+            {
+                var cap = _detectedLocal[hi];
+                bool isFirst = hi == 0;
+                var row = new DockPanel();
+                var useBtn = UiTheme.CreatePillButton(isFirst ? "一键接入 →" : "接入 →", primary: isFirst, quiet: !isFirst);
+                useBtn.Padding = new Thickness(14, 6, 14, 6);
+                useBtn.FontSize = 12;
+                useBtn.Margin = new Thickness(12, 0, 0, 0);
+                if (!isFirst)
+                {
+                    useBtn.Foreground = UiTheme.InkSecondary;
+                    useBtn.BorderBrush = UiTheme.LineBorder;
+                }
                 useBtn.Click += async (_, _) =>
                 {
                     useBtn.IsEnabled = false;
                     useBtn.Content = "配置中…";
                     await ApplyConnectionAsync(cap.Provider, cap.Endpoint, cap.Model, "", cap.Title, "unconfigured", noticeText);
                     useBtn.IsEnabled = true;
-                    useBtn.Content = "直接使用 →";
+                    useBtn.Content = isFirst ? "一键接入 →" : "接入 →";
                 };
                 DockPanel.SetDock(useBtn, Dock.Right);
                 row.Children.Add(useBtn);
 
-                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
-                info.Children.Add(new TextBlock { Text = cap.Title, FontSize = 12.6, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary });
-                info.Children.Add(new TextBlock { Text = cap.Subtitle, FontSize = 11, Foreground = UiTheme.InkSecondary });
+                var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+                info.Children.Add(new TextBlock
+                {
+                    Text = cap.Title,
+                    FontSize = 13.6,
+                    FontWeight = FontWeights.SemiBold,
+                    Foreground = UiTheme.InkPrimary,
+                });
+                info.Children.Add(new TextBlock
+                {
+                    Text = cap.Subtitle,
+                    FontSize = 11.4,
+                    Foreground = UiTheme.InkMuted,
+                    Margin = new Thickness(0, 2, 0, 0),
+                    TextTrimming = TextTrimming.CharacterEllipsis,
+                });
                 row.Children.Add(info);
-                lStack.Children.Add(row);
+
+                var card = new Border
+                {
+                    Background = isFirst ? UiTheme.CardHover : UiTheme.CardSoft,
+                    BorderBrush = isFirst ? UiTheme.LineStrong : UiTheme.LineBorder,
+                    BorderThickness = new Thickness(1),
+                    CornerRadius = new CornerRadius(12),
+                    Padding = new Thickness(15, 12, 14, 12),
+                    Margin = new Thickness(0, 0, 0, 9),
+                    Child = row,
+                };
+                stack.Children.Add(card);
             }
-            localBox.Child = lStack;
-            stack.Children.Add(localBox);
-        }
-        else if (!_localScanDone)
-        {
-            stack.Children.Add(new TextBlock
+
+            stack.Children.Add(noticeText);
+
+            var switchManualBtn = UiTheme.CreatePillButton("改用其他平台 API Key / 免费额度 ›", quiet: true);
+            switchManualBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            switchManualBtn.Foreground = UiTheme.InkMuted;
+            switchManualBtn.FontSize = 12;
+            switchManualBtn.Padding = new Thickness(4, 6, 8, 6);
+            switchManualBtn.Margin = new Thickness(0, 10, 0, 0);
+            switchManualBtn.Click += (_, _) =>
             {
-                Text = "正在检测本机是否安装 Ollama / Codex / Antigravity…",
-                FontSize = 11.4,
-                Foreground = UiTheme.InkMuted,
-                Margin = new Thickness(0, 0, 0, 10),
-            });
+                _expandManualApiInStep2 = true;
+                SetStep(1);
+            };
+            stack.Children.Add(switchManualBtn);
+
+            scroll.Content = stack;
+            Grid.SetRow(scroll, 0);
+            grid.Children.Add(scroll);
+
+            var localFooter = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 12, 0, 0) };
+            var localBack = UiTheme.CreatePillButton("← 上一步", quiet: true);
+            localBack.Foreground = UiTheme.InkSecondary;
+            localBack.Click += (_, _) => SetStep(0);
+            DockPanel.SetDock(localBack, Dock.Left);
+            localFooter.Children.Add(localBack);
+
+            var localSkip = UiTheme.CreatePillButton("先随便看看", quiet: true);
+            localSkip.Foreground = UiTheme.InkMuted;
+            localSkip.Click += (_, _) => { MarkCompleted(_dataDir); Close(); };
+            DockPanel.SetDock(localSkip, Dock.Right);
+            localFooter.Children.Add(localSkip);
+
+            Grid.SetRow(localFooter, 1);
+            grid.Children.Add(localFooter);
+            return grid;
         }
 
-        // 2. 分组切换（国内免费/直连 | 原厂编码引擎 | 国际与自定义 | 本机 Ollama）
-        string activeTab = _activeConnectTab;
+        // 手动接入 / 全新无 CLI 机器路径：精简为 3 项选择 + 首批 3 家主力免费平台（其余按需展开）
+        if (_detectedLocal.Count > 0)
+        {
+            var backToDetectedBtn = UiTheme.CreatePillButton($"← 返回本机已检测引擎（{_detectedLocal.Count} 个免 Key 可用）", quiet: true);
+            backToDetectedBtn.HorizontalAlignment = HorizontalAlignment.Left;
+            backToDetectedBtn.Foreground = UiTheme.Emerald;
+            backToDetectedBtn.FontSize = 11.6;
+            backToDetectedBtn.Padding = new Thickness(2, 2, 6, 4);
+            backToDetectedBtn.Margin = new Thickness(0, 0, 0, 6);
+            backToDetectedBtn.Click += (_, _) =>
+            {
+                _expandManualApiInStep2 = false;
+                SetStep(1);
+            };
+            stack.Children.Add(backToDetectedBtn);
+        }
+
+        stack.Children.Add(new TextBlock
+        {
+            Text = "接入你的第一个 AI 大脑",
+            FontSize = 20,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiTheme.InkPrimary,
+        });
+        stack.Children.Add(new TextBlock
+        {
+            Text = "选一家提供免费额度的平台 30 秒领 Key，或安装原厂订阅引擎直接连。",
+            FontSize = 12.2,
+            Foreground = UiTheme.InkMuted,
+            TextWrapping = TextWrapping.Wrap,
+            Margin = new Thickness(0, 4, 0, 14),
+        });
+
+        string activeTab = _activeConnectTab is "cn" or "native" or "ollama" ? _activeConnectTab : "cn";
         BeginnerProviderOption selectedOpt = BeginnerProviders[0];
 
-        var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 10) };
+        var tabBar = new StackPanel { Orientation = Orientation.Horizontal, Margin = new Thickness(0, 0, 0, 12) };
         var tabBtns = new Dictionary<string, Button>();
-        var providerCardsHost = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 10) };
+        var providerCardsHost = new UniformGrid { Columns = 3, Margin = new Thickness(0, 0, 0, 6) };
+        var toggleMoreProvidersBtn = UiTheme.CreatePillButton("", quiet: true);
+        toggleMoreProvidersBtn.HorizontalAlignment = HorizontalAlignment.Left;
+        toggleMoreProvidersBtn.Foreground = UiTheme.InkMuted;
+        toggleMoreProvidersBtn.FontSize = 11.4;
+        toggleMoreProvidersBtn.Padding = new Thickness(2, 3, 6, 6);
+        toggleMoreProvidersBtn.Margin = new Thickness(0, 0, 0, 6);
+
         var formCard = new Border
         {
-            Background = UiTheme.BrushHex("#10131C"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
@@ -493,7 +636,7 @@ public sealed class OnboardingWizardDialog : Window
         };
         var ollamaCard = new Border
         {
-            Background = UiTheme.BrushHex("#10131C"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
@@ -502,7 +645,7 @@ public sealed class OnboardingWizardDialog : Window
         };
         var nativeEnginesCard = new Border
         {
-            Background = UiTheme.BrushHex("#10131C"),
+            Background = UiTheme.CardSoft,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(12),
@@ -512,16 +655,16 @@ public sealed class OnboardingWizardDialog : Window
         var nativeStack = new StackPanel();
         nativeStack.Children.Add(new TextBlock
         {
-            Text = "原厂编码引擎（保留各家原装订阅 · 最省钱也最满血）",
+            Text = "原厂订阅引擎（保留原装账号 · 最省钱）",
             FontSize = 13.6,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
         });
         nativeStack.Children.Add(new TextBlock
         {
-            Text = "国内新手最快路径：装 DeepSeek Harness 登录领 2 元试用 → 不够用再去「国内免费与直连」领硅基流动等免费额度 → 重度开发接 Claude Code / Codex 原厂订阅。",
+            Text = "装 DeepSeek Harness 登录即可领 2 元试用；已有 Claude / ChatGPT 订阅可直接接入。",
             FontSize = 11.4,
-            Foreground = UiTheme.InkSecondary,
+            Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 4, 0, 10),
         });
@@ -531,8 +674,8 @@ public sealed class OnboardingWizardDialog : Window
             bool installed = _detectedLocal.Any(h => h.Id == ag.Id);
             var rowCard = new Border
             {
-                Background = installed ? UiTheme.BrushHex("#0E1D19") : UiTheme.BrushHex("#0C0F17"),
-                BorderBrush = installed ? UiTheme.BrushHex("#1E5745") : UiTheme.LineBorder,
+                Background = UiTheme.CardWhite,
+                BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(10),
                 Padding = new Thickness(11, 8, 11, 8),
@@ -563,28 +706,27 @@ public sealed class OnboardingWizardDialog : Window
                 copyCmdBtn.Click += (_, _) =>
                 {
                     try { Clipboard.SetText(capAg.InstallCmd); } catch { }
-                    noticeText.Foreground = UiTheme.BrushHex("#6EE7B7");
-                    noticeText.Text = $"已复制命令：{capAg.InstallCmd}（装完运行 `{capAg.LoginCmd}` 登录原厂账号后，点上方重新检测即可接入）";
+                    noticeText.Foreground = UiTheme.Emerald;
+                    noticeText.Text = $"已复制命令：{capAg.InstallCmd}（装完运行 {capAg.LoginCmd} 登录后，点下方重新检测即可接入）";
                     noticeText.Visibility = Visibility.Visible;
                 };
                 btnStack.Children.Add(copyCmdBtn);
             }
-            var dlBtn = UiTheme.CreatePillButton("官方下载 ↗", quiet: true);
+            var dlBtn = UiTheme.CreatePillButton("官网 ↗", quiet: true);
             dlBtn.Padding = new Thickness(8, 4, 8, 4);
             dlBtn.FontSize = 11;
-            dlBtn.Foreground = UiTheme.BrushHex("#93C5FD");
+            dlBtn.Foreground = UiTheme.InkMuted;
             dlBtn.Click += (_, _) => OpenUrlSafe(capAg.DownloadUrl);
             btnStack.Children.Add(dlBtn);
             DockPanel.SetDock(btnStack, Dock.Right);
             rowDock.Children.Add(btnStack);
 
             var infoCol = new StackPanel { Margin = new Thickness(0, 0, 10, 0) };
-            var headLine = new StackPanel { Orientation = Orientation.Horizontal };
-            headLine.Children.Add(new TextBlock { Text = ag.Name, FontSize = 12.6, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 6, 0) });
-            headLine.Children.Add(UiTheme.CreateBadge(
-                installed ? "✓ 已就绪" : ag.Badge,
-                installed ? UiTheme.BrushHex("#102926") : UiTheme.BrushHex("#172036"),
-                installed ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD")));
+            var headLine = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            headLine.Children.Add(new TextBlock { Text = ag.Name, FontSize = 12.6, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 0, 8, 0), VerticalAlignment = VerticalAlignment.Center });
+            headLine.Children.Add(installed
+                ? UiTheme.CreateStatusDotLabel("已就绪", UiTheme.Emerald, UiTheme.InkMuted, 11.0)
+                : UiTheme.CreateStatusDotLabel(ag.Badge, UiTheme.InkMuted, UiTheme.InkMuted, 11.0));
             infoCol.Children.Add(headLine);
             infoCol.Children.Add(new TextBlock { Text = ag.Desc, FontSize = 11, Foreground = UiTheme.InkMuted, TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 3, 0, 0) });
             rowDock.Children.Add(infoCol);
@@ -603,19 +745,17 @@ public sealed class OnboardingWizardDialog : Window
         nativeStack.Children.Add(rescanNativeBtn);
         nativeEnginesCard.Child = nativeStack;
 
-        // 表单控件
+        // 简洁 Key 表单
         var formStack = new StackPanel();
-        var formHead = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        var formHead = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         var getKeyBtn = UiTheme.CreatePillButton("去官网免费领取 Key ↗");
         getKeyBtn.Padding = new Thickness(10, 4, 10, 4);
         getKeyBtn.FontSize = 11.4;
-        getKeyBtn.Foreground = UiTheme.BrushHex("#93C5FD");
-        getKeyBtn.BorderBrush = UiTheme.BrushHex("#2C436E");
-        getKeyBtn.Background = UiTheme.BrushHex("#131D32");
+        getKeyBtn.Foreground = UiTheme.InkPrimary;
         DockPanel.SetDock(getKeyBtn, Dock.Right);
         formHead.Children.Add(getKeyBtn);
 
-        var formTitle = new TextBlock { FontSize = 13.4, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, VerticalAlignment = VerticalAlignment.Center };
+        var formTitle = new TextBlock { FontSize = 13.6, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, VerticalAlignment = VerticalAlignment.Center };
         formHead.Children.Add(formTitle);
         formStack.Children.Add(formHead);
 
@@ -634,14 +774,26 @@ public sealed class OnboardingWizardDialog : Window
         keyCol.Children.Add(StarryDialogChrome.Label("API Key"));
         var keyBox = new PasswordBox
         {
-            Background = UiTheme.InputBg,
+            Background = Brushes.Transparent,
             Foreground = UiTheme.InkPrimary,
+            CaretBrush = UiTheme.InkPrimary,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(2, 1, 2, 1),
+            FontSize = 12.4,
+            VerticalContentAlignment = VerticalAlignment.Center,
+        };
+        var keyBoxWrap = new Border
+        {
+            Background = UiTheme.InputBg,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 6.5, 10, 6.5),
-            FontSize = 12.2,
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8, 5.5, 8, 5.5),
+            Child = keyBox,
         };
-        keyCol.Children.Add(keyBox);
+        keyBox.GotKeyboardFocus += (_, _) => keyBoxWrap.BorderBrush = UiTheme.LineStrong;
+        keyBox.LostKeyboardFocus += (_, _) => keyBoxWrap.BorderBrush = UiTheme.LineBorder;
+        keyCol.Children.Add(keyBoxWrap);
         Grid.SetColumn(keyCol, 0);
         inputGrid.Children.Add(keyCol);
 
@@ -657,7 +809,7 @@ public sealed class OnboardingWizardDialog : Window
         var savedKeyHint = new TextBlock
         {
             FontSize = 11.2,
-            Foreground = UiTheme.BrushHex("#6EE7B7"),
+            Foreground = UiTheme.Emerald,
             Margin = new Thickness(0, 4, 0, 0),
             Visibility = Visibility.Collapsed,
         };
@@ -675,7 +827,7 @@ public sealed class OnboardingWizardDialog : Window
 
         var fillUnconfiguredCheck = new CheckBox
         {
-            Content = "同时分配给其余尚未配置模型的助手（随时可在「设置 → 助手管理」给每位助手单独换模型）",
+            Content = "同时分配给其余尚未配置模型的助手",
             FontSize = 11.4,
             Foreground = UiTheme.InkSecondary,
             IsChecked = true,
@@ -686,18 +838,18 @@ public sealed class OnboardingWizardDialog : Window
 
         // 本机 Ollama 零 Key 卡片
         var olStack = new StackPanel();
-        olStack.Children.Add(new TextBlock { Text = "零 Key 离线使用：安装本机 Ollama", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary });
+        olStack.Children.Add(new TextBlock { Text = "零 Key 离线使用：本机 Ollama", FontSize = 14, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary });
         olStack.Children.Add(new TextBlock
         {
-            Text = "如果不想注册任何账号或 API Key，安装开源的 Ollama 即可把大模型装在自己电脑上免费运行，完全断网可用。",
+            Text = "不想注册任何账号或 API Key？安装开源 Ollama 即可把大模型装在自己电脑上离线运行。",
             FontSize = 11.8,
-            Foreground = UiTheme.InkSecondary,
+            Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 5, 0, 12),
         });
         var olSteps = new Border
         {
-            Background = UiTheme.BrushHex("#0A0C12"),
+            Background = UiTheme.CodeBlockBg,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9),
@@ -705,15 +857,15 @@ public sealed class OnboardingWizardDialog : Window
             Margin = new Thickness(0, 0, 0, 12),
             Child = new TextBlock
             {
-                Text = "1. 下载并安装 Ollama（Windows 一键安装包）\n2. 在命令行运行：ollama run qwen2.5:7b\n3. 点下方「重新检测本机 Ollama」，检测到即可直接开聊",
+                Text = "1. 下载并安装 Ollama\n2. 运行：ollama run qwen2.5:7b\n3. 点下方「重新检测本机 Ollama」即可开聊",
                 FontSize = 11.8,
-                Foreground = UiTheme.BrushHex("#CBD5E1"),
+                Foreground = UiTheme.InkSecondary,
                 LineHeight = 20,
             },
         };
         olStack.Children.Add(olSteps);
         var olBtns = new StackPanel { Orientation = Orientation.Horizontal };
-        var dlOllamaBtn = UiTheme.CreatePillButton("前往下载 Ollama ↗", primary: true);
+        var dlOllamaBtn = UiTheme.CreatePillButton("下载 Ollama ↗", primary: true);
         dlOllamaBtn.Margin = new Thickness(0, 0, 8, 0);
         dlOllamaBtn.Click += (_, _) => OpenUrlSafe("https://ollama.com/download");
         var rescanBtn = UiTheme.CreatePillButton("重新检测本机 Ollama");
@@ -751,7 +903,7 @@ public sealed class OnboardingWizardDialog : Window
             epInput.Text = selectedOpt.Endpoint;
             modelInput.Text = selectedOpt.DefaultModel;
             getKeyBtn.Visibility = string.IsNullOrEmpty(selectedOpt.KeyUrl) ? Visibility.Collapsed : Visibility.Visible;
-            getKeyBtn.Content = string.IsNullOrEmpty(selectedOpt.ReferralNote) ? "去官网免费领取 Key ↗" : "领免费额度并获取 Key ↗";
+            getKeyBtn.Content = string.IsNullOrEmpty(selectedOpt.ReferralNote) ? "去官网领取 Key ↗" : "领免费额度并获取 Key ↗";
             bool hasSaved = IsPresetAlreadySaved(selectedOpt.Id);
             savedKeyHint.Visibility = hasSaved ? Visibility.Visible : Visibility.Collapsed;
             savedKeyHint.Text = hasSaved ? "✓ 本机已保存该平台 API Key，留空将直接复用。" : "";
@@ -764,10 +916,15 @@ public sealed class OnboardingWizardDialog : Window
             if (!string.IsNullOrEmpty(selectedOpt.KeyUrl)) OpenUrlSafe(selectedOpt.KeyUrl);
         };
 
+        // 首屏仅放 3 家最易上手的精选平台，其余全部收进「展开更多平台」按需显示
+        var featuredIds = new HashSet<string> { "siliconflow", "zhipu", "deepseek" };
+
         void RebuildProviderCards()
         {
             providerCardsHost.Children.Clear();
-            var list = BeginnerProviders.Where(p => p.Group == activeTab).ToList();
+            var list = _showMoreProviders
+                ? BeginnerProviders.ToList()
+                : BeginnerProviders.Where(p => featuredIds.Contains(p.Id)).ToList();
             if (!list.Any(p => p.Id == selectedOpt.Id) && list.Count > 0)
             {
                 selectedOpt = list[0];
@@ -780,37 +937,29 @@ public sealed class OnboardingWizardDialog : Window
                 bool hasKey = IsPresetAlreadySaved(opt.Id);
 
                 var cStack = new StackPanel();
-                var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 4) };
-                var tagBadge = UiTheme.CreateBadge(
-                    hasKey ? "✓ 已导入" : opt.Tag,
-                    hasKey ? UiTheme.BrushHex("#102926") : UiTheme.BrushHex("#172036"),
-                    hasKey ? UiTheme.BrushHex("#6EE7B7") : UiTheme.BrushHex("#93C5FD"));
-                DockPanel.SetDock(tagBadge, Dock.Right);
-                topRow.Children.Add(tagBadge);
-                topRow.Children.Add(new TextBlock
+                cStack.Children.Add(new TextBlock
                 {
                     Text = opt.Name,
                     FontSize = 12.8,
                     FontWeight = FontWeights.SemiBold,
                     Foreground = UiTheme.InkPrimary,
-                    VerticalAlignment = VerticalAlignment.Center,
+                    TextTrimming = TextTrimming.CharacterEllipsis,
                 });
-                cStack.Children.Add(topRow);
                 cStack.Children.Add(new TextBlock
                 {
-                    Text = opt.Desc,
-                    FontSize = 11.1,
-                    Foreground = UiTheme.InkMuted,
-                    TextWrapping = TextWrapping.Wrap,
+                    Text = hasKey ? "✓ 已保存 Key" : opt.Tag,
+                    FontSize = 11,
+                    Foreground = hasKey ? UiTheme.Emerald : UiTheme.Lagoon,
+                    Margin = new Thickness(0, 4, 0, 0),
                 });
 
                 var card = new Border
                 {
-                    Background = active ? UiTheme.BrushHex("#162035") : UiTheme.BrushHex("#10131C"),
-                    BorderBrush = active ? UiTheme.BrushHex("#4E6BB0") : UiTheme.LineBorder,
-                    BorderThickness = new Thickness(1),
+                    Background = active ? UiTheme.CardHover : UiTheme.CardWhite,
+                    BorderBrush = active ? UiTheme.InkPrimary : UiTheme.LineBorder,
+                    BorderThickness = new Thickness(active ? 1.4 : 1),
                     CornerRadius = new CornerRadius(11),
-                    Padding = new Thickness(11, 9, 11, 9),
+                    Padding = new Thickness(12, 10, 12, 10),
                     Margin = new Thickness(0, 0, 6, 6),
                     Cursor = Cursors.Hand,
                     Child = cStack,
@@ -823,8 +972,17 @@ public sealed class OnboardingWizardDialog : Window
                 };
                 providerCardsHost.Children.Add(card);
             }
+            toggleMoreProvidersBtn.Content = _showMoreProviders
+                ? "收起更多平台 ▴"
+                : "展开更多平台（阿里云 / 豆包 / Kimi / Gemini / OpenAI / 自定义）›";
             RefreshFormForSelected();
         }
+
+        toggleMoreProvidersBtn.Click += (_, _) =>
+        {
+            _showMoreProviders = !_showMoreProviders;
+            RebuildProviderCards();
+        };
 
         void SwitchTab(string key)
         {
@@ -833,14 +991,15 @@ public sealed class OnboardingWizardDialog : Window
             foreach (var (k, b) in tabBtns)
             {
                 bool on = k == key;
-                b.Background = on ? UiTheme.BrushHex("#1E263B") : UiTheme.BrushHex("#11131B");
-                b.BorderBrush = on ? UiTheme.BrushHex("#44588A") : UiTheme.LineBorder;
-                b.Foreground = on ? UiTheme.InkPrimary : UiTheme.InkSecondary;
+                b.Background = on ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+                b.BorderBrush = on ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
+                b.Foreground = on ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
             }
             bool isOllama = key == "ollama";
             bool isNative = key == "native";
             bool isApi = !isOllama && !isNative;
             providerCardsHost.Visibility = isApi ? Visibility.Visible : Visibility.Collapsed;
+            toggleMoreProvidersBtn.Visibility = isApi ? Visibility.Visible : Visibility.Collapsed;
             formCard.Visibility = isApi ? Visibility.Visible : Visibility.Collapsed;
             ollamaCard.Visibility = isOllama ? Visibility.Visible : Visibility.Collapsed;
             nativeEnginesCard.Visibility = isNative ? Visibility.Visible : Visibility.Collapsed;
@@ -848,11 +1007,11 @@ public sealed class OnboardingWizardDialog : Window
             if (isApi) RebuildProviderCards();
         }
 
-        foreach (var (k, label) in new[] { ("cn", "国内免费与直连"), ("native", "原厂编码引擎（DSH / Claude / Codex）"), ("global", "国际与自定义 API"), ("ollama", "零 Key 本地离线") })
+        foreach (var (k, label) in new[] { ("cn", "免费与直连 API"), ("native", "原厂订阅引擎"), ("ollama", "本机离线 Ollama") })
         {
             string cap = k;
             var btn = UiTheme.CreatePillButton(label);
-            btn.Padding = new Thickness(11, 5.5, 11, 5.5);
+            btn.Padding = new Thickness(12, 5.5, 12, 5.5);
             btn.FontSize = 11.8;
             btn.Margin = new Thickness(0, 0, 6, 0);
             btn.Click += (_, _) => SwitchTab(cap);
@@ -862,12 +1021,13 @@ public sealed class OnboardingWizardDialog : Window
 
         stack.Children.Add(tabBar);
         stack.Children.Add(providerCardsHost);
+        stack.Children.Add(toggleMoreProvidersBtn);
         stack.Children.Add(formCard);
         stack.Children.Add(nativeEnginesCard);
         stack.Children.Add(ollamaCard);
         stack.Children.Add(noticeText);
 
-        SwitchTab(_activeConnectTab);
+        SwitchTab(activeTab);
 
         scroll.Content = stack;
         Grid.SetRow(scroll, 0);
@@ -1001,19 +1161,24 @@ public sealed class OnboardingWizardDialog : Window
         grid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
         grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
 
-        var center = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        var center = new StackPanel
+        {
+            VerticalAlignment = VerticalAlignment.Center,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            MaxWidth = 520,
+        };
 
         var okBadge = new Border
         {
-            Width = 64,
-            Height = 64,
-            CornerRadius = new CornerRadius(32),
-            Background = UiTheme.BrushHex("#102921"),
-            BorderBrush = UiTheme.BrushHex("#28785C"),
-            BorderThickness = new Thickness(1.5),
+            Width = 54,
+            Height = 54,
+            CornerRadius = new CornerRadius(27),
+            Background = UiTheme.EmeraldSoft,
+            BorderBrush = UiTheme.Emerald,
+            BorderThickness = new Thickness(1),
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 0, 0, 14),
-            Child = new TextBlock { Text = "✓", FontSize = 30, FontWeight = FontWeights.Bold, Foreground = UiTheme.Emerald, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
+            Child = new TextBlock { Text = "✓", FontSize = 24, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.Emerald, HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center },
         };
         center.Children.Add(okBadge);
 
@@ -1029,54 +1194,68 @@ public sealed class OnboardingWizardDialog : Window
         {
             Text = string.IsNullOrWhiteSpace(ConnectedSummary)
                 ? "已同步配置给总管和全部助手，现在可以直接开始对话。"
-                : $"已接入：{ConnectedSummary}，并已自动应用给总管与全部团队成员。",
-            FontSize = 12.6,
-            Foreground = UiTheme.InkSecondary,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            TextAlignment = TextAlignment.Center,
-            Margin = new Thickness(24, 8, 24, 22),
-        });
-
-        center.Children.Add(new TextBlock
-        {
-            Text = "点下面任意一句话，立刻和总管开始第一次对话：",
-            FontSize = 11.6,
+                : $"已接入：{ConnectedSummary}",
+            FontSize = 12.8,
             Foreground = UiTheme.InkMuted,
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 10),
+            TextAlignment = TextAlignment.Center,
+            Margin = new Thickness(12, 6, 12, 24),
         });
 
         var starters = new[]
         {
-            "你好，简单介绍一下你能帮我做什么？",
-            "帮我把今天要做的事按轻重缓急排个计划。",
-            "帮我写一段 100 字以内、专业自然的产品自我介绍。",
+            ("5 秒认识总管", "你好，用 3 句话说说你能帮我处理哪些日常和代码任务？"),
+            ("自动排期", "帮我把今天要做的事按轻重缓急排成一张清晰执行表。"),
+            ("极速起草", "帮我写一段 100 字以内、真诚不夸张的产品自我介绍。"),
         };
-        foreach (string s in starters)
+        for (int si = 0; si < starters.Length; si++)
         {
-            string cap = s;
+            var (labelTxt, promptTxt) = starters[si];
+            string cap = promptTxt;
+            var arrowShift = new TranslateTransform(0, 0);
+            var arrowTxt = new TextBlock
+            {
+                Text = "→",
+                FontSize = 13,
+                Foreground = UiTheme.InkMuted,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(12, 0, 0, 0),
+                RenderTransform = arrowShift,
+            };
+            var dp = new DockPanel();
+            DockPanel.SetDock(arrowTxt, Dock.Right);
+            dp.Children.Add(arrowTxt);
+
+            var txtCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+            txtCol.Children.Add(new TextBlock { Text = labelTxt, FontSize = 11.4, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.Lagoon });
+            txtCol.Children.Add(new TextBlock { Text = cap, FontSize = 12.6, Foreground = UiTheme.InkPrimary, Margin = new Thickness(0, 2, 0, 0), TextTrimming = TextTrimming.CharacterEllipsis });
+            dp.Children.Add(txtCol);
+
             var btn = new Border
             {
-                Background = UiTheme.BrushHex("#10141F"),
+                Background = UiTheme.CardSoft,
                 BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(11),
-                Padding = new Thickness(14, 10, 14, 10),
-                Margin = new Thickness(48, 0, 48, 8),
+                CornerRadius = new CornerRadius(12),
+                Padding = new Thickness(15, 11, 15, 11),
+                Margin = new Thickness(0, 0, 0, 9),
                 Cursor = Cursors.Hand,
-                Child = new DockPanel
-                {
-                    Children =
-                    {
-                        new TextBlock { Text = "发送 →", FontSize = 11.5, Foreground = UiTheme.BrushHex("#93C5FD"), VerticalAlignment = VerticalAlignment.Center },
-                    },
-                },
+                Child = dp,
             };
-            var dp = (DockPanel)btn.Child;
-            DockPanel.SetDock(dp.Children[0], Dock.Right);
-            dp.Children.Add(new TextBlock { Text = cap, FontSize = 12.6, Foreground = UiTheme.InkPrimary, VerticalAlignment = VerticalAlignment.Center });
-            btn.MouseEnter += (_, _) => btn.BorderBrush = UiTheme.BrushHex("#4E6BB0");
-            btn.MouseLeave += (_, _) => btn.BorderBrush = UiTheme.LineBorder;
+            btn.MouseEnter += (_, _) =>
+            {
+                btn.Background = UiTheme.CardHover;
+                btn.BorderBrush = UiTheme.LineStrong;
+                arrowTxt.Foreground = UiTheme.InkPrimary;
+                UiMotion.AnimateX(arrowShift, 4, 140);
+            };
+            btn.MouseLeave += (_, _) =>
+            {
+                btn.Background = UiTheme.CardSoft;
+                btn.BorderBrush = UiTheme.LineBorder;
+                arrowTxt.Foreground = UiTheme.InkMuted;
+                UiMotion.AnimateX(arrowShift, 0, 140);
+            };
             btn.MouseLeftButtonUp += (_, _) =>
             {
                 StarterPromptToSend = cap;

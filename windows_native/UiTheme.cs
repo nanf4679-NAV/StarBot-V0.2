@@ -1,3 +1,5 @@
+using System.IO;
+using System.Text.Json.Nodes;
 using System.Text.RegularExpressions;
 using System.Windows;
 using System.Windows.Controls;
@@ -12,54 +14,292 @@ namespace AgyWorkbench;
 
 public static class UiTheme
 {
-    // Velvet Obsidian Layered Palette (Claude Desktop × Linear × Raycast Craft)
-    public static readonly Brush PineRail = BrushHex("#08090D");
-    public static readonly SolidColorBrush PineActive = BrushHex("#181B24");
-    public static readonly Brush LinenSidebar = MakeLinear("#0B0C11", "#090A0F", 90);
-    public static readonly Brush WarmPaper = MakeLinear("#0A0B10", "#08090D", 135);
+    public static bool IsLightTheme { get; private set; }
+    public static event Action<bool>? ThemeChanged;
 
-    public static readonly SolidColorBrush CardWhite = BrushHex("#13151D");
-    public static readonly SolidColorBrush CardSoft = BrushHex("#0E1017");
-    public static readonly SolidColorBrush CardHover = BrushHex("#1B1F2B");
-    public static readonly SolidColorBrush InputBg = BrushHex("#0C0E14");
+    private static SolidColorBrush MutableHex(string hex)
+        => new((Color)ColorConverter.ConvertFromString(hex));
 
-    public static readonly SolidColorBrush LineBorder = BrushHex("#1F2330");
-    public static readonly SolidColorBrush LineStrong = BrushHex("#343A4F");
-    public static readonly Brush TopRimBrush = MakeLinear("#30364A", "#1C202C", 90);
+    private static Color ParseColor(string hex)
+        => (Color)ColorConverter.ConvertFromString(hex);
 
-    // Precision Typography Ink Hierarchy
-    public static readonly SolidColorBrush InkPrimary = BrushHex("#F4F4F6");
-    public static readonly SolidColorBrush InkSecondary = BrushHex("#A1A6B5");
-    public static readonly SolidColorBrush InkMuted = BrushHex("#686E80");
+    // 纯无彩色中性灰建筑级色阶（借鉴 AlignUI / Croli：彻底去除偏蓝灰脏感，支持深色纯黑曜石 ⇄ 浅色柔和纯白实时无闪切换）
+    public static readonly SolidColorBrush PineRail = MutableHex("#0E0E0E");
+    public static readonly SolidColorBrush PineActive = MutableHex("#202020");
+    public static readonly SolidColorBrush LinenSidebar = MutableHex("#151515");
+    public static readonly SolidColorBrush WarmPaper = MutableHex("#111111");
 
-    // Restrained Precision Accents (Zero Cheap Neon Gradients)
-    public static readonly SolidColorBrush Spruce = BrushHex("#6366F1");
-    public static readonly Brush NebulaGradient = MakeLinear("#242836", "#31374A", 15);
-    public static readonly SolidColorBrush SpruceHover = BrushHex("#818CF8");
-    public static readonly SolidColorBrush SpruceSoft = BrushHex("#171929");
+    public static readonly SolidColorBrush CardWhite = MutableHex("#1A1A1A");
+    public static readonly SolidColorBrush CardSoft = MutableHex("#151515");
+    public static readonly SolidColorBrush CardHover = MutableHex("#242424");
+    public static readonly SolidColorBrush InputBg = MutableHex("#171717");
 
-    public static readonly SolidColorBrush Emerald = BrushHex("#10B981");
-    public static readonly SolidColorBrush EmeraldSoft = BrushHex("#0E221B");
+    public static readonly SolidColorBrush SurfaceTopBar = MutableHex("#111111");
+    public static readonly SolidColorBrush SurfaceHeaderGlass = MutableHex("#F2111111");
+    public static readonly SolidColorBrush SurfaceComposer = MutableHex("#181818");
+    public static readonly SolidColorBrush SurfaceComposerBorder = MutableHex("#2A2A2A");
+    public static readonly SolidColorBrush SurfaceUserBubble = MutableHex("#222222");
+    public static readonly SolidColorBrush SurfaceChipHover = MutableHex("#1E1E1E");
+    public static readonly SolidColorBrush ScrollThumbBg = MutableHex("#333333");
+    public static readonly SolidColorBrush ScrollThumbHover = MutableHex("#525252");
 
-    // Secondary Delegation Violet (Muted)
-    public static readonly SolidColorBrush Terracotta = BrushHex("#A78BFA");
-    public static readonly SolidColorBrush TerracottaSoft = BrushHex("#1B1829");
+    public static readonly SolidColorBrush LineBorder = MutableHex("#262626");
+    public static readonly SolidColorBrush LineStrong = MutableHex("#3C3C3C");
+    public static readonly SolidColorBrush TopRimBrush = MutableHex("#2E2E2E");
 
-    // Telemetry Ice-Blue Accent
-    public static readonly SolidColorBrush Lagoon = BrushHex("#60A5FA");
-    public static readonly SolidColorBrush LagoonSoft = BrushHex("#111B2B");
+    // 黑白极简高反差主行动钮（深色态白底黑字 / 浅色态黑底白字）
+    public static readonly SolidColorBrush PrimaryBtnBg = MutableHex("#F5F5F5");
+    public static readonly SolidColorBrush PrimaryBtnHover = MutableHex("#FFFFFF");
+    public static readonly SolidColorBrush PrimaryBtnFg = MutableHex("#121212");
 
-    // Precision Amber Waiting State
-    public static readonly SolidColorBrush AmberText = BrushHex("#FBBF24");
-    public static readonly SolidColorBrush AmberSoft = BrushHex("#1F190E");
-    public static readonly SolidColorBrush AmberBorder = BrushHex("#5C461B");
+    // 清晰三阶中性文字对比（深浅双模均严格满足 WCAG AA）
+    public static readonly SolidColorBrush InkPrimary = MutableHex("#FAFAFA");
+    public static readonly SolidColorBrush InkSecondary = MutableHex("#B4B4B4");
+    public static readonly SolidColorBrush InkMuted = MutableHex("#7E7E7E");
 
-    // Precision Crimson Error / Stop
-    public static readonly SolidColorBrush DangerText = BrushHex("#F87171");
-    public static readonly SolidColorBrush DangerSoft = BrushHex("#261318");
+    // 极简克制点睛色与中性统一语义体系（2026 统一度量衡：所有卡片/浮条/徽章底层均为纯中性灰，语义色仅用于 6px 状态圆点与小图标）
+    public static readonly SolidColorBrush Spruce = MutableHex("#6366F1");
+    public static readonly SolidColorBrush NebulaGradient = MutableHex("#222226");
+    public static readonly SolidColorBrush SpruceHover = MutableHex("#818CF8");
+    public static readonly SolidColorBrush SpruceSoft = MutableHex("#1B1B1F");
+
+    public static readonly SolidColorBrush Emerald = MutableHex("#10B981");
+    public static readonly SolidColorBrush EmeraldSoft = MutableHex("#1B1B1F");
+
+    public static readonly SolidColorBrush Terracotta = MutableHex("#A78BFA");
+    public static readonly SolidColorBrush TerracottaSoft = MutableHex("#1B1B1F");
+
+    public static readonly SolidColorBrush Lagoon = MutableHex("#60A5FA");
+    public static readonly SolidColorBrush LagoonSoft = MutableHex("#1B1B1F");
+
+    public static readonly SolidColorBrush AmberText = MutableHex("#F59E0B");
+    public static readonly SolidColorBrush AmberSoft = MutableHex("#1B1B1F");
+    public static readonly SolidColorBrush AmberBorder = MutableHex("#2E2E34");
+
+    public static readonly SolidColorBrush DangerText = MutableHex("#F87171");
+    public static readonly SolidColorBrush DangerSoft = MutableHex("#211618");
+
+    // 浮层与语义状态卡片深/浅双模动态画刷（100% 统一中性无彩系，绝不涂绿涂蓝涂棕）
+    public static readonly SolidColorBrush PopupBg = MutableHex("#FC151518");
+    public static readonly SolidColorBrush PopupBorder = MutableHex("#2E2E33");
+    public static readonly SolidColorBrush CodeBlockBg = MutableHex("#141417");
+    public static readonly SolidColorBrush EmeraldCardBg = MutableHex("#1A1A1D");
+    public static readonly SolidColorBrush EmeraldCardBorder = MutableHex("#2B2B30");
+    public static readonly SolidColorBrush LagoonCardBg = MutableHex("#1A1A1D");
+    public static readonly SolidColorBrush LagoonCardBorder = MutableHex("#2B2B30");
+    public static readonly SolidColorBrush SpruceCardBg = MutableHex("#1A1A1D");
+    public static readonly SolidColorBrush SpruceCardBorder = MutableHex("#2E2E34");
+    public static readonly SolidColorBrush DangerCardBg = MutableHex("#1D1618");
+    public static readonly SolidColorBrush DangerCardBorder = MutableHex("#4B262E");
 
     public static readonly FontFamily BodyFont = new("Segoe UI, Microsoft YaHei UI");
     public static readonly FontFamily MonoFont = new("Cascadia Mono, Consolas, Microsoft YaHei UI");
+
+    public static Color DynamicColor(string darkHex, string lightHex)
+        => ParseColor(IsLightTheme ? lightHex : darkHex);
+
+    public static SolidColorBrush DynamicBrush(string darkHex, string lightHex)
+        => BrushHex(IsLightTheme ? lightHex : darkHex);
+
+    public static void LoadSavedTheme(string dataDir)
+    {
+        try
+        {
+            string p = System.IO.Path.Combine(dataDir, "ui_theme.json");
+            if (!File.Exists(p)) return;
+            var obj = JsonNode.Parse(File.ReadAllText(p))?.AsObject();
+            bool light = string.Equals(obj?["mode"]?.GetValue<string>(), "light", StringComparison.OrdinalIgnoreCase);
+            SetLightTheme(light, persistDataDir: null);
+        }
+        catch { }
+    }
+
+    public static DynamicResourceExtension Dyn(string key) => new(key);
+
+    /// <summary>
+    /// 将当前主题画刷以冻结副本同步写入 Application.Resources，供 ControlTemplate / Style Setter 通过 DynamicResource 动态取色，
+    /// 从而确保静态可变画刷绝不会被 WPF 模板密封过程意外 Freeze()。
+    /// </summary>
+    public static void SyncApplicationResources()
+    {
+        var app = Application.Current;
+        if (app == null) return;
+        var res = app.Resources;
+        static SolidColorBrush Frozen(SolidColorBrush src)
+        {
+            var b = new SolidColorBrush(src.Color);
+            b.Freeze();
+            return b;
+        }
+        res["UiTheme.InkPrimary"] = Frozen(InkPrimary);
+        res["UiTheme.InkSecondary"] = Frozen(InkSecondary);
+        res["UiTheme.InkMuted"] = Frozen(InkMuted);
+        res["UiTheme.InputBg"] = Frozen(InputBg);
+        res["UiTheme.CardWhite"] = Frozen(CardWhite);
+        res["UiTheme.CardSoft"] = Frozen(CardSoft);
+        res["UiTheme.CardHover"] = Frozen(CardHover);
+        res["UiTheme.PineActive"] = Frozen(PineActive);
+        res["UiTheme.LineBorder"] = Frozen(LineBorder);
+        res["UiTheme.LineStrong"] = Frozen(LineStrong);
+        res["UiTheme.PrimaryBtnBg"] = Frozen(PrimaryBtnBg);
+        res["UiTheme.PrimaryBtnHover"] = Frozen(PrimaryBtnHover);
+        res["UiTheme.PrimaryBtnFg"] = Frozen(PrimaryBtnFg);
+        res["UiTheme.DangerSoft"] = Frozen(DangerSoft);
+        res["UiTheme.DangerText"] = Frozen(DangerText);
+        res["UiTheme.LagoonSoft"] = Frozen(LagoonSoft);
+        res["UiTheme.Spruce"] = Frozen(Spruce);
+        res["UiTheme.FocusBorder"] = BrushHex(IsLightTheme ? "#A3A3A3" : "#525252");
+    }
+
+    public static void SetLightTheme(bool light, string? persistDataDir = null)
+    {
+        IsLightTheme = light;
+        if (light)
+        {
+            PineRail.Color = ParseColor("#F2F2F2");
+            PineActive.Color = ParseColor("#E8E8E8");
+            LinenSidebar.Color = ParseColor("#F7F7F7");
+            WarmPaper.Color = ParseColor("#FFFFFF");
+
+            CardWhite.Color = ParseColor("#FFFFFF");
+            CardSoft.Color = ParseColor("#F7F7F7");
+            CardHover.Color = ParseColor("#EFEFEF");
+            InputBg.Color = ParseColor("#F7F7F7");
+
+            SurfaceTopBar.Color = ParseColor("#FFFFFF");
+            SurfaceHeaderGlass.Color = ParseColor("#F2FFFFFF");
+            SurfaceComposer.Color = ParseColor("#FFFFFF");
+            SurfaceComposerBorder.Color = ParseColor("#E2E2E2");
+            SurfaceUserBubble.Color = ParseColor("#F2F2F2");
+            SurfaceChipHover.Color = ParseColor("#F3F3F3");
+            ScrollThumbBg.Color = ParseColor("#D4D4D4");
+            ScrollThumbHover.Color = ParseColor("#A3A3A3");
+
+            LineBorder.Color = ParseColor("#E6E6E6");
+            LineStrong.Color = ParseColor("#CCCCCC");
+            TopRimBrush.Color = ParseColor("#E5E5E5");
+
+            PrimaryBtnBg.Color = ParseColor("#171717");
+            PrimaryBtnHover.Color = ParseColor("#2B2B2B");
+            PrimaryBtnFg.Color = ParseColor("#FAFAFA");
+
+            InkPrimary.Color = ParseColor("#171717");
+            InkSecondary.Color = ParseColor("#525252");
+            InkMuted.Color = ParseColor("#7B7B7B");
+
+            Spruce.Color = ParseColor("#4F46E5");
+            NebulaGradient.Color = ParseColor("#EFEFF2");
+            SpruceHover.Color = ParseColor("#6366F1");
+            SpruceSoft.Color = ParseColor("#F4F4F6");
+
+            Emerald.Color = ParseColor("#059669");
+            EmeraldSoft.Color = ParseColor("#F4F4F6");
+
+            Terracotta.Color = ParseColor("#7C3AED");
+            TerracottaSoft.Color = ParseColor("#F4F4F6");
+
+            Lagoon.Color = ParseColor("#2563EB");
+            LagoonSoft.Color = ParseColor("#F4F4F6");
+
+            AmberText.Color = ParseColor("#D97706");
+            AmberSoft.Color = ParseColor("#F4F4F6");
+            AmberBorder.Color = ParseColor("#E2E2E6");
+
+            DangerText.Color = ParseColor("#DC2626");
+            DangerSoft.Color = ParseColor("#FDF2F3");
+
+            PopupBg.Color = ParseColor("#FCFFFFFF");
+            PopupBorder.Color = ParseColor("#E2E2E6");
+            CodeBlockBg.Color = ParseColor("#F4F4F6");
+            EmeraldCardBg.Color = ParseColor("#FFFFFF");
+            EmeraldCardBorder.Color = ParseColor("#E2E2E6");
+            LagoonCardBg.Color = ParseColor("#FFFFFF");
+            LagoonCardBorder.Color = ParseColor("#E2E2E6");
+            SpruceCardBg.Color = ParseColor("#F6F6F8");
+            SpruceCardBorder.Color = ParseColor("#DCDCE2");
+            DangerCardBg.Color = ParseColor("#FDF4F5");
+            DangerCardBorder.Color = ParseColor("#F0C8CE");
+        }
+        else
+        {
+            PineRail.Color = ParseColor("#0E0E0E");
+            PineActive.Color = ParseColor("#202020");
+            LinenSidebar.Color = ParseColor("#151515");
+            WarmPaper.Color = ParseColor("#111111");
+
+            CardWhite.Color = ParseColor("#1A1A1A");
+            CardSoft.Color = ParseColor("#151515");
+            CardHover.Color = ParseColor("#242424");
+            InputBg.Color = ParseColor("#171717");
+
+            SurfaceTopBar.Color = ParseColor("#111111");
+            SurfaceHeaderGlass.Color = ParseColor("#F2111111");
+            SurfaceComposer.Color = ParseColor("#181818");
+            SurfaceComposerBorder.Color = ParseColor("#2A2A2A");
+            SurfaceUserBubble.Color = ParseColor("#222222");
+            SurfaceChipHover.Color = ParseColor("#1E1E1E");
+            ScrollThumbBg.Color = ParseColor("#333333");
+            ScrollThumbHover.Color = ParseColor("#525252");
+
+            LineBorder.Color = ParseColor("#262626");
+            LineStrong.Color = ParseColor("#3C3C3C");
+            TopRimBrush.Color = ParseColor("#2E2E2E");
+
+            PrimaryBtnBg.Color = ParseColor("#F5F5F5");
+            PrimaryBtnHover.Color = ParseColor("#FFFFFF");
+            PrimaryBtnFg.Color = ParseColor("#121212");
+
+            InkPrimary.Color = ParseColor("#FAFAFA");
+            InkSecondary.Color = ParseColor("#B4B4B4");
+            InkMuted.Color = ParseColor("#7E7E7E");
+
+            Spruce.Color = ParseColor("#6366F1");
+            NebulaGradient.Color = ParseColor("#222226");
+            SpruceHover.Color = ParseColor("#818CF8");
+            SpruceSoft.Color = ParseColor("#1B1B1F");
+
+            Emerald.Color = ParseColor("#10B981");
+            EmeraldSoft.Color = ParseColor("#1B1B1F");
+
+            Terracotta.Color = ParseColor("#A78BFA");
+            TerracottaSoft.Color = ParseColor("#1B1B1F");
+
+            Lagoon.Color = ParseColor("#60A5FA");
+            LagoonSoft.Color = ParseColor("#1B1B1F");
+
+            AmberText.Color = ParseColor("#F59E0B");
+            AmberSoft.Color = ParseColor("#1B1B1F");
+            AmberBorder.Color = ParseColor("#2E2E34");
+
+            DangerText.Color = ParseColor("#F87171");
+            DangerSoft.Color = ParseColor("#211618");
+
+            PopupBg.Color = ParseColor("#FC151518");
+            PopupBorder.Color = ParseColor("#2E2E33");
+            CodeBlockBg.Color = ParseColor("#141417");
+            EmeraldCardBg.Color = ParseColor("#1A1A1D");
+            EmeraldCardBorder.Color = ParseColor("#2B2B30");
+            LagoonCardBg.Color = ParseColor("#1A1A1D");
+            LagoonCardBorder.Color = ParseColor("#2B2B30");
+            SpruceCardBg.Color = ParseColor("#1A1A1D");
+            SpruceCardBorder.Color = ParseColor("#2E2E34");
+            DangerCardBg.Color = ParseColor("#1D1618");
+            DangerCardBorder.Color = ParseColor("#4B262E");
+        }
+
+        if (!string.IsNullOrWhiteSpace(persistDataDir))
+        {
+            try
+            {
+                Directory.CreateDirectory(persistDataDir);
+                File.WriteAllText(System.IO.Path.Combine(persistDataDir, "ui_theme.json"),
+                    new JsonObject { ["mode"] = light ? "light" : "dark" }.ToJsonString());
+            }
+            catch { }
+        }
+        SyncApplicationResources();
+        ThemeChanged?.Invoke(light);
+    }
 
     public static SolidColorBrush BrushHex(string hex)
     {
@@ -106,7 +346,7 @@ public static class UiTheme
         var ph = new FrameworkElementFactory(typeof(TextBlock));
         ph.Name = "ph";
         ph.SetValue(TextBlock.TextProperty, new TemplateBindingExtension(FrameworkElement.TagProperty));
-        ph.SetValue(TextBlock.ForegroundProperty, InkMuted);
+        ph.SetResourceReference(TextBlock.ForegroundProperty, "UiTheme.InkMuted");
         ph.SetValue(TextBlock.FontSizeProperty, 11.8);
         ph.SetValue(FrameworkElement.MarginProperty, new Thickness(11, 6, 9, 6));
         ph.SetValue(UIElement.IsHitTestVisibleProperty, false);
@@ -125,7 +365,7 @@ public static class UiTheme
         emptyTrig.Setters.Add(new Setter(UIElement.VisibilityProperty, Visibility.Visible, "ph"));
         tpl.Triggers.Add(emptyTrig);
         var focusTrig = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
-        focusTrig.Setters.Add(new Setter(Border.BorderBrushProperty, BrushHex("#525A73"), "bd"));
+        focusTrig.Setters.Add(new Setter(Border.BorderBrushProperty, Dyn("UiTheme.FocusBorder"), "bd"));
         tpl.Triggers.Add(focusTrig);
         tb.Template = tpl;
         return tb;
@@ -133,13 +373,14 @@ public static class UiTheme
 
     public static Button CreatePillButton(string text, bool primary = false, bool lagoon = false, bool quiet = false, bool danger = false)
     {
-        Brush bg = primary ? BrushHex("#F4F4F6") : danger ? DangerSoft : lagoon ? LagoonSoft : quiet ? Brushes.Transparent : CardWhite;
-        Brush fg = primary ? BrushHex("#09090B") : danger ? DangerText : lagoon ? Lagoon : InkPrimary;
-        Brush border = primary ? BrushHex("#FFFFFF") : danger ? BrushHex("#5C232F") : lagoon ? BrushHex("#243957") : quiet ? Brushes.Transparent : LineBorder;
+        // 统一按钮三阶视觉度量衡：主行动钮（高反差黑白）/ 次级中性钮（含历史 lagoon 统一收归中性）/ 幽灵透明钮 / 危险操作钮
+        Brush bg = primary ? PrimaryBtnBg : danger ? DangerSoft : quiet ? Brushes.Transparent : CardWhite;
+        Brush fg = primary ? PrimaryBtnFg : danger ? DangerText : InkPrimary;
+        Brush border = primary ? PrimaryBtnBg : danger ? DangerCardBorder : quiet ? Brushes.Transparent : LineBorder;
 
         var btn = new Button
         {
-            Content = text,
+            Content = StripDecorativeEmoji(text),
             FontFamily = BodyFont,
             FontSize = 12.2,
             FontWeight = primary ? FontWeights.SemiBold : FontWeights.Normal,
@@ -169,9 +410,9 @@ public static class UiTheme
 
         var hover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
         hover.Setters.Add(new Setter(Border.BackgroundProperty,
-            primary ? BrushHex("#FFFFFF") : danger ? BrushHex("#3B1B23") : lagoon ? BrushHex("#18273D") : CardHover, "bd"));
+            primary ? Dyn("UiTheme.PrimaryBtnHover") : danger ? Dyn("UiTheme.DangerSoft") : Dyn("UiTheme.CardHover"), "bd"));
         hover.Setters.Add(new Setter(Border.BorderBrushProperty,
-            primary ? BrushHex("#FFFFFF") : danger ? DangerText : LineStrong, "bd"));
+            primary ? Dyn("UiTheme.PrimaryBtnHover") : danger ? Dyn("UiTheme.DangerText") : (quiet ? Brushes.Transparent : Dyn("UiTheme.LineStrong")), "bd"));
         template.Triggers.Add(hover);
 
         var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
@@ -181,11 +422,12 @@ public static class UiTheme
         btn.Template = template;
         btn.UseLayoutRounding = true;
         btn.SnapsToDevicePixels = true;
-        var pressShift = new TranslateTransform(0, 0);
-        btn.RenderTransform = pressShift;
-        btn.PreviewMouseLeftButtonDown += (_, _) => UiMotion.AnimateY(pressShift, 1.0, 80);
-        btn.PreviewMouseLeftButtonUp += (_, _) => UiMotion.AnimateY(pressShift, 0.0, 170, spring: true);
-        btn.MouseLeave += (_, _) => UiMotion.AnimateY(pressShift, 0.0, 140);
+        var pressScale = new ScaleTransform(1.0, 1.0);
+        btn.RenderTransformOrigin = new Point(0.5, 0.5);
+        btn.RenderTransform = pressScale;
+        btn.PreviewMouseLeftButtonDown += (_, _) => UiMotion.AnimateScale(pressScale, 0.972, 75);
+        btn.PreviewMouseLeftButtonUp += (_, _) => UiMotion.AnimateScale(pressScale, 1.0, 150);
+        btn.MouseLeave += (_, _) => UiMotion.AnimateScale(pressScale, 1.0, 130);
         return btn;
     }
 
@@ -197,6 +439,9 @@ public static class UiTheme
         (string geo, bool filled) = iconKey switch
         {
             "phone" => ("M3.2,2.5 C2.7,2.5 2.3,2.9 2.3,3.5 C2.3,9.1 6.9,13.7 12.5,13.7 C13.1,13.7 13.5,13.3 13.5,12.8 L13.5,10.6 C13.5,10.1 13.1,9.7 12.6,9.7 L10.3,9.7 C9.9,9.7 9.6,9.9 9.4,10.2 L8.7,11.1 C7.1,10.3 5.7,8.9 4.9,7.3 L5.8,6.6 C6.1,6.4 6.3,6.1 6.3,5.7 L6.3,3.4 C6.3,2.9 5.9,2.5 5.4,2.5 Z", false),
+            "expand" => ("M9.6,2.4 L13.6,2.4 L13.6,6.4 M13.4,2.6 L9.0,7.0 M6.4,13.6 L2.4,13.6 L2.4,9.6 M2.6,13.4 L7.0,9.0", false),
+            "tuck" => ("M13.2,2.8 L7.4,8.6 M11.0,8.6 L7.4,8.6 L7.4,5.0 M3.0,10.6 L3.0,13.0 L5.4,13.0", false),
+            "palette" => ("M8,1.8 A6.2,6.2 0 1 0 11.4,13.2 C10.6,13.7 9.6,13.1 9.6,12.2 C9.6,11.4 10.2,10.8 11.0,10.8 L12.3,10.8 A2.0,2.0 0 0 0 14.2,8.6 A6.2,6.2 0 0 0 8,1.8 Z M5.3,6.6 A0.75,0.75 0 1 0 5.3,6.59 M8.0,4.8 A0.75,0.75 0 1 0 8.0,4.79 M10.8,6.6 A0.75,0.75 0 1 0 10.8,6.59", false),
             "mic" => ("M8,1.8 A2.3,2.3 0 0 1 10.3,4.1 L10.3,7.7 A2.3,2.3 0 0 1 5.7,7.7 L5.7,4.1 A2.3,2.3 0 0 1 8,1.8 Z M3.5,7.4 A4.5,4.5 0 0 0 12.5,7.4 M8,11.9 L8,14.2 M5.6,14.2 L10.4,14.2", false),
             "planet" => ("M8,4.2 A3.8,3.8 0 1 0 8,11.8 A3.8,3.8 0 1 0 8,4.2 Z M1.6,9.2 C4.2,11.1 11.8,7.1 14.4,6.4", false),
             "layers" => ("M8,2.2 L14,5.5 L8,8.8 L2,5.5 Z M2,8.5 L8,11.8 L14,8.5 M2,11.3 L8,14.3 L14,11.3", false),
@@ -236,6 +481,11 @@ public static class UiTheme
             "panel" => ("M2.5,3.2 A1.2,1.2 0 0 1 3.7,2 L12.3,2 A1.2,1.2 0 0 1 13.5,3.2 L13.5,12.8 A1.2,1.2 0 0 1 12.3,14 L3.7,14 A1.2,1.2 0 0 1 2.5,12.8 Z M6.2,2 L6.2,14", false),
             "image" => ("M2.5,3.5 A1.2,1.2 0 0 1 3.7,2.3 L12.3,2.3 A1.2,1.2 0 0 1 13.5,3.5 L13.5,12.5 A1.2,1.2 0 0 1 12.3,13.7 L3.7,13.7 A1.2,1.2 0 0 1 2.5,12.5 Z M5.5,6.2 A1,1 0 1 0 5.5,6.3 M3,11.5 L6.8,8.2 L9.5,10.6 L11.2,9.1 L13.2,11.2", false),
             "dots" => ("M4,8 A0.9,0.9 0 1 0 4,8.1 M8,8 A0.9,0.9 0 1 0 8,8.1 M12,8 A0.9,0.9 0 1 0 12,8.1", true),
+            "sun" => ("M8,4.6 A3.4,3.4 0 1 0 8,11.4 A3.4,3.4 0 1 0 8,4.6 Z M8,1.5 L8,2.9 M8,13.1 L8,14.5 M1.5,8 L2.9,8 M13.1,8 L14.5,8 M3.4,3.4 L4.4,4.4 M11.6,11.6 L12.6,12.6 M12.6,3.4 L11.6,4.4 M4.4,11.6 L3.4,12.6", false),
+            "moon" => ("M12.6,10.2 A5.4,5.4 0 1 1 6.2,2.6 A4.3,4.3 0 0 0 12.6,10.2 Z", false),
+            "key" => ("M5.6,10.4 A3.2,3.2 0 1 1 5.6,4.0 A3.2,3.2 0 1 1 5.6,10.4 Z M8.3,7.2 L14.2,7.2 M11.8,7.2 L11.8,9.6 M14.0,7.2 L14.0,9.2", false),
+            "file" => ("M4,2 L9.5,2 L13,5.5 L13,13 A1,1 0 0 1 12,14 L4,14 A1,1 0 0 1 3,13 L3,3 A1,1 0 0 1 4,2 Z M9.5,2 L9.5,5.5 L13,5.5", false),
+            "download" => ("M8,2.2 L8,10.5 M4.6,7.4 L8,10.8 L11.4,7.4 M2.6,13.2 L13.4,13.2", false),
             _ => ("M8,2 L9.6,6.4 L14,8 L9.6,9.6 L8,14 L6.4,9.6 L2,8 L6.4,6.4 Z", true),
         };
 
@@ -264,6 +514,31 @@ public static class UiTheme
         return p;
     }
 
+    /// <summary>
+    /// 2026 Apple / Linear 极简状态小点标签：用一枚 6px 圆点 + 克制灰色小字表达「已安装 / 已导入 / 在线」，彻底告别整片绿框绿底。
+    /// </summary>
+    public static StackPanel CreateStatusDotLabel(string text, Brush dotBrush, Brush? textBrush = null, double fontSize = 11.2)
+    {
+        var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        sp.Children.Add(new System.Windows.Shapes.Ellipse
+        {
+            Width = 6,
+            Height = 6,
+            Fill = dotBrush,
+            VerticalAlignment = VerticalAlignment.Center,
+            Margin = new Thickness(0, 0, 5.5, 0),
+        });
+        sp.Children.Add(new TextBlock
+        {
+            Text = text,
+            FontFamily = BodyFont,
+            FontSize = fontSize,
+            Foreground = textBrush ?? InkSecondary,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        return sp;
+    }
+
     public static StackPanel CreateIconText(string iconKey, string text, Brush? iconBrush = null, Brush? textBrush = null, double iconSize = 13, double fontSize = 12.2, FontWeight? weight = null)
     {
         var fg = textBrush ?? InkPrimary;
@@ -283,24 +558,95 @@ public static class UiTheme
         return sp;
     }
 
+    /// <summary>
+    /// 清理提示条、按钮与标签前缀里杂乱的彩色系统 Emoji，保持高分屏极简排版一致。
+    /// </summary>
+    public static string StripDecorativeEmoji(string? text)
+    {
+        if (string.IsNullOrEmpty(text)) return "";
+        string s = text;
+        string[] prefixes =
+        {
+            "🎙 ", "🎙", "🎤 ", "🎤", "🚀 ", "🚀", "⚡ ", "⚡", "✨ ", "✨", "🔥 ", "🔥",
+            "🎯 ", "🎯", "🛡️ ", "🛡 ", "🌐 ", "🌐", "✅ ", "✅", "⚠️ ", "⚠ ", "📁 ", "📁",
+            "📂 ", "📂", "🔍 ", "🔍", "🔒 ", "🔒", "📄 ", "📄", "🔄 ", "🔄", "✦ ", "🎉 ", "🎉",
+            "💡 ", "💡", "🧠 ", "🧠", "🖥️ ", "🖥 ", "📞 ", "📞", "🎨 ", "🎨", "⏳ ", "⏳", "⌛ ", "⌛", "📋 ", "📋"
+        };
+        bool changed = true;
+        while (changed)
+        {
+            changed = false;
+            string trimmed = s.TrimStart();
+            foreach (string p in prefixes)
+            {
+                if (trimmed.StartsWith(p, StringComparison.Ordinal))
+                {
+                    s = trimmed[p.Length..].TrimStart();
+                    changed = true;
+                    break;
+                }
+            }
+        }
+        return s;
+    }
+
+    /// <summary>
+    /// 2026 统一徽章规范：全站徽章一律使用纯净中性底 + 1px 细边框；若传入语义色（绿/琥珀/红），仅以一枚 5.5px 状态小圆点呈现，绝不把整块标签涂绿涂蓝涂紫。
+    /// </summary>
     public static Border CreateBadge(string text, Brush bg, Brush fg, Brush? border = null)
     {
-        return new Border
+        string cleanText = StripDecorativeEmoji(text);
+        Brush? dotBrush = ReferenceEquals(fg, Emerald) ? Emerald
+            : ReferenceEquals(fg, AmberText) ? AmberText
+            : ReferenceEquals(fg, DangerText) ? DangerText
+            : null;
+        bool isDanger = ReferenceEquals(fg, DangerText);
+
+        UIElement child;
+        if (dotBrush != null)
         {
-            Background = bg,
-            BorderBrush = border ?? bg,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(6),
-            Padding = new Thickness(7, 2, 7, 2),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = new TextBlock
+            var sp = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            sp.Children.Add(new System.Windows.Shapes.Ellipse
             {
-                Text = text,
+                Width = 5.5,
+                Height = 5.5,
+                Fill = dotBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Margin = new Thickness(0, 0, 5, 0),
+            });
+            sp.Children.Add(new TextBlock
+            {
+                Text = cleanText,
                 FontFamily = BodyFont,
                 FontSize = 10.8,
                 FontWeight = FontWeights.Medium,
-                Foreground = fg,
-            }
+                Foreground = isDanger ? DangerText : InkSecondary,
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            child = sp;
+        }
+        else
+        {
+            child = new TextBlock
+            {
+                Text = cleanText,
+                FontFamily = BodyFont,
+                FontSize = 10.8,
+                FontWeight = FontWeights.Medium,
+                Foreground = InkSecondary,
+                VerticalAlignment = VerticalAlignment.Center,
+            };
+        }
+
+        return new Border
+        {
+            Background = isDanger ? DangerSoft : CardSoft,
+            BorderBrush = isDanger ? DangerCardBorder : LineBorder,
+            BorderThickness = new Thickness(1),
+            CornerRadius = new CornerRadius(7),
+            Padding = new Thickness(7.5, 2.5, 7.5, 2.5),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = child,
         };
     }
 
@@ -348,29 +694,206 @@ public static class UiTheme
     /// <summary>
     /// Pure native WPF rich Markdown block renderer (headings, bold, inline code, fenced code blocks, lists, blockquotes).
     /// </summary>
+    private static ControlTemplate? _framelessTextTemplate;
+
+    private static ControlTemplate GetFramelessTextTemplate()
+    {
+        if (_framelessTextTemplate != null) return _framelessTextTemplate;
+        const string xaml = """
+            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+              <ScrollViewer x:Name="PART_ContentHost"
+                            Focusable="False"
+                            Background="Transparent"
+                            BorderThickness="0"
+                            Padding="0"
+                            Margin="0"
+                            HorizontalScrollBarVisibility="Disabled"
+                            VerticalScrollBarVisibility="Disabled"/>
+            </ControlTemplate>
+            """;
+        _framelessTextTemplate = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(xaml);
+        return _framelessTextTemplate;
+    }
+
+    private static void AttachWheelPassthrough(UIElement ctrl)
+    {
+        // 若外层未在 Preview 阶段接管滚轮，则将未处理的滚轮事件冒泡给父级 ScrollViewer，杜绝只读选字框吞掉滚轮
+        ctrl.PreviewMouseWheel += (s, e) =>
+        {
+            if (e.Handled) return;
+            if (s is DependencyObject dep)
+            {
+                var parent = VisualTreeHelper.GetParent(dep);
+                while (parent != null && parent is not UIElement)
+                {
+                    parent = VisualTreeHelper.GetParent(parent);
+                }
+                if (parent is UIElement parentEl)
+                {
+                    e.Handled = true;
+                    var bubbled = new System.Windows.Input.MouseWheelEventArgs(e.MouseDevice, e.Timestamp, e.Delta)
+                    {
+                        RoutedEvent = UIElement.MouseWheelEvent,
+                        Source = s,
+                    };
+                    parentEl.RaiseEvent(bubbled);
+                }
+            }
+        };
+    }
+
+    /// <summary>
+    /// 创建零边框、零聚焦框、支持自由拖拽划词与 Ctrl+C 复制的只读文本控件（适用于用户消息气泡、流式正文、思考过程与代码块）。
+    /// </summary>
+    public static TextBox CreateSelectableTextBox(
+        string? text,
+        Brush foreground,
+        double fontSize = 13.8,
+        double lineHeight = 0,
+        FontFamily? fontFamily = null)
+    {
+        double lh = lineHeight > 0 ? lineHeight : Math.Round(fontSize * 1.56);
+        var tb = new TextBox
+        {
+            Text = text ?? "",
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = false,
+            AcceptsReturn = true,
+            TextWrapping = TextWrapping.Wrap,
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Margin = new Thickness(0),
+            FontFamily = fontFamily ?? BodyFont,
+            FontSize = fontSize,
+            Foreground = foreground,
+            SelectionBrush = BrushHex(IsLightTheme ? "#2563EB" : "#60A5FA"),
+            SelectionOpacity = IsLightTheme ? 0.24 : 0.34,
+            Cursor = System.Windows.Input.Cursors.IBeam,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Template = GetFramelessTextTemplate(),
+        };
+        TextBlock.SetLineHeight(tb, lh);
+        TextBlock.SetLineStackingStrategy(tb, LineStackingStrategy.BlockLineHeight);
+        AttachWheelPassthrough(tb);
+
+        var cm = new ContextMenu
+        {
+            Background = PopupBg,
+            Foreground = InkPrimary,
+            BorderBrush = PopupBorder,
+        };
+        var miCopySel = new MenuItem { Header = "复制选中内容", Foreground = InkPrimary };
+        miCopySel.Click += (_, _) =>
+        {
+            string sel = tb.SelectedText;
+            if (!string.IsNullOrEmpty(sel))
+            {
+                try { Clipboard.SetText(sel); } catch { }
+            }
+        };
+        var miCopyAll = new MenuItem { Header = "复制整段", Foreground = InkPrimary };
+        miCopyAll.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(tb.Text ?? ""); } catch { }
+        };
+        var miSelectAll = new MenuItem { Header = "全选", Foreground = InkSecondary };
+        miSelectAll.Click += (_, _) => tb.SelectAll();
+        cm.Opened += (_, _) =>
+        {
+            miCopySel.IsEnabled = !string.IsNullOrEmpty(tb.SelectedText);
+        };
+        cm.Items.Add(miCopySel);
+        cm.Items.Add(miCopyAll);
+        cm.Items.Add(new Separator());
+        cm.Items.Add(miSelectAll);
+        tb.ContextMenu = cm;
+        return tb;
+    }
+
     public static FrameworkElement CreateMarkdownElement(string? markdown, Brush defaultFg, double fontSize = 13.5)
     {
         string src = (markdown ?? "").Replace("\r\n", "\n").TrimEnd();
         if (string.IsNullOrEmpty(src))
         {
-            return new TextBlock { Text = "", FontSize = fontSize, Foreground = defaultFg };
+            return CreateSelectableTextBox("", defaultFg, fontSize);
         }
 
-        var root = new StackPanel();
+        double baseLineHeight = Math.Round(fontSize * 1.58);
+        var doc = new System.Windows.Documents.FlowDocument
+        {
+            FontFamily = BodyFont,
+            FontSize = fontSize,
+            Foreground = defaultFg,
+            PagePadding = new Thickness(0),
+            TextAlignment = TextAlignment.Left,
+            LineHeight = baseLineHeight,
+            LineStackingStrategy = LineStackingStrategy.BlockLineHeight,
+        };
+
         var lines = src.Split('\n');
         bool inCodeFence = false;
         string codeLang = "";
         var codeBuf = new List<string>();
         var paraBuf = new List<string>();
 
+        void AddInlineRuns(System.Windows.Documents.InlineCollection inlines, string text, Brush fg, double fSize)
+        {
+            int pos = 0;
+            foreach (Match m in InlineMarkdownRegex.Matches(text))
+            {
+                if (m.Index > pos)
+                {
+                    inlines.Add(new Run(text[pos..m.Index]) { Foreground = fg });
+                }
+                string tok = m.Value;
+                if (tok.StartsWith("**") && tok.EndsWith("**") && tok.Length > 4)
+                {
+                    inlines.Add(new Run(tok[2..^2])
+                    {
+                        FontWeight = FontWeights.Bold,
+                        Foreground = InkPrimary,
+                    });
+                }
+                else if (tok.StartsWith('`') && tok.EndsWith('`') && tok.Length > 2)
+                {
+                    inlines.Add(new Run(" " + tok[1..^1] + " ")
+                    {
+                        FontFamily = MonoFont,
+                        FontSize = Math.Max(11.5, fSize - 1.0),
+                        Foreground = InkPrimary,
+                        Background = CardHover,
+                    });
+                }
+                else
+                {
+                    inlines.Add(new Run(tok) { Foreground = fg });
+                }
+                pos = m.Index + m.Length;
+            }
+            if (pos < text.Length)
+            {
+                inlines.Add(new Run(text[pos..]) { Foreground = fg });
+            }
+        }
+
         void FlushParagraph()
         {
             if (paraBuf.Count == 0) return;
             string joined = string.Join("\n", paraBuf);
             paraBuf.Clear();
-            var tb = BuildInlineTextBlock(joined, defaultFg, fontSize);
-            tb.Margin = new Thickness(0, 0, 0, 6);
-            root.Children.Add(tb);
+            var p = new System.Windows.Documents.Paragraph
+            {
+                Margin = new Thickness(0, 0, 0, 7),
+                LineHeight = baseLineHeight,
+                FontSize = fontSize,
+                Foreground = defaultFg,
+            };
+            AddInlineRuns(p.Inlines, joined, defaultFg, fontSize);
+            doc.Blocks.Add(p);
         }
 
         void FlushCodeFence()
@@ -383,13 +906,13 @@ public static class UiTheme
             var codeStack = new StackPanel();
             var headerDock = new DockPanel
             {
-                Background = BrushHex("#12141B"),
+                Background = Brushes.Transparent,
                 LastChildFill = false,
             };
             var headerBar = new Border
             {
-                Background = BrushHex("#12141B"),
-                BorderBrush = BrushHex("#222530"),
+                Background = CardSoft,
+                BorderBrush = LineBorder,
                 BorderThickness = new Thickness(0, 0, 0, 1),
                 CornerRadius = new CornerRadius(8, 8, 0, 0),
                 Padding = new Thickness(12, 6, 8, 6),
@@ -413,22 +936,22 @@ public static class UiTheme
             };
             var copyCodeBtn = new Border
             {
-                Background = BrushHex("#1A1D26"),
-                BorderBrush = BrushHex("#2A2E3B"),
+                Background = CardWhite,
+                BorderBrush = LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(6),
                 Padding = new Thickness(8, 2, 8, 2),
                 Cursor = System.Windows.Input.Cursors.Hand,
                 Child = copyText,
             };
-            copyCodeBtn.MouseEnter += (_, _) => copyCodeBtn.Background = BrushHex("#242836");
-            copyCodeBtn.MouseLeave += (_, _) => copyCodeBtn.Background = BrushHex("#1A1D26");
+            copyCodeBtn.MouseEnter += (_, _) => copyCodeBtn.Background = CardHover;
+            copyCodeBtn.MouseLeave += (_, _) => copyCodeBtn.Background = CardWhite;
             copyCodeBtn.MouseLeftButtonUp += (_, e) =>
             {
                 e.Handled = true;
                 try { Clipboard.SetText(code); } catch { }
                 copyText.Text = "✓ 已复制";
-                copyText.Foreground = BrushHex("#10B981");
+                copyText.Foreground = Emerald;
                 var resetTimer = new System.Windows.Threading.DispatcherTimer { Interval = TimeSpan.FromMilliseconds(1500) };
                 resetTimer.Tick += (_, _) =>
                 {
@@ -442,29 +965,27 @@ public static class UiTheme
             headerDock.Children.Add(copyCodeBtn);
             codeStack.Children.Add(headerBar);
 
-            codeStack.Children.Add(new TextBox
-            {
-                Text = code,
-                IsReadOnly = true,
-                FontFamily = MonoFont,
-                FontSize = Math.Max(11.5, fontSize - 1.2),
-                Foreground = BrushHex("#E4E4E7"),
-                Background = Brushes.Transparent,
-                BorderThickness = new Thickness(0),
-                Padding = new Thickness(12, 10, 12, 11),
-                TextWrapping = TextWrapping.Wrap,
-            });
+            var codeBox = CreateSelectableTextBox(
+                code,
+                InkPrimary,
+                Math.Max(11.5, fontSize - 1.2),
+                Math.Round(Math.Max(11.5, fontSize - 1.2) * 1.52),
+                MonoFont);
+            codeBox.Margin = new Thickness(12, 10, 12, 11);
+            codeStack.Children.Add(codeBox);
 
             var codeBorder = new Border
             {
-                Background = BrushHex("#0B0C10"),
-                BorderBrush = BrushHex("#222530"),
+                Background = CodeBlockBg,
+                BorderBrush = LineBorder,
                 BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(9),
-                Margin = new Thickness(0, 4, 0, 8),
                 Child = codeStack,
             };
-            root.Children.Add(codeBorder);
+            doc.Blocks.Add(new System.Windows.Documents.BlockUIContainer(codeBorder)
+            {
+                Margin = new Thickness(0, 4, 0, 8),
+            });
         }
 
         static List<string> SplitTableRow(string line)
@@ -520,51 +1041,56 @@ public static class UiTheme
             return true;
         }
 
-        Border BuildTableElement(List<string> headers, List<TextAlignment> aligns, List<List<string>> rows)
+        System.Windows.Documents.Table BuildFlowTable(List<string> headers, List<TextAlignment> aligns, List<List<string>> rows)
         {
             int cols = Math.Max(headers.Count, aligns.Count);
             foreach (var r in rows) cols = Math.Max(cols, r.Count);
-            var grid = new Grid();
+            var table = new System.Windows.Documents.Table
+            {
+                CellSpacing = 0,
+                Margin = new Thickness(0, 4, 0, 8),
+                BorderBrush = LineBorder,
+                BorderThickness = new Thickness(1),
+                Background = CardWhite,
+            };
             for (int c = 0; c < cols; c++)
             {
-                grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 72 });
+                table.Columns.Add(new System.Windows.Documents.TableColumn());
             }
+            var rg = new System.Windows.Documents.TableRowGroup();
             int totalRows = 1 + rows.Count;
-            for (int r = 0; r < totalRows; r++)
-            {
-                grid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-            }
+            double cellFontSize = Math.Max(11.5, fontSize - 0.6);
+            double cellLh = Math.Max(18, Math.Round(cellFontSize * 1.48));
 
             void AddRow(int rIdx, List<string> cells, bool isHeader)
             {
-                Brush rowBg = isHeader
-                    ? BrushHex("#161A26")
-                    : (rIdx % 2 == 1 ? BrushHex("#0D1018") : BrushHex("#10141E"));
-                Brush borderLine = BrushHex("#202636");
+                var tr = new System.Windows.Documents.TableRow
+                {
+                    Background = isHeader ? CardSoft : (rIdx % 2 == 1 ? CardWhite : CodeBlockBg),
+                };
                 for (int c = 0; c < cols; c++)
                 {
                     string cellText = c < cells.Count ? cells[c] : "";
                     TextAlignment align = c < aligns.Count ? aligns[c] : TextAlignment.Left;
-                    var tb = BuildInlineTextBlock(cellText, isHeader ? InkPrimary : defaultFg, Math.Max(11.5, fontSize - 0.6));
-                    if (isHeader) tb.FontWeight = FontWeights.SemiBold;
-                    tb.TextAlignment = align;
-                    tb.LineHeight = Math.Max(18, (fontSize - 0.6) * 1.48);
-                    var cellBorder = new Border
+                    var cp = new System.Windows.Documents.Paragraph
                     {
-                        Background = rowBg,
-                        BorderBrush = borderLine,
-                        BorderThickness = new Thickness(
-                            c == 0 ? 0 : 1,
-                            0,
-                            0,
-                            rIdx < totalRows - 1 ? 1 : 0),
-                        Padding = new Thickness(11, isHeader ? 8 : 7, 11, isHeader ? 8 : 7),
-                        Child = tb,
+                        Margin = new Thickness(0),
+                        TextAlignment = align,
+                        FontSize = cellFontSize,
+                        LineHeight = cellLh,
+                        FontWeight = isHeader ? FontWeights.SemiBold : FontWeights.Normal,
+                        Foreground = isHeader ? InkPrimary : defaultFg,
                     };
-                    Grid.SetRow(cellBorder, rIdx);
-                    Grid.SetColumn(cellBorder, c);
-                    grid.Children.Add(cellBorder);
+                    AddInlineRuns(cp.Inlines, cellText, isHeader ? InkPrimary : defaultFg, cellFontSize);
+                    var tc = new System.Windows.Documents.TableCell(cp)
+                    {
+                        BorderBrush = LineBorder,
+                        BorderThickness = new Thickness(c == 0 ? 0 : 1, 0, 0, rIdx < totalRows - 1 ? 1 : 0),
+                        Padding = new Thickness(10, isHeader ? 7 : 6, 10, isHeader ? 7 : 6),
+                    };
+                    tr.Cells.Add(tc);
                 }
+                rg.Rows.Add(tr);
             }
 
             AddRow(0, headers, isHeader: true);
@@ -572,27 +1098,8 @@ public static class UiTheme
             {
                 AddRow(r + 1, rows[r], isHeader: false);
             }
-
-            var innerClip = new Border
-            {
-                CornerRadius = new CornerRadius(8),
-                ClipToBounds = true,
-                Child = new ScrollViewer
-                {
-                    HorizontalScrollBarVisibility = ScrollBarVisibility.Auto,
-                    VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
-                    Content = grid,
-                },
-            };
-            return new Border
-            {
-                Background = BrushHex("#0D1018"),
-                BorderBrush = BrushHex("#242A3B"),
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(9),
-                Margin = new Thickness(0, 4, 0, 8),
-                Child = innerClip,
-            };
+            table.RowGroups.Add(rg);
+            return table;
         }
 
         for (int lineIdx = 0; lineIdx < lines.Length; lineIdx++)
@@ -627,7 +1134,7 @@ public static class UiTheme
                 continue;
             }
 
-            // GFM Markdown Table (| H1 | H2 | + separator row | :--- | ---: |)
+            // GFM 表格（原生 FlowDocument Table，任意单元格与跨段均可自由划词复制）
             if (trimmed.Contains('|')
                 && lineIdx + 1 < lines.Length
                 && IsTableSeparatorLine(lines[lineIdx + 1], out var colAligns))
@@ -637,7 +1144,7 @@ public static class UiTheme
                 {
                     FlushParagraph();
                     var bodyRows = new List<List<string>>();
-                    lineIdx += 2; // 跳过表头与分隔行
+                    lineIdx += 2;
                     while (lineIdx < lines.Length)
                     {
                         string nextRaw = lines[lineIdx];
@@ -649,12 +1156,12 @@ public static class UiTheme
                         bodyRows.Add(SplitTableRow(nextRaw));
                         lineIdx++;
                     }
-                    root.Children.Add(BuildTableElement(headerCells, colAligns, bodyRows));
+                    doc.Blocks.Add(BuildFlowTable(headerCells, colAligns, bodyRows));
                     continue;
                 }
             }
 
-            // Headings (#, ##, ###, ####)
+            // 标题（#, ##, ###, ####）
             if (trimmed.StartsWith('#'))
             {
                 int level = 0;
@@ -664,75 +1171,77 @@ public static class UiTheme
                     FlushParagraph();
                     string hText = trimmed[(level + 1)..].Trim();
                     double hSize = level switch { 1 => fontSize + 3.0, 2 => fontSize + 1.8, 3 => fontSize + 0.8, _ => fontSize + 0.2 };
-                    var hTb = BuildInlineTextBlock(hText, InkPrimary, hSize);
-                    hTb.FontWeight = FontWeights.Bold;
-                    hTb.Margin = new Thickness(0, root.Children.Count == 0 ? 0 : 6, 0, 4);
-                    root.Children.Add(hTb);
+                    var hp = new System.Windows.Documents.Paragraph
+                    {
+                        FontSize = hSize,
+                        FontWeight = FontWeights.Bold,
+                        Foreground = InkPrimary,
+                        LineHeight = Math.Round(hSize * 1.48),
+                        Margin = new Thickness(0, doc.Blocks.Count == 0 ? 0 : 7, 0, 5),
+                    };
+                    AddInlineRuns(hp.Inlines, hText, InkPrimary, hSize);
+                    doc.Blocks.Add(hp);
                     continue;
                 }
             }
 
-            // Blockquote (> ...)
+            // 引用块（> ...）
             if (trimmed.StartsWith("> ") || trimmed == ">")
             {
                 FlushParagraph();
                 string qText = trimmed.Length > 2 ? trimmed[2..].Trim() : "";
-                var qBorder = new Border
+                var qp = new System.Windows.Documents.Paragraph
                 {
-                    BorderBrush = Spruce,
-                    BorderThickness = new Thickness(3, 0, 0, 0),
+                    BorderBrush = LineStrong,
+                    BorderThickness = new Thickness(2.5, 0, 0, 0),
                     Padding = new Thickness(10, 2, 4, 2),
                     Margin = new Thickness(0, 2, 0, 6),
-                    Child = BuildInlineTextBlock(qText, InkSecondary, fontSize - 0.3),
+                    FontSize = fontSize - 0.3,
+                    Foreground = InkSecondary,
+                    LineHeight = Math.Round((fontSize - 0.3) * 1.56),
                 };
-                root.Children.Add(qBorder);
+                AddInlineRuns(qp.Inlines, qText, InkSecondary, fontSize - 0.3);
+                doc.Blocks.Add(qp);
                 continue;
             }
 
-            // Unordered List (- / * / •)
+            // 无序列表（- / * / •）
             if (trimmed.StartsWith("- ") || trimmed.StartsWith("* ") || trimmed.StartsWith("• "))
             {
                 FlushParagraph();
                 string itemText = trimmed[2..].Trim();
                 int indent = Math.Min(28, (rawLine.Length - trimmed.Length) * 6);
-                var row = new DockPanel { Margin = new Thickness(indent, 0, 0, 4) };
-                var bullet = new TextBlock
+                var lp = new System.Windows.Documents.Paragraph
                 {
-                    Text = "•",
-                    Foreground = Lagoon,
-                    FontWeight = FontWeights.Bold,
+                    Margin = new Thickness(indent + 16, 0, 0, 4.5),
+                    TextIndent = -14,
                     FontSize = fontSize,
-                    Width = 14,
-                    VerticalAlignment = VerticalAlignment.Top,
+                    Foreground = defaultFg,
+                    LineHeight = baseLineHeight,
                 };
-                DockPanel.SetDock(bullet, Dock.Left);
-                row.Children.Add(bullet);
-                row.Children.Add(BuildInlineTextBlock(itemText, defaultFg, fontSize));
-                root.Children.Add(row);
+                lp.Inlines.Add(new Run("•  ") { Foreground = InkMuted, FontWeight = FontWeights.Bold });
+                AddInlineRuns(lp.Inlines, itemText, defaultFg, fontSize);
+                doc.Blocks.Add(lp);
                 continue;
             }
 
-            // Ordered List (1. / 2. / 1、)
+            // 有序列表（1. / 2. / 1、）
             var numMatch = NumberedListRegex.Match(trimmed);
             if (numMatch.Success)
             {
                 FlushParagraph();
                 int indent = Math.Min(28, (rawLine.Length - trimmed.Length) * 6);
-                var row = new DockPanel { Margin = new Thickness(indent, 0, 0, 4) };
-                var numBlock = new TextBlock
+                var np = new System.Windows.Documents.Paragraph
                 {
-                    Text = numMatch.Groups[1].Value,
-                    Foreground = BrushHex("#A5B4FC"),
-                    FontWeight = FontWeights.SemiBold,
+                    Margin = new Thickness(indent + 20, 0, 0, 4.5),
+                    TextIndent = -20,
                     FontSize = fontSize,
-                    MinWidth = 20,
-                    Margin = new Thickness(0, 0, 4, 0),
-                    VerticalAlignment = VerticalAlignment.Top,
+                    Foreground = defaultFg,
+                    LineHeight = baseLineHeight,
                 };
-                DockPanel.SetDock(numBlock, Dock.Left);
-                row.Children.Add(numBlock);
-                row.Children.Add(BuildInlineTextBlock(numMatch.Groups[2].Value, defaultFg, fontSize));
-                root.Children.Add(row);
+                np.Inlines.Add(new Run(numMatch.Groups[1].Value + " ") { Foreground = InkSecondary, FontWeight = FontWeights.SemiBold });
+                AddInlineRuns(np.Inlines, numMatch.Groups[2].Value, defaultFg, fontSize);
+                doc.Blocks.Add(np);
                 continue;
             }
 
@@ -742,79 +1251,78 @@ public static class UiTheme
         if (inCodeFence && codeBuf.Count > 0) FlushCodeFence();
         FlushParagraph();
 
-        if (root.Children.Count == 1 && root.Children[0] is FrameworkElement single)
+        if (doc.Blocks.LastBlock != null)
         {
-            // 必须先从临时容器 root 解除逻辑父子关系，否则加入消息卡片时会触发 WPF InvalidOperationException 闪退！
-            root.Children.Clear();
-            single.Margin = new Thickness(0);
-            return single;
+            var lm = doc.Blocks.LastBlock.Margin;
+            doc.Blocks.LastBlock.Margin = new Thickness(lm.Left, lm.Top, lm.Right, 0);
         }
-        if (root.Children.Count > 0 && root.Children[^1] is FrameworkElement last)
-        {
-            last.Margin = new Thickness(last.Margin.Left, last.Margin.Top, last.Margin.Right, 0);
-        }
-        return root;
-    }
 
-    private static TextBlock BuildInlineTextBlock(string text, Brush fg, double fontSize)
-    {
-        var tb = new TextBlock
+        // 单块无框只读 RichTextBox：全篇标题、正文、列表与表格支持任意跨段鼠标拖选与 Ctrl+C 复制
+        var rtb = new RichTextBox(doc)
         {
-            FontFamily = BodyFont,
-            FontSize = fontSize,
-            Foreground = fg,
-            TextWrapping = TextWrapping.Wrap,
-            LineHeight = Math.Round(fontSize * 1.55),
+            IsReadOnly = true,
+            IsReadOnlyCaretVisible = false,
+            IsDocumentEnabled = true,
+            Background = Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            Padding = new Thickness(0),
+            Margin = new Thickness(0),
+            SelectionBrush = BrushHex(IsLightTheme ? "#2563EB" : "#60A5FA"),
+            SelectionOpacity = IsLightTheme ? 0.24 : 0.34,
+            Cursor = System.Windows.Input.Cursors.IBeam,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            Template = GetFramelessTextTemplate(),
         };
-        int pos = 0;
-        foreach (Match m in InlineMarkdownRegex.Matches(text))
+        AttachWheelPassthrough(rtb);
+
+        var cm = new ContextMenu
         {
-            if (m.Index > pos)
-            {
-                tb.Inlines.Add(new Run(text[pos..m.Index]));
-            }
-            string tok = m.Value;
-            if (tok.StartsWith("**") && tok.EndsWith("**") && tok.Length > 4)
-            {
-                tb.Inlines.Add(new Run(tok[2..^2])
-                {
-                    FontWeight = FontWeights.Bold,
-                    Foreground = Brushes.White,
-                });
-            }
-            else if (tok.StartsWith('`') && tok.EndsWith('`') && tok.Length > 2)
-            {
-                tb.Inlines.Add(new Run(" " + tok[1..^1] + " ")
-                {
-                    FontFamily = MonoFont,
-                    FontSize = Math.Max(11.5, fontSize - 1.0),
-                    Foreground = BrushHex("#E4E4E7"),
-                    Background = BrushHex("#1B1E28"),
-                });
-            }
-            else
-            {
-                tb.Inlines.Add(new Run(tok));
-            }
-            pos = m.Index + m.Length;
-        }
-        if (pos < text.Length)
+            Background = PopupBg,
+            Foreground = InkPrimary,
+            BorderBrush = PopupBorder,
+        };
+        var miCopySel = new MenuItem { Header = "复制选中内容", Foreground = InkPrimary };
+        miCopySel.Click += (_, _) =>
         {
-            tb.Inlines.Add(new Run(text[pos..]));
-        }
-        return tb;
+            if (!rtb.Selection.IsEmpty)
+            {
+                try { Clipboard.SetText(rtb.Selection.Text); } catch { }
+            }
+        };
+        var miCopyAll = new MenuItem { Header = "复制完整回答", Foreground = InkPrimary };
+        miCopyAll.Click += (_, _) =>
+        {
+            try { Clipboard.SetText(src); } catch { }
+        };
+        var miSelectAll = new MenuItem { Header = "全选本条回答", Foreground = InkSecondary };
+        miSelectAll.Click += (_, _) => rtb.SelectAll();
+        cm.Opened += (_, _) =>
+        {
+            miCopySel.IsEnabled = !rtb.Selection.IsEmpty;
+        };
+        cm.Items.Add(miCopySel);
+        cm.Items.Add(miCopyAll);
+        cm.Items.Add(new Separator());
+        cm.Items.Add(miSelectAll);
+        rtb.ContextMenu = cm;
+
+        return rtb;
     }
 }
 
 /// <summary>
-/// Hardware-accelerated WPF animation helpers for silky-smooth UI transitions.
+/// Hardware-accelerated WPF animation helpers using critically-damped zero-bounce curves
+/// (Apple / Linear / Jakub Krehel better-motion discipline: fast exits, subtle 0.97 scale, zero rubbery bounce).
 /// </summary>
 public static class UiMotion
 {
+    private static readonly ExponentialEase OutExpo = new() { EasingMode = EasingMode.EaseOut, Exponent = 5.0 };
     private static readonly CubicEase OutCubic = new() { EasingMode = EasingMode.EaseOut };
-    private static readonly BackEase OutSpring = new() { EasingMode = EasingMode.EaseOut, Amplitude = 0.35 };
+    private static readonly QuinticEase OutQuint = new() { EasingMode = EasingMode.EaseOut };
 
-    public static void SlideFadeIn(UIElement element, double fromY = 14, double fromX = 0, int durationMs = 240, int delayMs = 0)
+    public static void SlideFadeIn(UIElement element, double fromY = 10, double fromX = 0, int durationMs = 210, int delayMs = 0)
     {
         var trans = new TranslateTransform(fromX, fromY);
         element.RenderTransform = trans;
@@ -828,40 +1336,158 @@ public static class UiMotion
 
         if (Math.Abs(fromY) > 0.01)
         {
-            var animY = new DoubleAnimation(fromY, 0, dur) { BeginTime = begin, EasingFunction = OutCubic };
+            var animY = new DoubleAnimation(fromY, 0, dur) { BeginTime = begin, EasingFunction = OutExpo };
             trans.BeginAnimation(TranslateTransform.YProperty, animY);
         }
         if (Math.Abs(fromX) > 0.01)
         {
-            var animX = new DoubleAnimation(fromX, 0, dur) { BeginTime = begin, EasingFunction = OutCubic };
+            var animX = new DoubleAnimation(fromX, 0, dur) { BeginTime = begin, EasingFunction = OutExpo };
             trans.BeginAnimation(TranslateTransform.XProperty, animX);
         }
     }
 
     public static void CrossfadeStage(UIElement element)
     {
-        SlideFadeIn(element, fromY: 8, fromX: 0, durationMs: 190);
+        SlideFadeIn(element, fromY: 8, fromX: 0, durationMs: 185);
     }
 
-    public static void PopOpen(UIElement element)
+    /// <summary>
+    /// Apple 级 60~144fps 真物理胡克弹簧入场动效（CompositionTarget.Rendering + Stopwatch dt 积分）：
+    /// 模拟 SwiftUI .spring(response: 0.30, dampingFraction: 0.82)，具备真实惯性弹性与丝滑收束感。
+    /// </summary>
+    public static void SpringPopIn(UIElement element, double fromScale = 0.92, double fromY = 14.0, double stiffness = 430.0, double damping = 29.0, Point? origin = null)
     {
+        var scale = new ScaleTransform(fromScale, fromScale);
+        var trans = new TranslateTransform(0, fromY);
         var group = new TransformGroup();
-        var scale = new ScaleTransform(0.95, 0.95);
-        var trans = new TranslateTransform(0, 8);
         group.Children.Add(scale);
         group.Children.Add(trans);
-        element.RenderTransformOrigin = new Point(0.5, 1.0);
+        element.RenderTransformOrigin = origin ?? new Point(0.5, 0.5);
         element.RenderTransform = group;
-        element.Opacity = 0;
+        element.Opacity = 0.38;
 
-        var dur = new Duration(TimeSpan.FromMilliseconds(210));
-        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = OutCubic });
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.95, 1.0, dur) { EasingFunction = OutSpring });
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.95, 1.0, dur) { EasingFunction = OutSpring });
-        trans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, dur) { EasingFunction = OutCubic });
+        double s = fromScale, sv = 0.0;
+        double y = fromY, yv = 0.0;
+        long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+        long lastTicks = startTicks;
+        double invFreq = 1.0 / System.Diagnostics.Stopwatch.Frequency;
+        EventHandler? handler = null;
+        handler = (_, _) =>
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            double dt = (now - lastTicks) * invFreq;
+            if (dt < 0.002) return;
+            lastTicks = now;
+            double elapsedSec = (now - startTicks) * invFreq;
+            dt = Math.Clamp(dt, 0.004, 0.032);
+
+            double sAcc = -stiffness * (s - 1.0) - damping * sv;
+            sv += sAcc * dt;
+            s += sv * dt;
+
+            double yAcc = -stiffness * y - damping * yv;
+            yv += yAcc * dt;
+            y += yv * dt;
+
+            // 透明度按真实墙钟在 110ms 内利落到位（杜绝首帧布局较重时弹窗发灰停在半透明）
+            double op = Math.Min(1.0, 0.38 + (elapsedSec / 0.11) * 0.62);
+            scale.ScaleX = s;
+            scale.ScaleY = s;
+            trans.Y = y;
+            element.Opacity = op;
+
+            bool settled = op >= 0.999
+                && Math.Abs(s - 1.0) < 0.0008
+                && Math.Abs(sv) < 0.008
+                && Math.Abs(y) < 0.08
+                && Math.Abs(yv) < 0.4;
+            if (settled || elapsedSec >= 0.55)
+            {
+                scale.ScaleX = 1.0;
+                scale.ScaleY = 1.0;
+                trans.Y = 0.0;
+                element.Opacity = 1.0;
+                CompositionTarget.Rendering -= handler;
+            }
+        };
+        CompositionTarget.Rendering += handler;
     }
 
-    public static void AttachSpring(FrameworkElement el, double hoverScale = 1.025, double pressScale = 0.96)
+    /// <summary>
+    /// macOS 级 60~144fps 惯性顺滑滚轮滚动（告别 Windows WPF 生硬的 48px 阶梯跳滚，静止自动卸载回调零 CPU 占用）。
+    /// </summary>
+    public static void AttachSmoothScroll(ScrollViewer sv)
+    {
+        double targetOffset = 0;
+        bool active = false;
+        long lastTicks = 0;
+        double invFreq = 1.0 / System.Diagnostics.Stopwatch.Frequency;
+        EventHandler? renderHandler = null;
+
+        renderHandler = (_, _) =>
+        {
+            long now = System.Diagnostics.Stopwatch.GetTimestamp();
+            double dt = (now - lastTicks) * invFreq;
+            if (dt < 0.002) return;
+            lastTicks = now;
+            dt = Math.Clamp(dt, 0.004, 0.04);
+
+            double cur = sv.VerticalOffset;
+            double maxOff = sv.ScrollableHeight;
+            targetOffset = Math.Clamp(targetOffset, 0, Math.Max(0, maxOff));
+            double diff = targetOffset - cur;
+            if (Math.Abs(diff) < 0.35)
+            {
+                sv.ScrollToVerticalOffset(targetOffset);
+                CompositionTarget.Rendering -= renderHandler;
+                active = false;
+                return;
+            }
+            double next = cur + diff * (1.0 - Math.Exp(-15.5 * dt));
+            sv.ScrollToVerticalOffset(next);
+        };
+
+        sv.PreviewMouseWheel += (_, e) =>
+        {
+            if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0) return;
+            if (sv.ScrollableHeight <= 0.5) return;
+            e.Handled = true;
+            if (!active)
+            {
+                targetOffset = sv.VerticalOffset;
+            }
+            // 将 Windows 每次滚轮 120 delta 映射为克制顺滑的 84px 目标位移并叠加惯性
+            targetOffset = Math.Clamp(targetOffset - (e.Delta / 120.0) * 84.0, 0, sv.ScrollableHeight);
+            if (!active)
+            {
+                active = true;
+                lastTicks = System.Diagnostics.Stopwatch.GetTimestamp();
+                CompositionTarget.Rendering += renderHandler;
+            }
+        };
+        sv.Unloaded += (_, _) =>
+        {
+            if (active && renderHandler != null)
+            {
+                CompositionTarget.Rendering -= renderHandler;
+                active = false;
+            }
+        };
+    }
+
+    public static void PopOpen(UIElement element, Point? origin = null)
+    {
+        SpringPopIn(element, fromScale: 0.94, fromY: 8.0, stiffness: 470.0, damping: 32.0, origin: origin ?? new Point(0.5, 0.0));
+    }
+
+    public static void AnimateScale(ScaleTransform st, double target, int ms = 140)
+    {
+        var d = new Duration(TimeSpan.FromMilliseconds(ms));
+        st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(target, d) { EasingFunction = OutQuint });
+        st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(target, d) { EasingFunction = OutQuint });
+    }
+
+    public static void AttachSpring(FrameworkElement el, double hoverScale = 1.025, double pressScale = 0.965)
     {
         var scale = new ScaleTransform(1, 1);
         el.RenderTransformOrigin = new Point(0.5, 0.5);
@@ -874,13 +1500,13 @@ public static class UiMotion
             scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(target, d) { EasingFunction = ease });
         }
 
-        el.MouseEnter += (_, _) => AnimateTo(hoverScale, 150, OutCubic);
-        el.MouseLeave += (_, _) => AnimateTo(1.0, 180, OutCubic);
-        el.PreviewMouseLeftButtonDown += (_, _) => AnimateTo(pressScale, 90, OutCubic);
-        el.PreviewMouseLeftButtonUp += (_, _) => AnimateTo(el.IsMouseOver ? hoverScale : 1.0, 180, OutSpring);
+        el.MouseEnter += (_, _) => AnimateTo(hoverScale, 150, OutQuint);
+        el.MouseLeave += (_, _) => AnimateTo(1.0, 150, OutCubic);
+        el.PreviewMouseLeftButtonDown += (_, _) => AnimateTo(pressScale, 75, OutCubic);
+        el.PreviewMouseLeftButtonUp += (_, _) => AnimateTo(el.IsMouseOver ? hoverScale : 1.0, 160, OutQuint);
     }
 
-    public static void AnimateOpacity(UIElement el, double to, int ms = 160)
+    public static void AnimateOpacity(UIElement el, double to, int ms = 150)
     {
         el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(ms)))
         {
@@ -888,84 +1514,168 @@ public static class UiMotion
         });
     }
 
-    public static void AnimateY(TranslateTransform trans, double to, int ms = 170, bool spring = false)
+    public static void AnimateY(TranslateTransform trans, double to, int ms = 160, bool spring = false)
     {
         trans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(ms)))
         {
-            EasingFunction = spring ? OutSpring : OutCubic,
+            EasingFunction = spring ? OutExpo : OutCubic,
         });
     }
 
-    public static void AnimateX(TranslateTransform trans, double to, int ms = 150)
+    public static void AnimateX(TranslateTransform trans, double to, int ms = 145)
     {
         trans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(ms)))
         {
-            EasingFunction = OutCubic,
+            EasingFunction = OutQuint,
         });
+    }
+
+    public static void PulseBorder(Border card, Color pulseHex, Color restoreHex, int ms = 520)
+    {
+        var b = new SolidColorBrush(restoreHex);
+        card.BorderBrush = b;
+        var anim = new ColorAnimationUsingKeyFrames { Duration = new Duration(TimeSpan.FromMilliseconds(ms)) };
+        anim.KeyFrames.Add(new EasingColorKeyFrame(pulseHex, KeyTime.FromPercent(0.22), OutCubic));
+        anim.KeyFrames.Add(new EasingColorKeyFrame(restoreHex, KeyTime.FromPercent(1.0), OutCubic));
+        b.BeginAnimation(SolidColorBrush.ColorProperty, anim);
     }
 
     public static void AttachSmoothHover(Border target, Color normalBg, Color hoverBg, TranslateTransform? nudgeX = null, double nudgePx = 2.0, Func<bool>? skipCheck = null)
     {
-        var bgBrush = new SolidColorBrush(normalBg);
+        // 当 normalBg 全透明时使用与 hoverBg 同 RGB 的 Alpha=0，防止 WPF 往 #00FFFFFF 插值时闪出亮灰鬼影
+        Color cleanNormal = normalBg.A == 0 ? Color.FromArgb(0, hoverBg.R, hoverBg.G, hoverBg.B) : normalBg;
+        var bgBrush = new SolidColorBrush(cleanNormal);
         target.Background = bgBrush;
         target.MouseEnter += (_, _) =>
         {
             if (skipCheck?.Invoke() == true) return;
-            bgBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hoverBg, new Duration(TimeSpan.FromMilliseconds(130))) { EasingFunction = OutCubic });
-            if (nudgeX != null) AnimateX(nudgeX, nudgePx, 150);
+            bgBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hoverBg, new Duration(TimeSpan.FromMilliseconds(110))) { EasingFunction = OutCubic });
+            if (nudgeX != null) AnimateX(nudgeX, nudgePx, 130);
         };
         target.MouseLeave += (_, _) =>
         {
             if (skipCheck?.Invoke() == true) return;
-            bgBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(normalBg, new Duration(TimeSpan.FromMilliseconds(160))) { EasingFunction = OutCubic });
-            if (nudgeX != null) AnimateX(nudgeX, 0, 160);
+            bgBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(cleanNormal, new Duration(TimeSpan.FromMilliseconds(130))) { EasingFunction = OutCubic });
+            if (nudgeX != null) AnimateX(nudgeX, 0, 130);
         };
     }
 
     public static void AttachComposerFocusGlow(Border card, UIElement focusTarget, DropShadowEffect shadow)
     {
-        var borderBrush = new SolidColorBrush(Color.FromRgb(0x28, 0x2D, 0x3D));
+        var borderBrush = new SolidColorBrush(UiTheme.SurfaceComposerBorder.Color);
         card.BorderBrush = borderBrush;
-        var idleColor = Color.FromRgb(0x28, 0x2D, 0x3D);
-        var hoverColor = Color.FromRgb(0x3A, 0x42, 0x5A);
-        var focusColor = Color.FromRgb(0x63, 0x66, 0xF1);
 
         void ApplyState(bool focused, bool hovered)
         {
-            var dur = new Duration(TimeSpan.FromMilliseconds(200));
+            var dur = new Duration(TimeSpan.FromMilliseconds(180));
+            bool light = UiTheme.IsLightTheme;
+            Color idleColor = light ? Color.FromRgb(0xE2, 0xE2, 0xE6) : Color.FromRgb(0x2A, 0x2A, 0x2E);
+            Color hoverColor = light ? Color.FromRgb(0xC8, 0xC8, 0xCE) : Color.FromRgb(0x3E, 0x3E, 0x44);
+            Color focusColor = light ? Color.FromRgb(0xA1, 0xA1, 0xAA) : Color.FromRgb(0x4E, 0x4E, 0x56);
             Color c = focused ? focusColor : (hovered ? hoverColor : idleColor);
             borderBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(c, dur) { EasingFunction = OutCubic });
-            shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(focused ? 0.48 : 0.28, dur) { EasingFunction = OutCubic });
-            shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(focused ? 28.0 : 18.0, dur) { EasingFunction = OutCubic });
-            shadow.Color = focused ? Color.FromRgb(0x31, 0x36, 0x7A) : Color.FromRgb(0x00, 0x00, 0x00);
+            shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(
+                light ? (focused ? 0.13 : 0.07) : (focused ? 0.36 : 0.24), dur) { EasingFunction = OutCubic });
+            shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(focused ? 26.0 : 18.0, dur) { EasingFunction = OutCubic });
+            shadow.Color = Color.FromRgb(0x00, 0x00, 0x00);
         }
 
+        UiTheme.ThemeChanged += _ => ApplyState(focusTarget.IsKeyboardFocusWithin, card.IsMouseOver);
         focusTarget.GotKeyboardFocus += (_, _) => ApplyState(true, card.IsMouseOver);
         focusTarget.LostKeyboardFocus += (_, _) => ApplyState(false, card.IsMouseOver);
         card.MouseEnter += (_, _) => { if (!focusTarget.IsKeyboardFocusWithin) ApplyState(false, true); };
         card.MouseLeave += (_, _) => { if (!focusTarget.IsKeyboardFocusWithin) ApplyState(false, false); };
     }
+
+    /// <summary>
+    /// Croli 同款金属扫光文字动效（croli-shimmer）：思考中 / 执行工具状态字自带 2.0s 线性高光掠过，替代廉价转圈。
+    /// </summary>
+    public static void AttachShimmerText(TextBlock tb)
+    {
+        Color baseC = UiTheme.InkMuted.Color;
+        Color shineC = UiTheme.IsLightTheme ? Color.FromRgb(0x17, 0x17, 0x17) : Color.FromRgb(0xFF, 0xFF, 0xFF);
+        var grad = new LinearGradientBrush
+        {
+            StartPoint = new Point(0, 0.5),
+            EndPoint = new Point(1, 0.5),
+            MappingMode = BrushMappingMode.RelativeToBoundingBox,
+        };
+        grad.GradientStops.Add(new GradientStop(baseC, 0.0));
+        grad.GradientStops.Add(new GradientStop(baseC, 0.36));
+        grad.GradientStops.Add(new GradientStop(shineC, 0.50));
+        grad.GradientStops.Add(new GradientStop(baseC, 0.64));
+        grad.GradientStops.Add(new GradientStop(baseC, 1.0));
+
+        var tx = new TranslateTransform(-1.0, 0);
+        grad.RelativeTransform = tx;
+        var anim = new DoubleAnimation(-1.0, 1.0, new Duration(TimeSpan.FromMilliseconds(1850)))
+        {
+            RepeatBehavior = RepeatBehavior.Forever,
+        };
+        tx.BeginAnimation(TranslateTransform.XProperty, anim);
+        tb.Foreground = grad;
+    }
+
+    /// <summary>
+    /// Croli 同款「慢开快收」非对称阻尼折叠动效（展开 200ms OutQuint，收起 140ms OutCubic）。
+    /// </summary>
+    public static void AnimateFold(FrameworkElement target, bool open)
+    {
+        if (open)
+        {
+            target.Visibility = Visibility.Visible;
+            var tx = new TranslateTransform(0, -4);
+            target.RenderTransform = tx;
+            target.Opacity = 0;
+            var dur = new Duration(TimeSpan.FromMilliseconds(200));
+            target.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = OutQuint });
+            tx.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-4, 0, dur) { EasingFunction = OutQuint });
+        }
+        else
+        {
+            var dur = new Duration(TimeSpan.FromMilliseconds(140));
+            var fade = new DoubleAnimation(target.Opacity, 0, dur) { EasingFunction = OutCubic };
+            fade.Completed += (_, _) => target.Visibility = Visibility.Collapsed;
+            target.BeginAnimation(UIElement.OpacityProperty, fade);
+        }
+    }
+
+    /// <summary>
+    /// 逐字轻浮入场（借鉴 croli-type-reveal：每个字 translateY(8px)->0 + opacity 0->1，总跨度封顶 420ms）。
+    /// </summary>
+    public static FrameworkElement CreateStaggeredRevealHeading(string text, double fontSize = 29)
+    {
+        var panel = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
+        int len = Math.Max(1, text.Length);
+        double stepMs = Math.Min(28.0, 360.0 / len);
+        for (int i = 0; i < text.Length; i++)
+        {
+            var tx = new TranslateTransform(0, 8);
+            var ch = new TextBlock
+            {
+                Text = text[i].ToString(),
+                FontFamily = UiTheme.BodyFont,
+                FontSize = fontSize,
+                FontWeight = FontWeights.SemiBold,
+                Foreground = UiTheme.InkPrimary,
+                Opacity = 0,
+                RenderTransform = tx,
+            };
+            var delay = TimeSpan.FromMilliseconds(Math.Round(i * stepMs));
+            var dur = new Duration(TimeSpan.FromMilliseconds(360));
+            ch.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, dur) { BeginTime = delay, EasingFunction = OutCubic });
+            tx.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, dur) { BeginTime = delay, EasingFunction = OutExpo });
+            panel.Children.Add(ch);
+        }
+        return panel;
+    }
 }
 
 /// <summary>
-/// 真 3D 纵深星海透视画布：每颗星辰拥有 (X, Y, Z) 立体坐标，支持鼠标移动 3D 视差景深
-/// 以及发送消息时的「星际跃迁微加速」动态反馈（零绿色）。
+/// 纯净建筑级空气光晕画布（零散碎噪点，深/浅双模自适应微距视差）。
 /// </summary>
 public sealed class StarfieldBackdrop : Canvas
 {
-    private sealed class Star3D
-    {
-        public required Ellipse Dot;
-        public double X; // -1.1 .. 1.1
-        public double Y; // -1.1 .. 1.1
-        public double Z; // 0.18 .. 1.0 (越小越近)
-        public double BaseSize;
-        public double BaseOpacity;
-        public double Speed;
-        public double Phase;
-    }
-
-    private readonly List<Star3D> _stars = new();
     private readonly Ellipse _nebulaA;
     private readonly Ellipse _nebulaB;
     private readonly DispatcherTimer _timer;
@@ -981,59 +1691,33 @@ public sealed class StarfieldBackdrop : Canvas
         IsHitTestVisible = false;
         ClipToBounds = true;
 
-        // 极克制的 Linear / Vercel 风格顶部冷银环境聚光（摒弃廉价蓝紫高饱和光斑与彩色飘星）
-        _nebulaA = new Ellipse
-        {
-            Width = 680,
-            Height = 340,
-            Fill = new RadialGradientBrush(Color.FromArgb(16, 180, 196, 224), Colors.Transparent),
-        };
+        _nebulaA = new Ellipse { Width = 860, Height = 460 };
         SetLeft(_nebulaA, 140);
-        SetTop(_nebulaA, -160);
+        SetTop(_nebulaA, -120);
         Children.Add(_nebulaA);
 
-        _nebulaB = new Ellipse
-        {
-            Width = 460,
-            Height = 280,
-            Fill = new RadialGradientBrush(Color.FromArgb(10, 99, 102, 241), Colors.Transparent),
-        };
-        SetLeft(_nebulaB, 420);
-        SetTop(_nebulaB, 260);
+        _nebulaB = new Ellipse { Width = 560, Height = 360 };
+        SetLeft(_nebulaB, 340);
+        SetTop(_nebulaB, 140);
         Children.Add(_nebulaB);
 
-        int subtleCount = Math.Min(starCount, 18);
-        var rng = new Random(4207);
-        for (int i = 0; i < subtleCount; i++)
-        {
-            double baseSize = i % 5 == 0 ? 1.8 : 1.2;
-            double baseOp = 0.05 + rng.NextDouble() * 0.09;
-            var dot = new Ellipse
-            {
-                Width = baseSize,
-                Height = baseSize,
-                Fill = UiTheme.BrushHex("#CBD5E1"),
-                Opacity = baseOp,
-            };
-            Children.Add(dot);
-            _stars.Add(new Star3D
-            {
-                Dot = dot,
-                X = (rng.NextDouble() - 0.5) * 2.0,
-                Y = (rng.NextDouble() - 0.5) * 2.0,
-                Z = 0.35 + rng.NextDouble() * 0.65,
-                BaseSize = baseSize,
-                BaseOpacity = baseOp,
-                Speed = 0.35 + rng.NextDouble() * 0.6,
-                Phase = rng.NextDouble() * Math.PI * 2,
-            });
-        }
+        ApplyBackdropTheme(UiTheme.IsLightTheme);
+        UiTheme.ThemeChanged += light => Dispatcher.Invoke(() => ApplyBackdropTheme(light));
+        _ = starCount;
 
         SizeChanged += (_, _) => StepStars();
         _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(90) };
         _timer.Tick += (_, _) => StepStars();
         Loaded += (_, _) => { StepStars(); _timer.Start(); };
         Unloaded += (_, _) => _timer.Stop();
+    }
+
+    private void ApplyBackdropTheme(bool light)
+    {
+        // 纯净零条带架构级画布：去除低色深下会产生同心圆色阶的微弱渐变，保持深/浅双模绝对通透锐利
+        _nebulaA.Fill = Brushes.Transparent;
+        _nebulaB.Fill = Brushes.Transparent;
+        _ = light;
     }
 
     public void SetParallax(double normX, double normY)
@@ -1051,43 +1735,18 @@ public sealed class StarfieldBackdrop : Canvas
     {
         double w = Math.Max(ActualWidth, 320);
         double h = Math.Max(ActualHeight, 240);
-        double cx = w * 0.5;
-        double cy = h * 0.5;
 
         _time += 0.055;
-        _px += (_targetPx - _px) * 0.12;
-        _py += (_targetPy - _py) * 0.12;
+        _px += (_targetPx - _px) * 0.10;
+        _py += (_targetPy - _py) * 0.10;
         _warpBoost *= 0.92;
         if (_warpBoost < 0.005) _warpBoost = 0;
 
-        // 星云缓慢反向 3D 视差漂移
-        SetLeft(_nebulaA, -120 - _px * 26);
-        SetTop(_nebulaA, -140 - _py * 20);
-        SetLeft(_nebulaB, Math.Max(120, w - 360) + _px * 34);
-        SetTop(_nebulaB, Math.Max(80, h - 300) + _py * 24);
-
-        double dz = 0.0012 + _warpBoost * 0.014;
-        foreach (var s in _stars)
-        {
-            s.Z -= dz;
-            if (s.Z < 0.16)
-            {
-                s.Z = 1.0;
-            }
-            double depthFactor = 1.0 / s.Z;
-            double sx = cx + (s.X * 0.48 * w) * (0.45 + 0.55 * depthFactor * 0.42) - _px * 30.0 * (1.15 - s.Z);
-            double sy = cy + (s.Y * 0.48 * h) * (0.45 + 0.55 * depthFactor * 0.42) - _py * 22.0 * (1.15 - s.Z);
-
-            double sz = Math.Clamp(s.BaseSize * (0.65 + (1.0 - s.Z) * 0.95), 1.1, 4.8);
-            s.Dot.Width = sz;
-            s.Dot.Height = sz;
-            SetLeft(s.Dot, sx);
-            SetTop(s.Dot, sy);
-
-            double wave = 0.5 + 0.5 * Math.Sin(_time * s.Speed + s.Phase);
-            double proximity = 0.48 + (1.0 - s.Z) * 0.52;
-            s.Dot.Opacity = Math.Clamp(s.BaseOpacity * proximity * (0.55 + 0.85 * wave + _warpBoost * 0.35), 0.08, 0.96);
-        }
+        // 顶部柔和空气光晕随鼠标产生极克制的空间视差
+        SetLeft(_nebulaA, (w - _nebulaA.Width) * 0.5 - _px * 20);
+        SetTop(_nebulaA, -150 - _py * 14);
+        SetLeft(_nebulaB, (w - _nebulaB.Width) * 0.5 + _px * 26);
+        SetTop(_nebulaB, Math.Max(40, h * 0.24) + _py * 18);
     }
 }
 

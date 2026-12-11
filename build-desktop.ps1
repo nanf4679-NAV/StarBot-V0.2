@@ -1,7 +1,7 @@
 ﻿param(
     [string]$Output = (Join-Path $PSScriptRoot 'dist'),
     [string]$Build = (Join-Path $PSScriptRoot 'build'),
-    [string]$Version = '0.2.3',
+    [string]$Version = '0.2.4',
     [string]$PythonExe = '',
     [string]$DotnetExe = '',
     [switch]$FrameworkDependent,

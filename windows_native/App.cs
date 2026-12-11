@@ -18,26 +18,26 @@ public sealed class App : Application
     private Mutex? _instanceMutex;
     private EngineClient? _engine;
     private TcpListener? _autoTestServer;
+    private static Window? _demoModal;
+    private static System.Diagnostics.Process? _recFfmpeg;
+    private static System.Windows.Threading.DispatcherTimer? _recTimer;
+    private static byte[]? _recBuf;
+    private static int _recW = 1320, _recH = 820, _recFps = 30;
+    private static System.Diagnostics.Stopwatch? _recSw;
+    private static long _recWritten;
+    private static bool _recBusy;
 
     [STAThread]
     public static void Main(string[] args)
     {
         var app = new App();
         app.InstallDarkStarryControlStyles();
+        UiTheme.ThemeChanged += _ => app.Dispatcher.Invoke(() => app.InstallThemeAwareControlTemplates());
         app.RunWithArgs(args);
     }
 
     private void InstallDarkStarryControlStyles()
     {
-        // Override system light colors so ComboBox popups, CheckBoxes, and ScrollBars blend into Starry Cosmos!
-        Resources[SystemColors.WindowBrushKey] = UiTheme.CardWhite;
-        Resources[SystemColors.ControlBrushKey] = UiTheme.CardWhite;
-        Resources[SystemColors.WindowTextBrushKey] = UiTheme.InkPrimary;
-        Resources[SystemColors.ControlTextBrushKey] = UiTheme.InkPrimary;
-        Resources[SystemColors.HighlightBrushKey] = UiTheme.Spruce;
-        Resources[SystemColors.HighlightTextBrushKey] = Brushes.White;
-        Resources[SystemColors.InactiveSelectionHighlightBrushKey] = UiTheme.CardHover;
-
         // 全局彻底关闭 WPF 默认传统白色虚线焦点框（点击任意窗口/面板/滚动区均不再浮现虚线）
         try
         {
@@ -70,12 +70,50 @@ public sealed class App : Application
         scrollViewerStyle.Setters.Add(new Setter(UIElement.FocusableProperty, false));
         Resources[typeof(ScrollViewer)] = scrollViewerStyle;
 
-        // Custom dark Starry ComboBox template (eliminates bright Windows grey button!)
+        InstallThemeAwareControlTemplates();
+    }
+
+    internal void InstallThemeAwareControlTemplates()
+    {
+        bool light = UiTheme.IsLightTheme;
+        string fgHex = light ? "#171717" : "#FAFAFA";
+        string hoverBg = light ? "#EFEFEF" : "#242424";
+        string hoverBd = light ? "#D4D4D4" : "#3A3A3A";
+        string selBg = light ? "#E8E8E8" : "#2C2C2C";
+        string selBd = light ? "#BDBDBD" : "#4A4A4A";
+        string menuBg = light ? "#FAFFFFFF" : "#FA171717";
+        string menuBd = light ? "#E4E4E4" : "#2B2B2B";
+        string chkBg = light ? "#FFFFFF" : "#1B1B1B";
+        string chkBd = light ? "#CCCCCC" : "#3A3A3A";
+        string scrollIdle = light ? "#D4D4D4" : "#333333";
+        string scrollHover = light ? "#A3A3A3" : "#555555";
+        string accentHex = light ? "#171717" : "#F5F5F5";
+        string accentMarkHex = light ? "#FFFFFF" : "#121212";
+        string sepColor = light ? "E5E5E5" : "2B2B2B";
+        string menuShadowOp = light ? "0.14" : "0.62";
+
+        UiTheme.SyncApplicationResources();
+
+        static SolidColorBrush Frozen(SolidColorBrush src)
+        {
+            var b = new SolidColorBrush(src.Color);
+            b.Freeze();
+            return b;
+        }
+        Resources[SystemColors.WindowBrushKey] = Frozen(UiTheme.CardWhite);
+        Resources[SystemColors.ControlBrushKey] = Frozen(UiTheme.CardWhite);
+        Resources[SystemColors.WindowTextBrushKey] = Frozen(UiTheme.InkPrimary);
+        Resources[SystemColors.ControlTextBrushKey] = Frozen(UiTheme.InkPrimary);
+        Resources[SystemColors.HighlightBrushKey] = Frozen(UiTheme.Spruce);
+        Resources[SystemColors.HighlightTextBrushKey] = Brushes.White;
+        Resources[SystemColors.InactiveSelectionHighlightBrushKey] = Frozen(UiTheme.CardHover);
+
+        // Custom neutral ComboBox template (supports both Dark & Light seamlessly via DynamicResource!)
         var comboStyle = new Style(typeof(ComboBox));
         comboStyle.Setters.Add(new Setter(FrameworkElement.FocusVisualStyleProperty, null));
-        comboStyle.Setters.Add(new Setter(Control.ForegroundProperty, UiTheme.InkPrimary));
-        comboStyle.Setters.Add(new Setter(Control.BackgroundProperty, UiTheme.InputBg));
-        comboStyle.Setters.Add(new Setter(Control.BorderBrushProperty, UiTheme.LineBorder));
+        comboStyle.Setters.Add(new Setter(Control.ForegroundProperty, UiTheme.Dyn("UiTheme.InkPrimary")));
+        comboStyle.Setters.Add(new Setter(Control.BackgroundProperty, UiTheme.Dyn("UiTheme.InputBg")));
+        comboStyle.Setters.Add(new Setter(Control.BorderBrushProperty, UiTheme.Dyn("UiTheme.LineBorder")));
         comboStyle.Setters.Add(new Setter(Control.FontFamilyProperty, UiTheme.BodyFont));
         comboStyle.Setters.Add(new Setter(Control.FontSizeProperty, 12.5));
 
@@ -94,20 +132,20 @@ public sealed class App : Application
         var toggleTpl = new ControlTemplate(typeof(ToggleButton));
         var bd = new FrameworkElementFactory(typeof(Border));
         bd.Name = "bd";
-        bd.SetValue(Border.BackgroundProperty, UiTheme.InputBg);
-        bd.SetValue(Border.BorderBrushProperty, UiTheme.LineBorder);
+        bd.SetResourceReference(Border.BackgroundProperty, "UiTheme.InputBg");
+        bd.SetResourceReference(Border.BorderBrushProperty, "UiTheme.LineBorder");
         bd.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         bd.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
         var arrow = new FrameworkElementFactory(typeof(TextBlock));
         arrow.SetValue(TextBlock.TextProperty, "▾");
-        arrow.SetValue(TextBlock.ForegroundProperty, UiTheme.InkSecondary);
+        arrow.SetResourceReference(TextBlock.ForegroundProperty, "UiTheme.InkSecondary");
         arrow.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Right);
         arrow.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
         arrow.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 0, 10, 0));
         bd.AppendChild(arrow);
         toggleTpl.VisualTree = bd;
         var tHover = new Trigger { Property = UIElement.IsMouseOverProperty, Value = true };
-        tHover.Setters.Add(new Setter(Border.BorderBrushProperty, UiTheme.LineStrong, "bd"));
+        tHover.Setters.Add(new Setter(Border.BorderBrushProperty, UiTheme.Dyn("UiTheme.LineStrong"), "bd"));
         toggleTpl.Triggers.Add(tHover);
         toggle.SetValue(Control.TemplateProperty, toggleTpl);
         rootGrid.AppendChild(toggle);
@@ -128,8 +166,8 @@ public sealed class App : Application
         popup.SetValue(UIElement.FocusableProperty, false);
 
         var dropBd = new FrameworkElementFactory(typeof(Border));
-        dropBd.SetValue(Border.BackgroundProperty, UiTheme.CardWhite);
-        dropBd.SetValue(Border.BorderBrushProperty, UiTheme.LineStrong);
+        dropBd.SetResourceReference(Border.BackgroundProperty, "UiTheme.CardWhite");
+        dropBd.SetResourceReference(Border.BorderBrushProperty, "UiTheme.LineStrong");
         dropBd.SetValue(Border.BorderThicknessProperty, new Thickness(1));
         dropBd.SetValue(Border.CornerRadiusProperty, new CornerRadius(10));
         dropBd.SetValue(FrameworkElement.MarginProperty, new Thickness(0, 4, 0, 0));
@@ -151,11 +189,11 @@ public sealed class App : Application
         comboStyle.Setters.Add(new Setter(Control.TemplateProperty, comboTpl));
         Resources[typeof(ComboBox)] = comboStyle;
 
-        const string comboItemXaml = """
+        string comboItemXaml = $$"""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="ComboBoxItem">
-              <Setter Property="Foreground" Value="#EEF2FF"/>
+              <Setter Property="Foreground" Value="{{fgHex}}"/>
               <Setter Property="Background" Value="Transparent"/>
               <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
               <Setter Property="Padding" Value="10,7,10,7"/>
@@ -173,16 +211,16 @@ public sealed class App : Application
                     </Border>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsHighlighted" Value="True">
-                        <Setter TargetName="bd" Property="Background" Value="#1B1F2B"/>
-                        <Setter TargetName="bd" Property="BorderBrush" Value="#2D3344"/>
+                        <Setter TargetName="bd" Property="Background" Value="{{hoverBg}}"/>
+                        <Setter TargetName="bd" Property="BorderBrush" Value="{{hoverBd}}"/>
                       </Trigger>
                       <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="bd" Property="Background" Value="#1B1F2B"/>
-                        <Setter TargetName="bd" Property="BorderBrush" Value="#2D3344"/>
+                        <Setter TargetName="bd" Property="Background" Value="{{hoverBg}}"/>
+                        <Setter TargetName="bd" Property="BorderBrush" Value="{{hoverBd}}"/>
                       </Trigger>
                       <Trigger Property="IsSelected" Value="True">
-                        <Setter TargetName="bd" Property="Background" Value="#222736"/>
-                        <Setter TargetName="bd" Property="BorderBrush" Value="#48516B"/>
+                        <Setter TargetName="bd" Property="Background" Value="{{selBg}}"/>
+                        <Setter TargetName="bd" Property="BorderBrush" Value="{{selBd}}"/>
                       </Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate>
@@ -192,7 +230,7 @@ public sealed class App : Application
             """;
         Resources[typeof(ComboBoxItem)] = (Style)System.Windows.Markup.XamlReader.Parse(comboItemXaml);
 
-        const string passwordBoxXaml = """
+        string passwordBoxXaml = $$"""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="PasswordBox">
@@ -208,7 +246,7 @@ public sealed class App : Application
                     </Border>
                     <ControlTemplate.Triggers>
                       <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                        <Setter TargetName="bd" Property="BorderBrush" Value="#525A73"/>
+                        <Setter TargetName="bd" Property="BorderBrush" Value="{{accentHex}}"/>
                       </Trigger>
                     </ControlTemplate.Triggers>
                   </ControlTemplate>
@@ -218,36 +256,40 @@ public sealed class App : Application
             """;
         Resources[typeof(PasswordBox)] = (Style)System.Windows.Markup.XamlReader.Parse(passwordBoxXaml);
 
-        // 全局曜石超薄滚动条（纵向与横向统一 6px，消除所有列表/设置页默认 16px 灰条）
+        // Croli 同款 6px 悬浮隐形胶囊滚动条（静止微隐 0.25，悬停 0.85，拖动满亮，圆角 3px）
         Resources[SystemParameters.VerticalScrollBarWidthKey] = 6.0;
         Resources[SystemParameters.HorizontalScrollBarHeightKey] = 6.0;
-        const string scrollBarXaml = """
+        string scrollBarXaml = $$"""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="ScrollBar">
               <Setter Property="SnapsToDevicePixels" Value="True"/>
               <Setter Property="OverridesDefaultStyle" Value="True"/>
               <Setter Property="Background" Value="Transparent"/>
+              <Setter Property="Opacity" Value="0.24"/>
               <Style.Triggers>
+                <Trigger Property="IsMouseOver" Value="True">
+                  <Setter Property="Opacity" Value="0.92"/>
+                </Trigger>
                 <Trigger Property="Orientation" Value="Vertical">
                   <Setter Property="Width" Value="6"/>
                   <Setter Property="MinWidth" Value="6"/>
                   <Setter Property="Template">
                     <Setter.Value>
                       <ControlTemplate TargetType="ScrollBar">
-                        <Grid Background="Transparent" Margin="1,2,1,2">
+                        <Grid Background="Transparent" Margin="1,3,1,3">
                           <Track x:Name="PART_Track" IsDirectionReversed="True">
                             <Track.Thumb>
                               <Thumb>
                                 <Thumb.Template>
                                   <ControlTemplate TargetType="Thumb">
-                                    <Border x:Name="thumbBd" Background="#2B3040" CornerRadius="2"/>
+                                    <Border x:Name="thumbBd" Background="{{scrollIdle}}" CornerRadius="3"/>
                                     <ControlTemplate.Triggers>
                                       <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="thumbBd" Property="Background" Value="#464E66"/>
+                                        <Setter TargetName="thumbBd" Property="Background" Value="{{scrollHover}}"/>
                                       </Trigger>
                                       <Trigger Property="IsDragging" Value="True">
-                                        <Setter TargetName="thumbBd" Property="Background" Value="#6366F1"/>
+                                        <Setter TargetName="thumbBd" Property="Background" Value="{{accentHex}}"/>
                                       </Trigger>
                                     </ControlTemplate.Triggers>
                                   </ControlTemplate>
@@ -266,19 +308,19 @@ public sealed class App : Application
                   <Setter Property="Template">
                     <Setter.Value>
                       <ControlTemplate TargetType="ScrollBar">
-                        <Grid Background="Transparent" Margin="2,1,2,1">
+                        <Grid Background="Transparent" Margin="3,1,3,1">
                           <Track x:Name="PART_Track" IsDirectionReversed="False">
                             <Track.Thumb>
                               <Thumb>
                                 <Thumb.Template>
                                   <ControlTemplate TargetType="Thumb">
-                                    <Border x:Name="thumbBd" Background="#2B3040" CornerRadius="2"/>
+                                    <Border x:Name="thumbBd" Background="{{scrollIdle}}" CornerRadius="3"/>
                                     <ControlTemplate.Triggers>
                                       <Trigger Property="IsMouseOver" Value="True">
-                                        <Setter TargetName="thumbBd" Property="Background" Value="#464E66"/>
+                                        <Setter TargetName="thumbBd" Property="Background" Value="{{scrollHover}}"/>
                                       </Trigger>
                                       <Trigger Property="IsDragging" Value="True">
-                                        <Setter TargetName="thumbBd" Property="Background" Value="#6366F1"/>
+                                        <Setter TargetName="thumbBd" Property="Background" Value="{{accentHex}}"/>
                                       </Trigger>
                                     </ControlTemplate.Triggers>
                                   </ControlTemplate>
@@ -296,12 +338,11 @@ public sealed class App : Application
             """;
         Resources[typeof(ScrollBar)] = (Style)System.Windows.Markup.XamlReader.Parse(scrollBarXaml);
 
-        // 全局暗黑曜石 CheckBox 样式（替代刺眼的 Windows 默认纯白方框；显式指定本地 Template 的开关行不受影响）
-        const string checkBoxXaml = """
+        string checkBoxXaml = $$"""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="CheckBox">
-              <Setter Property="Foreground" Value="#E4E4E7"/>
+              <Setter Property="Foreground" Value="{{fgHex}}"/>
               <Setter Property="Cursor" Value="Hand"/>
               <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
               <Setter Property="VerticalContentAlignment" Value="Center"/>
@@ -312,14 +353,14 @@ public sealed class App : Application
                       <Border x:Name="box"
                               Width="16" Height="16"
                               CornerRadius="4.5"
-                              Background="#151822"
-                              BorderBrush="#363D52"
+                              Background="{{chkBg}}"
+                              BorderBrush="{{chkBd}}"
                               BorderThickness="1.2"
                               VerticalAlignment="Center"
                               SnapsToDevicePixels="True">
                         <Path x:Name="mark"
                               Data="M 3,8.2 L 6.3,11.3 L 12.2,4.6"
-                              Stroke="#FFFFFF"
+                              Stroke="{{accentMarkHex}}"
                               StrokeThickness="1.8"
                               StrokeStartLineCap="Round"
                               StrokeEndLineCap="Round"
@@ -336,12 +377,12 @@ public sealed class App : Application
                         <Setter TargetName="cp" Property="Margin" Value="0"/>
                       </Trigger>
                       <Trigger Property="IsMouseOver" Value="True">
-                        <Setter TargetName="box" Property="BorderBrush" Value="#5C6685"/>
-                        <Setter TargetName="box" Property="Background" Value="#1B2030"/>
+                        <Setter TargetName="box" Property="BorderBrush" Value="{{hoverBd}}"/>
+                        <Setter TargetName="box" Property="Background" Value="{{hoverBg}}"/>
                       </Trigger>
                       <Trigger Property="IsChecked" Value="True">
-                        <Setter TargetName="box" Property="Background" Value="#6366F1"/>
-                        <Setter TargetName="box" Property="BorderBrush" Value="#818CF8"/>
+                        <Setter TargetName="box" Property="Background" Value="{{accentHex}}"/>
+                        <Setter TargetName="box" Property="BorderBrush" Value="{{accentHex}}"/>
                         <Setter TargetName="mark" Property="Visibility" Value="Visible"/>
                       </Trigger>
                       <Trigger Property="IsEnabled" Value="False">
@@ -355,20 +396,19 @@ public sealed class App : Application
             """;
         Resources[typeof(CheckBox)] = (Style)System.Windows.Markup.XamlReader.Parse(checkBoxXaml);
 
-        // 全局曜石精密 ContextMenu / MenuItem / Separator 样式
-        const string contextMenuXaml = """
+        string contextMenuXaml = $$"""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="ContextMenu">
               <Setter Property="SnapsToDevicePixels" Value="True"/>
               <Setter Property="HasDropShadow" Value="False"/>
               <Setter Property="OverridesDefaultStyle" Value="True"/>
-              <Setter Property="Background" Value="#FA12141B"/>
-              <Setter Property="BorderBrush" Value="#282D3B"/>
+              <Setter Property="Background" Value="{{menuBg}}"/>
+              <Setter Property="BorderBrush" Value="{{menuBd}}"/>
               <Setter Property="BorderThickness" Value="1"/>
-              <Setter Property="Foreground" Value="#F4F4F6"/>
+              <Setter Property="Foreground" Value="{{fgHex}}"/>
               <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
-              <Setter Property="FontSize" Value="12.8"/>
+              <Setter Property="FontSize" Value="12.6"/>
               <Setter Property="Template">
                 <Setter.Value>
                   <ControlTemplate TargetType="ContextMenu">
@@ -379,7 +419,7 @@ public sealed class App : Application
                             CornerRadius="12"
                             Padding="5">
                       <Border.Effect>
-                        <DropShadowEffect BlurRadius="24" ShadowDepth="8" Direction="270" Opacity="0.72" Color="#000000"/>
+                        <DropShadowEffect BlurRadius="24" ShadowDepth="8" Direction="270" Opacity="{{menuShadowOp}}" Color="#000000"/>
                       </Border.Effect>
                       <StackPanel IsItemsHost="True" KeyboardNavigation.DirectionalNavigation="Cycle"/>
                     </Border>
@@ -390,14 +430,14 @@ public sealed class App : Application
             """;
         Resources[typeof(ContextMenu)] = (Style)System.Windows.Markup.XamlReader.Parse(contextMenuXaml);
 
-        const string menuItemXaml = """
+        string menuItemXaml = $$"""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="MenuItem">
-              <Setter Property="Foreground" Value="#F4F4F6"/>
+              <Setter Property="Foreground" Value="{{fgHex}}"/>
               <Setter Property="Background" Value="Transparent"/>
               <Setter Property="FontFamily" Value="Microsoft YaHei UI, Segoe UI"/>
-              <Setter Property="FontSize" Value="12.6"/>
+              <Setter Property="FontSize" Value="12.4"/>
               <Setter Property="Cursor" Value="Hand"/>
               <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
               <Setter Property="Margin" Value="0,1,0,1"/>
@@ -417,8 +457,8 @@ public sealed class App : Application
                                 Width="34"
                                 Height="18"
                                 CornerRadius="9"
-                                Background="#1C1F28"
-                                BorderBrush="#2E3240"
+                                Background="{{chkBg}}"
+                                BorderBrush="{{chkBd}}"
                                 BorderThickness="1"
                                 Margin="14,0,0,0"
                                 VerticalAlignment="Center"
@@ -426,7 +466,7 @@ public sealed class App : Application
                           <Ellipse x:Name="toggleThumb"
                                    Width="12"
                                    Height="12"
-                                   Fill="#7B8194"
+                                   Fill="#888888"
                                    HorizontalAlignment="Left"
                                    VerticalAlignment="Center"
                                    Margin="2,0,2,0"/>
@@ -447,8 +487,8 @@ public sealed class App : Application
                         <Setter TargetName="toggleThumb" Property="HorizontalAlignment" Value="Right"/>
                       </Trigger>
                       <Trigger Property="IsHighlighted" Value="True">
-                        <Setter TargetName="bd" Property="Background" Value="#1C1F29"/>
-                        <Setter TargetName="bd" Property="BorderBrush" Value="#2D3242"/>
+                        <Setter TargetName="bd" Property="Background" Value="{{hoverBg}}"/>
+                        <Setter TargetName="bd" Property="BorderBrush" Value="{{hoverBd}}"/>
                       </Trigger>
                       <Trigger Property="IsEnabled" Value="False">
                         <Setter TargetName="bd" Property="Opacity" Value="0.45"/>
@@ -461,7 +501,7 @@ public sealed class App : Application
             """;
         Resources[typeof(MenuItem)] = (Style)System.Windows.Markup.XamlReader.Parse(menuItemXaml);
 
-        const string menuSepXaml = """
+        string menuSepXaml = $$"""
             <Style xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="Separator">
@@ -473,10 +513,10 @@ public sealed class App : Application
                     <Border Height="1" SnapsToDevicePixels="True">
                       <Border.Background>
                         <LinearGradientBrush StartPoint="0,0" EndPoint="1,0">
-                          <GradientStop Color="#00262A36" Offset="0"/>
-                          <GradientStop Color="#CC262A36" Offset="0.2"/>
-                          <GradientStop Color="#CC262A36" Offset="0.8"/>
-                          <GradientStop Color="#00262A36" Offset="1"/>
+                          <GradientStop Color="#00{{sepColor}}" Offset="0"/>
+                          <GradientStop Color="#CC{{sepColor}}" Offset="0.2"/>
+                          <GradientStop Color="#CC{{sepColor}}" Offset="0.8"/>
+                          <GradientStop Color="#00{{sepColor}}" Offset="1"/>
                         </LinearGradientBrush>
                       </Border.Background>
                     </Border>
@@ -1018,9 +1058,20 @@ public sealed class App : Application
             }
             case "open_cloud_pc":
             {
-                win.OpenCloudPcView();
-                int waitMs = cmd["wait_ms"]?.GetValue<int>() ?? 2400;
-                await Task.Delay(Math.Clamp(waitMs, 200, 10000));
+                string? previewImg = cmd["image"]?.GetValue<string>();
+                if (!string.IsNullOrEmpty(previewImg) || cmd["preview"]?.GetValue<bool>() == true)
+                {
+                    string activeWin = cmd["active_window"]?.GetValue<string>() ?? "Program Manager";
+                    var wins = cmd["windows"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(s => !string.IsNullOrEmpty(s)).ToArray();
+                    bool tk = cmd["takeover"]?.GetValue<bool>() == true;
+                    win.PreviewCloudPcForTest(previewImg, activeWin, wins, tk);
+                }
+                else
+                {
+                    win.OpenCloudPcView();
+                }
+                int waitMs = cmd["wait_ms"]?.GetValue<int>() ?? 450;
+                await Task.Delay(Math.Clamp(waitMs, 150, 10000));
                 break;
             }
             case "screenshot_popup":
@@ -1228,7 +1279,272 @@ public sealed class App : Application
                 dlg.Close();
                 break;
             }
+            case "set_size":
+            {
+                double w = cmd["width"]?.GetValue<double>() ?? 1320;
+                double h = cmd["height"]?.GetValue<double>() ?? 820;
+                win.WindowState = WindowState.Normal;
+                win.Width = w;
+                win.Height = h;
+                win.UpdateLayout();
+                break;
+            }
+            case "set_theme":
+            {
+                string mode = (cmd["mode"]?.GetValue<string>() ?? "dark").Trim().ToLowerInvariant();
+                win.ApplyThemeMode(mode == "light");
+                win.UpdateLayout();
+                break;
+            }
+            case "set_shell_mode":
+            {
+                string sm = (cmd["mode"]?.GetValue<string>() ?? "main").Trim().ToLowerInvariant();
+                win.SetShellMode(sm);
+                win.UpdateLayout();
+                break;
+            }
+            case "set_avatar_color":
+            {
+                string rid = cmd["role"]?.GetValue<string>() ?? "lead";
+                string? col = cmd["color"]?.GetValue<string>();
+                string? shp = cmd["shape"]?.GetValue<string>();
+                AvatarAppearanceStore.SetRoleAppearance(rid, col, shp);
+                win.UpdateLayout();
+                break;
+            }
+            case "set_avatar_palette":
+            {
+                string mode = (cmd["mode"]?.GetValue<string>() ?? "ceramic").Trim().ToLowerInvariant();
+                AvatarAppearanceStore.SetPaletteMode(mode);
+                win.UpdateLayout();
+                break;
+            }
+            case "set_team_expanded":
+            {
+                bool exp = cmd["expanded"]?.GetValue<bool>() ?? true;
+                win.SetTeamExpandedForTest(exp);
+                win.UpdateLayout();
+                break;
+            }
+            case "verify_text_selection":
+            {
+                var userBoxes = new List<TextBox>();
+                var replyRtbs = new List<RichTextBox>();
+                void Walk(DependencyObject? d)
+                {
+                    if (d == null) return;
+                    if (d is TextBox tb && tb.IsReadOnly && !string.IsNullOrWhiteSpace(tb.Text)) userBoxes.Add(tb);
+                    else if (d is RichTextBox rtb && rtb.IsReadOnly) replyRtbs.Add(rtb);
+                    int n = VisualTreeHelper.GetChildrenCount(d);
+                    for (int i = 0; i < n; i++) Walk(VisualTreeHelper.GetChild(d, i));
+                }
+                Walk(win);
+                string userSample = "";
+                if (userBoxes.Count > 0)
+                {
+                    var u = userBoxes[^1];
+                    int len = Math.Min(8, Math.Max(1, u.Text.Length - 2));
+                    u.Focus();
+                    u.Select(Math.Min(2, u.Text.Length), len);
+                    userSample = u.SelectedText;
+                }
+                string replySample = "";
+                if (replyRtbs.Count > 0)
+                {
+                    var r = replyRtbs[^1];
+                    var start = r.Document.ContentStart.GetPositionAtOffset(6, System.Windows.Documents.LogicalDirection.Forward);
+                    var end = r.Document.ContentStart.GetPositionAtOffset(28, System.Windows.Documents.LogicalDirection.Forward);
+                    if (start != null && end != null)
+                    {
+                        r.Focus();
+                        r.Selection.Select(start, end);
+                        replySample = r.Selection.Text;
+                    }
+                }
+                win.UpdateLayout();
+                return new JsonObject
+                {
+                    ["ok"] = true,
+                    ["user_selectable_count"] = userBoxes.Count,
+                    ["reply_selectable_count"] = replyRtbs.Count,
+                    ["user_selected_sample"] = userSample,
+                    ["reply_selected_sample"] = replySample,
+                };
+            }
+            case "screenshot_avatar_customizer":
+            {
+                string rid = cmd["role"]?.GetValue<string>() ?? "research";
+                string outPath = cmd["path"]?.GetValue<string>() ?? "";
+                string rName = cmd["name"]?.GetValue<string>() ?? (rid == "lead" ? "总管" : "调研员");
+                var dlg = new AvatarCustomizerDialog(rid, rName, rid) { Owner = win };
+                dlg.Show();
+                dlg.UpdateLayout();
+                await Task.Delay(320);
+                dlg.UpdateLayout();
+                var dpi = VisualTreeHelper.GetDpi(dlg);
+                int pw = Math.Max(1, (int)Math.Ceiling(dlg.ActualWidth * dpi.DpiScaleX));
+                int ph = Math.Max(1, (int)Math.Ceiling(dlg.ActualHeight * dpi.DpiScaleY));
+                var rtb = new RenderTargetBitmap(pw, ph, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+                if (dlg.Content is Visual cv) rtb.Render(cv);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(rtb));
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                using (var fs = File.Create(outPath)) enc.Save(fs);
+                dlg.Close();
+                break;
+            }
+            case "open_avatar_customizer":
+            {
+                string rid = cmd["role"]?.GetValue<string>() ?? "lead";
+                win.Dispatcher.BeginInvoke(new Action(() => win.OpenAvatarCustomizer(rid)), System.Windows.Threading.DispatcherPriority.Background);
+                break;
+            }
+            case "show_ripple":
+            {
+                int rx = cmd["x"]?.GetValue<int>() ?? 660;
+                int ry = cmd["y"]?.GetValue<int>() ?? 410;
+                string lbl = cmd["action"]?.GetValue<string>() ?? "点击";
+                ComputerUseMarkerOverlay.ShowClickRipple(rx, ry, lbl);
+                break;
+            }
+            case "record_start":
+            {
+                StopDemoRecorder();
+                string outPath = cmd["path"]?.GetValue<string>() ?? "";
+                _recW = Math.Max(320, cmd["width"]?.GetValue<int>() ?? 1320);
+                _recH = Math.Max(240, cmd["height"]?.GetValue<int>() ?? 820);
+                _recW -= _recW % 2;
+                _recH -= _recH % 2;
+                int fps = Math.Clamp(cmd["fps"]?.GetValue<int>() ?? 30, 15, 60);
+                _recFps = fps;
+                _recWritten = 0;
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                var psi = new System.Diagnostics.ProcessStartInfo
+                {
+                    FileName = "ffmpeg",
+                    Arguments = $"-y -loglevel error -f rawvideo -pix_fmt bgra -s {_recW}x{_recH} -r {fps} -i - -r 60 -c:v libx264 -preset veryfast -crf 15 -pix_fmt yuv420p \"{outPath}\"",
+                    UseShellExecute = false,
+                    RedirectStandardInput = true,
+                    CreateNoWindow = true,
+                };
+                _recFfmpeg = System.Diagnostics.Process.Start(psi);
+                _recBuf = new byte[_recW * _recH * 4];
+                _recSw = System.Diagnostics.Stopwatch.StartNew();
+                _recTimer = new System.Windows.Threading.DispatcherTimer(System.Windows.Threading.DispatcherPriority.Render)
+                {
+                    Interval = TimeSpan.FromMilliseconds(1000.0 / fps),
+                };
+                _recTimer.Tick += (_, _) => CaptureCompositeFrame(win);
+                _recTimer.Start();
+                CaptureCompositeFrame(win);
+                break;
+            }
+            case "record_stop":
+            {
+                StopDemoRecorder();
+                break;
+            }
+            case "modal_open":
+            {
+                if (_demoModal != null) { try { _demoModal.Close(); } catch { } _demoModal = null; }
+                string kind = cmd["kind"]?.GetValue<string>() ?? "";
+                string tab = cmd["tab"]?.GetValue<string>() ?? "";
+                var settings = await win.Engine.GetAsync("/api/settings");
+                var rolesArr = settings["roles"]?.AsArray() ?? new JsonArray();
+                var presetsArr = settings["api_presets"]?.AsArray() ?? new JsonArray();
+                if (kind == "batch")
+                {
+                    _demoModal = win.CreateBatchDialogForTest();
+                }
+                else if (kind == "palette")
+                {
+                    _demoModal = await win.CreatePaletteDialogForTestAsync();
+                }
+                else if (kind == "safety")
+                {
+                    _demoModal = new SafetyAndDiffDialog(win.Engine, initialTab: string.IsNullOrEmpty(tab) ? "diff" : tab);
+                }
+                else if (kind == "browser")
+                {
+                    _demoModal = new BrowserAgentDialog(win.Engine);
+                }
+                else if (kind == "automations")
+                {
+                    _demoModal = new AutomationCenterDialog(win.Engine, rolesArr);
+                }
+                else if (kind == "extensions")
+                {
+                    _demoModal = new AgentExtensionsDialog(win.Engine, null, initialTab: string.IsNullOrEmpty(tab) ? "knowledge" : tab);
+                }
+                else if (kind == "session_import")
+                {
+                    _demoModal = new SessionImportDialog(win.Engine, rolesArr);
+                }
+                else if (kind == "onboarding")
+                {
+                    int stepIdx = int.TryParse(tab, out int si) ? si : 0;
+                    _demoModal = new OnboardingWizardDialog(win.Engine, presetsArr, win.Engine.DataDir, initialStep: stepIdx);
+                }
+                else if (kind == "settings")
+                {
+                    var cb = new UnifiedSettingsDialog.Callbacks
+                    {
+                        OpenSubscriptionApiEditor = () => { },
+                        OpenQuickCreateBot = () => { },
+                        OpenEditBot = _ => { },
+                        OpenSubagentPool = () => { },
+                        OpenRelayAndTablet = () => { },
+                        OpenCloudPcConfig = () => { },
+                        OpenCloudPcPane = () => { },
+                        OpenExtensions = () => { },
+                        OpenPluginImporter = () => { },
+                        OpenSessionImporter = () => { },
+                        OpenAutomations = () => { },
+                        OpenSafetyCenter = () => { },
+                        OpenWorkspacePicker = () => { },
+                        OpenRolesJson = () => { },
+                        GetMinimizeToTray = () => true, SetMinimizeToTray = _ => { },
+                        GetGlobalHotkey = () => true, SetGlobalHotkey = _ => { },
+                        GetHotkeyLabel = () => "Alt+Space",
+                        GetAutoStart = () => false, SetAutoStart = _ => true,
+                        GetShowSidebarDesc = () => false, SetShowSidebarDesc = _ => { },
+                        GetShowFollowupChips = () => true, SetShowFollowupChips = _ => { },
+                        GetWebSearchEnabled = () => false, SetWebSearchEnabled = _ => { },
+                        GetComputerUseEnabled = () => false, SetComputerUseEnabled = _ => { },
+                    };
+                    _demoModal = new UnifiedSettingsDialog(rolesArr, presetsArr, settings["workspace"]?.GetValue<string>() ?? "", cb, string.IsNullOrEmpty(tab) ? "subscriptions" : tab, win.Engine);
+                }
+                if (_demoModal != null)
+                {
+                    _demoModal.Owner = win;
+                    _demoModal.WindowStartupLocation = WindowStartupLocation.CenterOwner;
+                    _demoModal.Show();
+                    _demoModal.UpdateLayout();
+                }
+                break;
+            }
+            case "modal_click":
+            {
+                string needle = cmd["text"]?.GetValue<string>() ?? "";
+                DependencyObject rootObj = (DependencyObject?)_demoModal ?? win;
+                bool clicked = ClickVisualByText(rootObj, needle);
+                return new JsonObject { ["ok"] = true, ["clicked"] = clicked };
+            }
+            case "modal_type":
+            {
+                string text = cmd["text"]?.GetValue<string>() ?? "";
+                DependencyObject rootObj = (DependencyObject?)_demoModal ?? win;
+                var tb = FindFirstTextBox(rootObj);
+                if (tb != null) { tb.Text = text; tb.CaretIndex = text.Length; }
+                break;
+            }
+            case "modal_close":
+            {
+                if (_demoModal != null) { try { _demoModal.Close(); } catch { } _demoModal = null; }
+                break;
+            }
             case "close":
+                StopDemoRecorder();
                 win.ForceRealExit();
                 return new JsonObject { ["ok"] = true };
         }
@@ -1264,6 +1580,127 @@ public sealed class App : Application
                 ["topmost"] = target.Topmost,
             }
         };
+    }
+
+    private static void CaptureCompositeFrame(MainWindow win)
+    {
+        if (_recBusy || _recFfmpeg == null || _recFfmpeg.HasExited || _recBuf == null) return;
+        _recBusy = true;
+        try
+        {
+            var dv = new DrawingVisual();
+            using (var dc = dv.RenderOpen())
+            {
+                dc.DrawRectangle(new SolidColorBrush(UiTheme.WarmPaper.Color), null, new Rect(0, 0, _recW, _recH));
+                Window baseWin = win.ShellMode == "pet" ? win.Pet : win;
+                if (baseWin.Content is Visual baseVis && baseWin.ActualWidth > 10 && baseWin.ActualHeight > 10)
+                {
+                    double bw = baseWin.ActualWidth;
+                    double bh = baseWin.ActualHeight;
+                    double scale = win.ShellMode == "main" ? 1.0 : (win.ShellMode == "pet" ? 2.4 : 1.05);
+                    double dw = win.ShellMode == "main" ? _recW : Math.Min(_recW - 40, bw * scale);
+                    double dh = win.ShellMode == "main" ? _recH : Math.Min(_recH - 40, bh * scale);
+                    double bx = win.ShellMode == "main" ? 0 : Math.Max(0, (_recW - dw) / 2.0);
+                    double by = win.ShellMode == "main" ? 0 : Math.Max(0, (_recH - dh) / 2.0);
+                    dc.DrawRectangle(new VisualBrush(baseVis) { Stretch = Stretch.Uniform }, null, new Rect(bx, by, dw, dh));
+                }
+                if (_demoModal != null && _demoModal.IsVisible && _demoModal.Content is Visual modVis && _demoModal.ActualWidth > 10 && _demoModal.ActualHeight > 10)
+                {
+                    dc.DrawRectangle(new SolidColorBrush(Color.FromArgb(140, 4, 6, 12)), null, new Rect(0, 0, _recW, _recH));
+                    double mw = _demoModal.ActualWidth;
+                    double mh = _demoModal.ActualHeight;
+                    double scale = Math.Min(1.0, Math.Min((_recW - 40.0) / mw, (_recH - 40.0) / mh));
+                    double dw = mw * scale;
+                    double dh = mh * scale;
+                    double mx = (_recW - dw) / 2.0;
+                    double my = (_recH - dh) / 2.0;
+                    dc.DrawRectangle(new VisualBrush(modVis) { Stretch = Stretch.Uniform }, null, new Rect(mx, my, dw, dh));
+                }
+            }
+            var rtb = new RenderTargetBitmap(_recW, _recH, 96, 96, PixelFormats.Pbgra32);
+            rtb.Render(dv);
+            rtb.CopyPixels(_recBuf, _recW * 4, 0);
+            long target = _recSw != null ? Math.Max(_recWritten + 1, (long)(_recSw.Elapsed.TotalSeconds * _recFps)) : _recWritten + 1;
+            long count = Math.Clamp(target - _recWritten, 1, 15);
+            for (long i = 0; i < count; i++)
+            {
+                _recFfmpeg.StandardInput.BaseStream.Write(_recBuf, 0, _recBuf.Length);
+                _recWritten++;
+            }
+        }
+        catch { }
+        finally { _recBusy = false; }
+    }
+
+    private static void StopDemoRecorder()
+    {
+        if (_recTimer != null) { _recTimer.Stop(); _recTimer = null; }
+        if (_recFfmpeg != null)
+        {
+            try
+            {
+                _recFfmpeg.StandardInput.BaseStream.Flush();
+                _recFfmpeg.StandardInput.Close();
+                if (!_recFfmpeg.WaitForExit(10000)) _recFfmpeg.Kill();
+            }
+            catch { }
+            finally { _recFfmpeg.Dispose(); _recFfmpeg = null; }
+        }
+        _recBuf = null;
+    }
+
+    private static string ExtractElementText(DependencyObject obj)
+    {
+        if (obj is TextBlock tb) return tb.Text ?? "";
+        if (obj is ContentControl cc && cc.Content is string s) return s;
+        var sb = new StringBuilder();
+        int n = VisualTreeHelper.GetChildrenCount(obj);
+        for (int i = 0; i < n; i++) sb.Append(ExtractElementText(VisualTreeHelper.GetChild(obj, i)));
+        return sb.ToString();
+    }
+
+    private static bool ClickVisualByText(DependencyObject root, string needle)
+    {
+        if (string.IsNullOrWhiteSpace(needle)) return false;
+        if (root is ButtonBase btn && btn.IsVisible && btn.IsEnabled)
+        {
+            if (ExtractElementText(btn).Contains(needle, StringComparison.OrdinalIgnoreCase))
+            {
+                btn.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                return true;
+            }
+        }
+        if (root is Border bd && bd.IsVisible && bd.Cursor == System.Windows.Input.Cursors.Hand)
+        {
+            if (ExtractElementText(bd).Contains(needle, StringComparison.OrdinalIgnoreCase))
+            {
+                var args = new System.Windows.Input.MouseButtonEventArgs(System.Windows.Input.Mouse.PrimaryDevice, 0, System.Windows.Input.MouseButton.Left)
+                {
+                    RoutedEvent = UIElement.MouseLeftButtonUpEvent,
+                    Source = bd,
+                };
+                bd.RaiseEvent(args);
+                return true;
+            }
+        }
+        int n = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+        {
+            if (ClickVisualByText(VisualTreeHelper.GetChild(root, i), needle)) return true;
+        }
+        return false;
+    }
+
+    private static TextBox? FindFirstTextBox(DependencyObject root)
+    {
+        if (root is TextBox tb && tb.IsVisible && !tb.IsReadOnly) return tb;
+        int n = VisualTreeHelper.GetChildrenCount(root);
+        for (int i = 0; i < n; i++)
+        {
+            var found = FindFirstTextBox(VisualTreeHelper.GetChild(root, i));
+            if (found != null) return found;
+        }
+        return null;
     }
 
     private static Starry3DCard? FindFirstStarry3DCard(DependencyObject root)
