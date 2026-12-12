@@ -136,10 +136,11 @@ public sealed class EngineClient : IDisposable
         throw new FileNotFoundException("找不到 native_engine.py 或内置 agy-engine.exe。");
     }
 
-    public async Task<JsonObject> GetAsync(string path)
+    public async Task<JsonObject> GetAsync(string path, CancellationToken cancel = default)
     {
-        using var resp = await _http.GetAsync(path);
-        string raw = await resp.Content.ReadAsStringAsync();
+        using var resp = await _http.GetAsync(path, cancel).ConfigureAwait(false);
+        string raw = await resp.Content.ReadAsStringAsync(cancel).ConfigureAwait(false);
+        cancel.ThrowIfCancellationRequested();
         var obj = SafeParseObject(raw);
         if (!resp.IsSuccessStatusCode)
         {

@@ -50,7 +50,7 @@ public sealed class MainWindow : Window
     private string _dispatchTargetRole = "writer";
     private readonly HashSet<string> _selectedMentions = new();
     private readonly Dictionary<string, string> _drafts = new();
-    private string _lastRenderSignature = "";
+    private CancellationTokenSource? _openRequest;
     private bool _hasMoreHistory;
     private bool _loadingMoreHistory;
     private int _openConversationGen;
@@ -77,6 +77,8 @@ public sealed class MainWindow : Window
     private readonly DockPanel _sidebarTabsDock;
     private readonly Button _tabPrivateBtn;
     private readonly Button _tabGroupsBtn;
+    private readonly TranslateTransform _directorySlider = new();
+    private bool _caretUpdatePending;
     private readonly StackPanel _contactsList;
     private readonly StackPanel _recentList;
     private readonly Ellipse _liveStatusDot;
@@ -208,7 +210,18 @@ public sealed class MainWindow : Window
         byte[]? RawBytes,
         string LocalPath = "");
 
-    private readonly List<PendingAttachment> _pendingAttachments = new();
+    private readonly Dictionary<string, List<PendingAttachment>> _attachmentsByConversation = new();
+    private List<PendingAttachment> PendingAttachments
+    {
+        get
+        {
+            string key = CurrentConvKey();
+            if (!_attachmentsByConversation.TryGetValue(key, out var items))
+                _attachmentsByConversation[key] = items = new();
+            return items;
+        }
+    }
+    public int PendingAttachmentCountForTest => PendingAttachments.Count;
     private readonly Dictionary<string, BitmapImage> _attachmentImageCache = new();
     private readonly Dictionary<string, byte[]> _attachmentBytesCache = new();
 
@@ -268,7 +281,7 @@ public sealed class MainWindow : Window
 
     // 零闪烁增量渲染状态与 25ms 匀速打字机句柄
     private readonly Dictionary<string, FrameworkElement> _renderedTurnNodes = new();
-    private readonly Dictionary<string, string> _renderedTurnSignatures = new();
+    private readonly Dictionary<string, JsonObject> _renderedTurns = new();
     private readonly List<string> _renderedTurnOrder = new();
     private readonly HashSet<string> _animatedTurnIds = new();
     private string _renderedStageHeaderSig = "";
@@ -288,6 +301,8 @@ public sealed class MainWindow : Window
     private string _streamTargetText = "";
     private int _streamShownLen;
     private double _streamCharBudget;
+    private long _lastTickMs;
+    private long _finishDeadlineMs;
     private bool _streamFinalizing;
     private JsonObject? _streamPendingFinalRun;
     private StackPanel? _streamThoughtHost;
@@ -313,6 +328,7 @@ public sealed class MainWindow : Window
     private bool _teamSectionExpanded = false; // 专业团队抽屉默认收起，突出「总管」主角叙事
 
     // 自动化验收诊断计数（验证流式吐字期间零全量重建、零闪烁）
+    public int SidebarRendersForTest { get; private set; }
     public int FullMessageRebuildCountForTest { get; private set; }
     public int InPlaceStreamUpdateCountForTest { get; private set; }
     public int TypewriterTickAdvanceCountForTest { get; private set; }
@@ -662,42 +678,42 @@ public sealed class MainWindow : Window
         _searchBox.TextChanged += (_, _) =>
         {
             string rawQ = _searchBox.Text.Trim();
-            RenderContacts();
             if (string.IsNullOrEmpty(rawQ))
             {
                 _searchDebounceTimer?.Stop();
                 _searchHistoryHits = new JsonArray();
                 _searchLastQuery = "";
-                RenderContacts();
             }
             else if (_searchDebounceTimer != null)
             {
                 _searchDebounceTimer.Stop();
                 _searchDebounceTimer.Start();
             }
+            RenderContacts();
         };
         filterStack.Children.Add(_searchBox);
 
         // 仅当存在群聊时按需显示轻量「助手 / 群聊」切换条，零群聊时自动隐身保持侧栏纯净
         var tabsDock = new DockPanel { Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Collapsed };
         _sidebarTabsDock = tabsDock;
+        var selector = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
         var segRow = new StackPanel { Orientation = Orientation.Horizontal };
-        _tabPrivateBtn = UiTheme.CreatePillButton("助手");
-        _tabPrivateBtn.FontSize = 11.2;
-        _tabPrivateBtn.Padding = new Thickness(10, 2.5, 10, 2.5);
-        _tabPrivateBtn.BorderThickness = new Thickness(0);
-        _tabPrivateBtn.Click += (_, _) => { _directoryTab = "private"; UpdateDirectoryTabs(); RenderContacts(); };
-
-        _tabGroupsBtn = UiTheme.CreatePillButton("群聊");
-        _tabGroupsBtn.FontSize = 11.2;
-        _tabGroupsBtn.Padding = new Thickness(10, 2.5, 10, 2.5);
-        _tabGroupsBtn.BorderThickness = new Thickness(0);
-        _tabGroupsBtn.Margin = new Thickness(2, 0, 0, 0);
-        _tabGroupsBtn.Click += (_, _) => { _directoryTab = "groups"; UpdateDirectoryTabs(); RenderContacts(); };
-
+        _tabPrivateBtn = DirectoryButton("助手", "private");
+        _tabGroupsBtn = DirectoryButton("群聊", "groups");
         segRow.Children.Add(_tabPrivateBtn);
         segRow.Children.Add(_tabGroupsBtn);
-        tabsDock.Children.Add(segRow);
+        selector.Children.Add(new Border
+        {
+            Width = DirectoryTabWidth,
+            Background = UiTheme.CardHover,
+            CornerRadius = new CornerRadius(9),
+            HorizontalAlignment = HorizontalAlignment.Left,
+            RenderTransform = _directorySlider,
+            IsHitTestVisible = false,
+        });
+        selector.Children.Add(segRow);
+        tabsDock.Children.Add(selector);
+        UpdateDirectoryTabs();
         filterStack.Children.Add(tabsDock);
         Grid.SetRow(filterStack, 1);
         sideGrid.Children.Add(filterStack);
@@ -891,6 +907,13 @@ public sealed class MainWindow : Window
         _sessionPickerBtn.VerticalAlignment = VerticalAlignment.Center;
         _sessionPickerBtn.ToolTip = "切换会话、新建会话、压缩或清空当前上下文";
 
+        _sessionPopup = new Popup
+        {
+            AllowsTransparency = true,
+            Placement = PlacementMode.Bottom,
+            PlacementTarget = _sessionPickerBtn,
+            StaysOpen = false,
+        };
         _sessionListStack = new StackPanel();
         var newSessionBtn = UiTheme.CreatePillButton("", lagoon: true);
         newSessionBtn.Content = UiTheme.CreateIconText("plus", "开启新话题", UiTheme.Lagoon, UiTheme.Lagoon, 12, 12, FontWeights.SemiBold);
@@ -980,14 +1003,7 @@ public sealed class MainWindow : Window
             Effect = new DropShadowEffect { BlurRadius = 24, ShadowDepth = 6, Opacity = 0.28, Color = Colors.Black },
             Child = sessPopBody,
         };
-        _sessionPopup = new Popup
-        {
-            AllowsTransparency = true,
-            Placement = PlacementMode.Bottom,
-            PlacementTarget = _sessionPickerBtn,
-            StaysOpen = false,
-            Child = sessPopCard,
-        };
+        _sessionPopup.Child = sessPopCard;
         _sessionPickerBtn.Click += (_, _) =>
         {
             _sessionPopup.IsOpen = !_sessionPopup.IsOpen;
@@ -1145,13 +1161,7 @@ public sealed class MainWindow : Window
             mBtn.Margin = new Thickness(3, 0, 3, 0);
             mBtn.Background = UiTheme.CardSoft;
             mBtn.BorderBrush = UiTheme.LineBorder;
-            string cap = mFill;
-            mBtn.Click += (_, _) =>
-            {
-                _promptInput.Text = cap;
-                _promptInput.Focus();
-                _promptInput.CaretIndex = _promptInput.Text.Length;
-            };
+            mBtn.Click += (_, _) => FillHeroQuickPrompt(mFill);
             _inChatMagicBar.Children.Add(mBtn);
         }
         composeOuter.Children.Add(_inChatMagicBar);
@@ -1373,10 +1383,8 @@ public sealed class MainWindow : Window
         predictSendBtn.ToolTip = "直接发送预测的下一句话";
         predictSendBtn.Click += async (_, _) =>
         {
-            string txt = _predictedPrompt.Trim();
-            if (string.IsNullOrEmpty(txt)) return;
-            HidePredictionBar();
-            _promptInput.Text = txt;
+            if (string.IsNullOrWhiteSpace(_predictedPrompt)) return;
+            AcceptPredictedPrompt();
             await SendCurrentAsync();
         };
         DockPanel.SetDock(predictSendBtn, Dock.Right);
@@ -1453,6 +1461,7 @@ public sealed class MainWindow : Window
             IsHitTestVisible = false,
             Margin = new Thickness(3, 2, 0, 0),
         };
+        _promptInput.SelectionChanged += (_, _) => { if (_typingIdleTimer.IsEnabled) FollowCaret(); };
         _promptInput.TextChanged += (_, _) =>
         {
             bool hasText = !string.IsNullOrEmpty(_promptInput.Text);
@@ -1466,6 +1475,7 @@ public sealed class MainWindow : Window
                 _heroMascotAvatar?.SetTypingActive(true);
                 _typingIdleTimer.Stop();
                 _typingIdleTimer.Start();
+                FollowCaret();
             }
             else
             {
@@ -1594,6 +1604,11 @@ public sealed class MainWindow : Window
         _sendBtn.Height = 31;
         _sendBtn.Padding = new Thickness(0);
         _sendBtn.IsEnabled = false;
+        _sendBtn.IsEnabledChanged += (_, _) =>
+        {
+            if (_sendBtn.IsLoaded && _sendBtn.IsEnabled && _sendBtn.Content is UIElement icon)
+                UiMotion.SlideFadeIn(icon, fromY: 4, durationMs: 140);
+        };
         _sendBtn.ToolTip = "发送消息（Enter，Shift+Enter 换行）";
         _sendBtn.Click += async (_, _) => await SendCurrentAsync();
         rightSendStack.Children.Add(_sendBtn);
@@ -1613,16 +1628,6 @@ public sealed class MainWindow : Window
         // 保留隐藏状态引用以兼容全部测试与内部状态同步
         _webSearchBtn = UiTheme.CreatePillButton("", quiet: true);
         _webSearchBtn.Visibility = Visibility.Collapsed;
-        _webSearchBtn.Click += (_, _) =>
-        {
-            if (_localModelCheck.IsChecked == true)
-            {
-                ShowNotice("当前为离线本地模式，关闭「仅使用本地模型」后即可开启联网搜索。", "warning");
-                return;
-            }
-            _webSearchEnabled = !_webSearchEnabled;
-            UpdateScopeUi();
-        };
 
         _computerUseBtn = UiTheme.CreatePillButton("", quiet: true);
         _computerUseBtn.Visibility = Visibility.Collapsed;
@@ -1653,6 +1658,16 @@ public sealed class MainWindow : Window
         _accessMenuBtn = UiTheme.CreatePillButton("", quiet: true);
         _accessMenuBtn.Visibility = Visibility.Collapsed;
         (_accessPopup, _sessionLocalCheck, _localModelCheck, _cloudToolsCheck, _allowEditsCheck) = BuildAccessPopup();
+        _webSearchBtn.Click += (_, _) =>
+        {
+            if (_localModelCheck.IsChecked == true)
+            {
+                ShowNotice("当前为离线本地模式，关闭「仅使用本地模型」后即可开启联网搜索。", "warning");
+                return;
+            }
+            _webSearchEnabled = !_webSearchEnabled;
+            UpdateScopeUi();
+        };
         _accessMenuBtn.Click += (_, _) => _accessPopup.IsOpen = !_accessPopup.IsOpen;
 
         // 统一「工具与选项」高定弹出收纳按钮（联网 / 电脑操控 / 模式 / 权限全部收拢，主页面干净克制）
@@ -1704,7 +1719,7 @@ public sealed class MainWindow : Window
         var heroChips = new (string Icon, string Label, string Tip, Action Act)[]
         {
             ("code", "审代码", "定位代码问题与边界风险，改前自动留底可回滚", () => FillHeroQuickPrompt("请帮我检查工作区核心代码的问题与潜在风险，并给出清晰的修复建议：")),
-            ("bolt", "批量文档", "打开 32 路并发批量文档流水线，一次汇总整个文件夹", () => OpenBatchMapReduceCenter("files")),
+            ("bolt", "批量处理", "一起处理文件、网页或清单", () => OpenBatchMapReduceCenter("files")),
             ("globe", "深度调研", "派出多路子智能体并发调研并输出横向对比结论", () => FillHeroQuickPrompt("请帮我并发调研并横向对比以下主题的核心方案、优缺点与注意事项：")),
             ("monitor", "操作网页", "自动打开真实浏览器读取网页信息或协助操作", () => FillHeroQuickPrompt("请帮我打开目标网页，读取页面内容并整理出关键信息：")),
         };
@@ -2084,7 +2099,7 @@ public sealed class MainWindow : Window
 
         _typewriterTimer = new DispatcherTimer(DispatcherPriority.Render)
         {
-            Interval = TimeSpan.FromMilliseconds(25),
+            Interval = TimeSpan.FromMilliseconds(16),
         };
         _typewriterTimer.Tick += (_, _) => OnTypewriterTick();
 
@@ -2161,6 +2176,9 @@ public sealed class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            _openRequest?.Cancel();
+            _sidebarAnimTimer?.Stop();
+            _typingIdleTimer.Stop();
             _pollTimer.Stop();
             _typewriterTimer.Stop();
             _searchDebounceTimer.Stop();
@@ -3162,6 +3180,7 @@ public sealed class MainWindow : Window
             _savedMainBounds = new Rect(Left, Top, Width, Height);
         }
 
+        _sidebarAnimTimer?.Stop();
         ShellMode = nextMode;
         if (nextMode == "pet")
         {
@@ -3209,7 +3228,7 @@ public sealed class MainWindow : Window
 
             ApplyStageHeroMode(_conversationRuns.Count == 0);
             if (_conversationRuns.Count == 0) RenderMessages(animateStage: false, scrollToBottom: false);
-            UiMotion.SpringPopIn(_outerFrame, fromScale: 0.92, fromY: 16.0, stiffness: 450.0, damping: 29.0);
+            UiMotion.SpringPopIn(_outerFrame, fromScale: 0.975, fromY: 10.0, stiffness: 450.0, damping: 29.0);
         }
         else // "main"
         {
@@ -3290,9 +3309,15 @@ public sealed class MainWindow : Window
             _dispatchRoleCombo.SelectedIndex = 0;
     }
 
-    public async Task RefreshSidebarAsync()
+    public Task RefreshSidebarAsync() => RefreshSidebarAsync(force: true);
+
+    private async Task RefreshSidebarAsync(bool force)
     {
-        var recent = await Engine.GetAsync("/api/runs");
+        var recent = await Engine.GetAsync("/api/runs?detail=sidebar");
+        bool directoryChanged = force || !JsonNode.DeepEquals(_groups, recent["groups"])
+            || !JsonNode.DeepEquals(_recentRuns, recent["runs"]);
+        bool activityChanged = force || !JsonNode.DeepEquals(_activeRuns, recent["active"]);
+        bool hostChanged = force || !JsonNode.DeepEquals(_hostState, recent["host_state"]);
         _groups = recent["groups"]?.AsArray() ?? new JsonArray();
         _recentRuns = recent["runs"]?.AsArray() ?? new JsonArray();
         _activeRuns = recent["active"]?.AsArray() ?? new JsonArray();
@@ -3308,11 +3333,11 @@ public sealed class MainWindow : Window
             }
         }
 
-        UpdateLiveConnectionFooter();
-        UpdateInboxBadge();
-        RenderContacts();
-        RenderRecentSessions();
-        RefreshPetMood();
+        if (hostChanged) UpdateLiveConnectionFooter();
+        if (activityChanged) UpdateInboxBadge();
+        if (directoryChanged || activityChanged) RenderContacts();
+        if (directoryChanged) RenderRecentSessions();
+        if (activityChanged) RefreshPetMood();
     }
 
     private void UpdateLiveConnectionFooter()
@@ -3381,7 +3406,7 @@ public sealed class MainWindow : Window
         _cloudPcSplitter.Visibility = Visibility.Visible;
         _cloudPcView.Visibility = Visibility.Visible;
         _cloudPcView.SetActive(true);
-        UiMotion.SlideFadeIn(_cloudPcView, 16, 200);
+        UiMotion.SlideFadeIn(_cloudPcView, fromY: 8, durationMs: 200);
         UpdateCloudPcEntryVisuals();
     }
 
@@ -3447,64 +3472,37 @@ public sealed class MainWindow : Window
     public async Task OpenConversationAsync(string roomOrView, string? sessionId = null)
     {
         int gen = ++_openConversationGen;
+        _openRequest?.Cancel();
+        using var request = new CancellationTokenSource();
+        _openRequest = request;
         try
         {
-            RememberDraft();
-            CurrentView = roomOrView;
             ShowNotice("");
-
-            var loadedRuns = new List<JsonObject>();
-            if (roomOrView == "machine")
-            {
-                ActiveMode = "machine";
-                var recent = await Engine.GetAsync("/api/runs");
-                if (gen != _openConversationGen) return;
-                var machRuns = (recent["runs"]?.AsArray() ?? new JsonArray())
-                    .OfType<JsonObject>()
-                    .Where(r => r["mode"]?.GetValue<string>() == "machine")
-                    .Take(12)
-                    .Reverse()
-                    .ToList();
-                foreach (var r in machRuns)
-                {
-                    var full = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(r["id"]!.GetValue<string>())}");
-                    if (gen != _openConversationGen) return;
-                    loadedRuns.Add(full);
-                }
-                _hasMoreHistory = false;
-            }
-            else
-            {
-                ActiveMode = roomOrView.StartsWith("group:") ? "group" : "chat";
-                string targetSession = sessionId ?? "latest";
-                var roomData = await Engine.GetAsync($"/api/runs?room={Uri.EscapeDataString(roomOrView)}&session={Uri.EscapeDataString(targetSession)}");
-                if (gen != _openConversationGen) return;
-                CurrentSession = roomData["session"]?.GetValue<string>() ?? "main";
-                CurrentEpoch = roomData["epoch"]?.GetValue<int>() ?? 0;
-
-                ApplySessionsDropdown(roomData["sessions"]?.AsArray() ?? new JsonArray());
-
-                var rawArr = roomData["runs"]?.AsArray() ?? new JsonArray();
-                _hasMoreHistory = rawArr.Count >= 30;
-                var roomRuns = rawArr
-                    .OfType<JsonObject>()
-                    .Reverse()
-                    .ToList();
-                foreach (var r in roomRuns)
-                {
-                    var full = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(r["id"]!.GetValue<string>())}");
-                    if (gen != _openConversationGen) return;
-                    loadedRuns.Add(full);
-                }
-            }
-
+            bool machine = roomOrView == "machine";
+            string url = machine ? "/api/runs?detail=machine"
+                : $"/api/runs?detail=page&room={Uri.EscapeDataString(roomOrView)}&session={Uri.EscapeDataString(sessionId ?? "latest")}";
+            var page = await Engine.GetAsync(url, request.Token);
             if (gen != _openConversationGen) return;
+            var rows = page["runs"]!.AsArray();
+            var loadedRuns = rows.OfType<JsonObject>().Reverse().ToList();
+
+            // Commit the view, session and draft together. Stale requests never own a new room.
+            CurrentView = roomOrView;
+            ActiveMode = machine ? "machine" : roomOrView.StartsWith("group:") ? "group" : "chat";
+            _hasMoreHistory = !machine && rows.Count >= 30;
+            if (!machine)
+            {
+                CurrentSession = page["session"]?.GetValue<string>() ?? "main";
+                CurrentEpoch = page["epoch"]?.GetValue<int>() ?? 0;
+                ApplySessionsDropdown(page["sessions"]?.AsArray() ?? new JsonArray());
+            }
             ResetMessageStreamCache(clearAnimated: true);
             _conversationRuns.Clear();
             _conversationRuns.AddRange(loadedRuns);
             _currentRun = _conversationRuns.LastOrDefault();
 
             RestoreDraft();
+            RenderPendingAttachments();
             RenderQueueBar();
             UpdateHeaderAndMentions();
             UpdateScopeUi();
@@ -3519,12 +3517,14 @@ public sealed class MainWindow : Window
             if (!string.IsNullOrEmpty(_drawerKind)) RenderDrawer();
             if (roomOrView.StartsWith("role:")) _ = PrefetchModelChoicesAsync(roomOrView[5..]);
         }
+        catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex)
         {
-            if (gen == _openConversationGen)
-            {
-                ShowNotice("切换会话失败：" + ex.Message);
-            }
+            if (gen == _openConversationGen) ShowNotice("切换会话失败：" + ex.Message);
+        }
+        finally
+        {
+            if (_openRequest == request) _openRequest = null;
         }
     }
 
@@ -3534,6 +3534,7 @@ public sealed class MainWindow : Window
         string oldestId = _conversationRuns[0]["id"]?.GetValue<string>() ?? "";
         if (string.IsNullOrEmpty(oldestId)) return;
 
+        int gen = _openConversationGen;
         _loadingMoreHistory = true;
         try
         {
@@ -3541,19 +3542,12 @@ public sealed class MainWindow : Window
             double prevOffset = _messagesScroll.VerticalOffset;
 
             var page = await Engine.GetAsync(
-                $"/api/runs?room={Uri.EscapeDataString(CurrentView)}&session={Uri.EscapeDataString(CurrentSession)}&before={Uri.EscapeDataString(oldestId)}");
+                $"/api/runs?detail=page&room={Uri.EscapeDataString(CurrentView)}&session={Uri.EscapeDataString(CurrentSession)}&before={Uri.EscapeDataString(oldestId)}");
+            if (gen != _openConversationGen || _conversationRuns.FirstOrDefault()?["id"]?.GetValue<string>() != oldestId) return;
             var rawOlder = page["runs"]?.AsArray() ?? new JsonArray();
             _hasMoreHistory = rawOlder.Count >= 30;
 
-            var fetched = new List<JsonObject>();
-            foreach (var r in rawOlder.OfType<JsonObject>().Reverse())
-            {
-                string rid = r["id"]?.GetValue<string>() ?? "";
-                if (!string.IsNullOrEmpty(rid))
-                {
-                    fetched.Add(await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(rid)}"));
-                }
-            }
+            var fetched = rawOlder.OfType<JsonObject>().Reverse().ToList();
             if (fetched.Count > 0)
             {
                 _conversationRuns.InsertRange(0, fetched);
@@ -3570,7 +3564,7 @@ public sealed class MainWindow : Window
                 RenderMessages(animateStage: false, scrollToBottom: false);
             }
         }
-        catch (Exception ex) { ShowNotice(ex.Message); }
+        catch (Exception ex) { if (gen == _openConversationGen) ShowNotice(ex.Message); }
         finally { _loadingMoreHistory = false; }
     }
 
@@ -3871,7 +3865,7 @@ public sealed class MainWindow : Window
             activeCount > 0 ? UiTheme.InkPrimary : UiTheme.InkSecondary,
             12.2,
             11.5);
-        _attachmentsBar.Visibility = !isMachine && _pendingAttachments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+        _attachmentsBar.Visibility = !isMachine && PendingAttachments.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
 
         _promptPlaceholder.Text = isMachine
             ? (machOp == "powershell" ? "输入要运行的命令（Ctrl+Enter 执行）…" : machOp == "write" ? "输入要写入文件的内容（Ctrl+Enter 执行）…" : "点右侧直接查看文件夹…")
@@ -3904,16 +3898,18 @@ public sealed class MainWindow : Window
             string op = (_machineToolCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "list";
             bool needsText = op is "write" or "powershell";
             _sendBtn.IsEnabled = !busyInRoom && (!needsText || !string.IsNullOrWhiteSpace(_promptInput.Text));
-            if (_sendBtnVisualTag != "send")
+            if (_sendBtnVisualTag != "machine")
             {
-                _sendBtnVisualTag = "send";
-                _sendBtn.Content = UiTheme.CreateIconText("send", "发送", Brushes.White, Brushes.White, 12.5, 12.4, FontWeights.SemiBold);
+                _sendBtnVisualTag = "machine";
+                _sendBtn.Width = double.NaN;
+                _sendBtn.Padding = new Thickness(11, 4.5, 11, 4.5);
+                _sendBtn.Content = UiTheme.CreateIconText("send", "发送", UiTheme.PrimaryBtnFg, UiTheme.PrimaryBtnFg, 12.5, 12.4, FontWeights.SemiBold);
                 _sendBtn.ToolTip = "执行工具命令";
             }
         }
         else
         {
-            bool hasContent = !string.IsNullOrWhiteSpace(_promptInput.Text) || _pendingAttachments.Count > 0;
+            bool hasContent = !string.IsNullOrWhiteSpace(_promptInput.Text) || PendingAttachments.Count > 0;
             int qCount = CurrentQueueCount();
             bool willQueue = busyInRoom || qCount > 0;
             _interruptSendBtn.Visibility = (willQueue && hasContent) ? Visibility.Visible : Visibility.Collapsed;
@@ -3925,18 +3921,16 @@ public sealed class MainWindow : Window
                 if (willQueue)
                 {
                     string lbl = qCount > 0 ? $"排队 ({qCount + 1})" : "排队";
-                    var darkInk = UiTheme.BrushHex("#09090B");
                     _sendBtn.Width = double.NaN;
                     _sendBtn.Padding = new Thickness(11, 4.5, 11, 4.5);
-                    _sendBtn.Content = UiTheme.CreateIconText("queue", lbl, darkInk, darkInk, 12, 11.6, FontWeights.SemiBold);
+                    _sendBtn.Content = UiTheme.CreateIconText("queue", lbl, UiTheme.PrimaryBtnFg, UiTheme.PrimaryBtnFg, 12, 11.6, FontWeights.SemiBold);
                     _sendBtn.ToolTip = "Enter 加入待发队列；点左侧「插队发」或按 Ctrl+Enter 立即打断当前回复并马上发送";
                 }
                 else
                 {
-                    var darkInk = UiTheme.BrushHex("#09090B");
                     _sendBtn.Width = 31;
                     _sendBtn.Padding = new Thickness(0);
-                    _sendBtn.Content = UiTheme.CreateVectorIcon("send", darkInk, 14);
+                    _sendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 14);
                     _sendBtn.ToolTip = "发送消息（Enter，Shift+Enter 换行）";
                 }
             }
@@ -3946,20 +3940,59 @@ public sealed class MainWindow : Window
     // =====================================================================
     // Rendering Contacts, Recent List & Conversation Stream
     // =====================================================================
-    private void UpdateDirectoryTabs()
+    private const double DirectoryTabWidth = 49;
+
+    private Button DirectoryButton(string label, string tab)
     {
-        _tabPrivateBtn.Background = _directoryTab == "private" ? UiTheme.CardHover : Brushes.Transparent;
-        _tabPrivateBtn.Foreground = _directoryTab == "private" ? UiTheme.InkPrimary : UiTheme.InkMuted;
-        _tabGroupsBtn.Background = _directoryTab == "groups" ? UiTheme.CardHover : Brushes.Transparent;
-        _tabGroupsBtn.Foreground = _directoryTab == "groups" ? UiTheme.InkPrimary : UiTheme.InkMuted;
+        var button = UiTheme.CreatePillButton(label, quiet: true);
+        button.FontSize = 11.6;
+        button.Padding = new Thickness(6, 4, 6, 4);
+        button.Width = DirectoryTabWidth;
+        button.BorderThickness = new Thickness(0);
+        button.Click += (_, _) => SelectDirectory(tab);
+        return button;
     }
+
+    internal void SelectDirectory(string tab)
+    {
+        if (_directoryTab == tab || (tab == "groups" && _groups.Count == 0)) return;
+        _directoryTab = tab;
+        UpdateDirectoryTabs(animate: true);
+        RenderContacts();
+        UiMotion.CrossfadeStage(_contactsList);
+    }
+
+    private void UpdateDirectoryTabs(bool animate = false)
+    {
+        bool groups = _directoryTab == "groups";
+        _tabPrivateBtn.Foreground = groups ? UiTheme.InkMuted : UiTheme.InkPrimary;
+        _tabGroupsBtn.Foreground = groups ? UiTheme.InkPrimary : UiTheme.InkMuted;
+        double from = _directorySlider.X;
+        double to = groups ? DirectoryTabWidth : 0;
+        _directorySlider.BeginAnimation(TranslateTransform.XProperty, null);
+        _directorySlider.X = to;
+        if (animate && SystemParameters.ClientAreaAnimation)
+            _directorySlider.BeginAnimation(TranslateTransform.XProperty,
+                new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(210))
+                {
+                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
+                    FillBehavior = FillBehavior.Stop,
+                });
+    }
+
+    internal double DirectorySliderX => _directorySlider.X;
 
     private void RenderContacts()
     {
+        SidebarRendersForTest++;
         if (_sidebarTabsDock != null)
         {
             _sidebarTabsDock.Visibility = _groups.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-            if (_groups.Count == 0 && _directoryTab == "groups") _directoryTab = "private";
+            if (_groups.Count == 0 && _directoryTab == "groups")
+            {
+                _directoryTab = "private";
+                UpdateDirectoryTabs();
+            }
         }
         string q = _searchBox.Text.Trim().ToLowerInvariant();
         _contactsList.Children.Clear();
@@ -4638,6 +4671,7 @@ public sealed class MainWindow : Window
         _streamShownLen = 0;
         _streamCharBudget = 0;
         _streamFinalizing = false;
+        _finishDeadlineMs = 0;
         _streamPendingFinalRun = null;
         _streamThoughtHost = null;
         _streamThoughtBody = null;
@@ -4657,12 +4691,11 @@ public sealed class MainWindow : Window
     {
         StopActiveTypewriter();
         _renderedTurnNodes.Clear();
-        _renderedTurnSignatures.Clear();
+        _renderedTurns.Clear();
         _renderedTurnOrder.Clear();
         if (clearAnimated) _animatedTurnIds.Clear();
         _renderedStageHeaderSig = "";
         _trailingEpochDivider = null;
-        _lastRenderSignature = "";
     }
 
     private bool IsMessagesNearBottom()
@@ -5436,22 +5469,6 @@ public sealed class MainWindow : Window
         return cnt;
     }
 
-    private static string ComputeSingleTurnSignature(JsonObject r)
-    {
-        string rid = r["id"]?.GetValue<string>() ?? "";
-        string st = r["status"]?.GetValue<string>() ?? "";
-        string mode = r["mode"]?.GetValue<string>() ?? "";
-        int evCnt = r["events"]?.AsArray().Count ?? 0;
-        int attCnt = r["attachments"]?.AsArray().Count ?? 0;
-        int artCnt = r["artifacts"]?.AsArray().Count ?? 0;
-        bool hasApp = r["approval"] != null;
-        int resLen = r["result"]?.GetValue<string>()?.Length ?? 0;
-        int errLen = r["error"]?.GetValue<string>()?.Length ?? 0;
-        int liveLen = r["live"]?.ToJsonString()?.Length ?? 0;
-        string execLbl = r["execution_label"]?.GetValue<string>() ?? "";
-        return $"{rid}|{st}|{mode}|{evCnt}|{attCnt}|{artCnt}|{hasApp}|{resLen}|{errLen}|{liveLen}|{execLbl}";
-    }
-
     private bool TryUpdateActiveStreamInPlace(JsonObject run)
     {
         string rid = run["id"]?.GetValue<string>() ?? "";
@@ -5483,25 +5500,8 @@ public sealed class MainWindow : Window
                 StopActiveTypewriter();
                 return false;
             }
-            string liveText = ExtractGroupRoleLiveText(run, _streamGroupRoleId);
-            string liveThought = ExtractGroupRoleLiveThought(run, _streamGroupRoleId);
-            if (!string.IsNullOrEmpty(liveThought))
-            {
-                UpdateLiveThoughtPanel(liveThought, answerStarted: _streamShownLen > 0 || !string.IsNullOrEmpty(liveText));
-            }
-            if (!string.IsNullOrEmpty(liveText) && (liveText.Length >= _streamTargetText.Length || !_streamTargetText.StartsWith(liveText)))
-            {
-                _streamTargetText = liveText;
-                if (_streamTextBlock.Visibility != Visibility.Visible) _streamTextBlock.Visibility = Visibility.Visible;
-                if (!_typewriterTimer.IsEnabled && _streamShownLen < _streamTargetText.Length)
-                {
-                    _typewriterTimer.Start();
-                }
-            }
-            else if (string.IsNullOrEmpty(liveText) && _streamShownLen == 0 && !string.IsNullOrEmpty(liveThought))
-            {
-                _streamTextBlock.Visibility = Visibility.Collapsed;
-            }
+            UpdateReply(ExtractGroupRoleLiveText(run, _streamGroupRoleId),
+                        ExtractGroupRoleLiveThought(run, _streamGroupRoleId));
             InPlaceStreamUpdateCountForTest++;
             return true;
         }
@@ -5522,41 +5522,19 @@ public sealed class MainWindow : Window
             string liveThought = ExtractSingleLiveThought(run);
             var liveSub = ExtractLiveSubagentSnapshot(run);
             if (liveSub != null) UpdateLiveSubagentHost(_streamSubagentHost, liveSub);
-            if (!string.IsNullOrEmpty(liveThought))
+            UpdateReply(liveText, liveThought);
+            if (liveText.Length == 0 && _streamShownLen == 0 && liveThought.Length == 0)
             {
-                UpdateLiveThoughtPanel(liveThought, answerStarted: _streamShownLen > 0 || !string.IsNullOrEmpty(liveText));
-            }
-            // 防抖保护：绝不因为后端切换瞬间的空 live 回退到占位文字，彻底杜绝闪烁
-            if (!string.IsNullOrEmpty(liveText) && (liveText.Length >= _streamTargetText.Length || !_streamTargetText.StartsWith(liveText)))
-            {
-                _streamTargetText = liveText;
-                if (_streamTextBlock.Visibility != Visibility.Visible) _streamTextBlock.Visibility = Visibility.Visible;
-                if (!_typewriterTimer.IsEnabled && _streamShownLen < _streamTargetText.Length)
+                var subEv = events.OfType<JsonObject>().LastOrDefault(e =>
+                    e["phase"]?.GetValue<string>() is "subagent_batch" or "subagent_done" or "subagent_error");
+                if (subEv != null)
                 {
-                    _typewriterTimer.Start();
-                }
-            }
-            else if (string.IsNullOrEmpty(liveText) && _streamShownLen == 0)
-            {
-                if (!string.IsNullOrEmpty(liveThought))
-                {
-                    // 深度思考流正在实时展开，先隐藏冗余的“正在推演…”占位文字
-                    _streamTextBlock.Visibility = Visibility.Collapsed;
-                }
-                else
-                {
-                    // 主脑尚未正式吐字但子代理池正在高并发运转时，实时把并发进度反馈在卡片上
-                    var subEv = events.OfType<JsonObject>().LastOrDefault(e =>
-                        e["phase"]?.GetValue<string>() is "subagent_batch" or "subagent_done" or "subagent_error");
-                    if (subEv != null)
+                    string stTxt = (subEv["text"]?.GetValue<string>() ?? "").Trim();
+                    if (!string.IsNullOrEmpty(stTxt))
                     {
-                        string stTxt = (subEv["text"]?.GetValue<string>() ?? "").Trim();
-                        if (!string.IsNullOrEmpty(stTxt))
-                        {
-                            if (stTxt.Length > 130) stTxt = stTxt[..130] + "…";
-                            _streamTextBlock.Text = UiTheme.StripDecorativeEmoji(stTxt);
-                            _streamTextBlock.Foreground = UiTheme.InkSecondary;
-                        }
+                        if (stTxt.Length > 130) stTxt = stTxt[..130] + "…";
+                        _streamTextBlock.Text = UiTheme.StripDecorativeEmoji(stTxt);
+                        _streamTextBlock.Foreground = UiTheme.InkSecondary;
                     }
                 }
             }
@@ -5570,20 +5548,13 @@ public sealed class MainWindow : Window
             _streamFinalizing = true;
             if (!string.IsNullOrEmpty(result))
             {
-                if (result.Length >= _streamShownLen)
-                {
-                    _streamTargetText = result;
-                }
-                else
-                {
-                    _streamTargetText = result;
-                    _streamShownLen = result.Length;
-                }
+                _streamTargetText = result;
+                _streamShownLen = Math.Min(_streamShownLen, result.Length);
             }
             InPlaceStreamUpdateCountForTest++;
             if (_streamShownLen < _streamTargetText.Length)
             {
-                if (!_typewriterTimer.IsEnabled) _typewriterTimer.Start();
+                StartTypewriter();
             }
             else
             {
@@ -5594,6 +5565,40 @@ public sealed class MainWindow : Window
 
         StopActiveTypewriter();
         return false;
+    }
+
+    private void UpdateReply(string text, string thought)
+    {
+        if (_streamTextBlock == null) return;
+        if (thought.Length > 0)
+            UpdateLiveThoughtPanel(thought, answerStarted: _streamShownLen > 0 || text.Length > 0);
+        if (text.Length == 0)
+        {
+            if (_streamShownLen == 0 && thought.Length > 0) _streamTextBlock.Visibility = Visibility.Collapsed;
+            return; // Transient empty snapshots must not erase an answer already on screen.
+        }
+        if (text == _streamTargetText) return;
+        bool revised = _streamShownLen > 0 &&
+            !text.AsSpan().StartsWith(_streamTargetText.AsSpan(0, _streamShownLen));
+        _streamTargetText = text;
+        _streamTextBlock.Visibility = Visibility.Visible;
+        if (revised)
+        {
+            _streamShownLen = Math.Min(_streamShownLen, text.Length);
+            if (_streamShownLen < text.Length && char.IsHighSurrogate(text[_streamShownLen - 1])) _streamShownLen++;
+            _streamTextBlock.Text = text[.._streamShownLen] + " ▍";
+        }
+        if (_streamShownLen < text.Length) StartTypewriter();
+    }
+
+    private void StartTypewriter()
+    {
+        long now = Environment.TickCount64;
+        if (_streamFinalizing && _finishDeadlineMs == 0)
+            _finishDeadlineMs = now + Math.Clamp(60 + (_streamTargetText.Length - _streamShownLen) / 2, 80, 320);
+        if (_typewriterTimer.IsEnabled) return;
+        _lastTickMs = now;
+        _typewriterTimer.Start();
     }
 
     private void OnTypewriterTick()
@@ -5608,16 +5613,25 @@ public sealed class MainWindow : Window
         if (_streamShownLen < targetLen)
         {
             int backlog = targetLen - _streamShownLen;
-            // 匀速丝滑吐字节奏（25ms/帧）：
-            // 正常流式保持约 38~68 字/秒 的稳定舒适流速；大段到达时平滑加速追赶，绝不瞬跳闪烁
-            double charsPerSec = _streamFinalizing
-                ? Math.Clamp(Math.Max(56.0, backlog / 0.72), 56.0, 420.0)
-                : Math.Clamp(38.0 + backlog * 0.85, 38.0, 220.0);
-            _streamCharBudget += charsPerSec * _typewriterTimer.Interval.TotalSeconds;
-            int step = (int)Math.Floor(_streamCharBudget);
+            long now = Environment.TickCount64;
+            long elapsed = Math.Max(1, now - _lastTickMs);
+            _lastTickMs = now;
+            // Wall time, not assumed FPS. A stalled UI must not queue seconds of playback.
+            int step;
+            if (_streamFinalizing)
+            {
+                long remaining = Math.Max(0, _finishDeadlineMs - now);
+                step = (int)Math.Ceiling(backlog * (double)elapsed / (remaining + elapsed));
+            }
+            else
+            {
+                _streamCharBudget += Math.Max(55, backlog * 6.0) * elapsed / 1000.0;
+                step = Math.Min(backlog, (int)Math.Floor(_streamCharBudget));
+                _streamCharBudget -= Math.Floor(_streamCharBudget);
+                if (_streamShownLen == 0) step = Math.Max(step, 1);
+            }
             if (step >= 1)
             {
-                _streamCharBudget -= step;
                 int nextLen = Math.Min(targetLen, _streamShownLen + step);
                 // 避免拆断 UTF-16 代理对（如 Emoji）
                 if (nextLen < targetLen && char.IsHighSurrogate(_streamTargetText[nextLen - 1]))
@@ -5635,7 +5649,7 @@ public sealed class MainWindow : Window
                 _streamTextBlock.Foreground = UiTheme.InkPrimary;
                 bool showCaret = !_streamFinalizing || _streamShownLen < targetLen;
                 _streamTextBlock.Text = showCaret
-                    ? _streamTargetText.Substring(0, _streamShownLen) + " ▍"
+                    ? string.Concat(_streamTargetText.AsSpan(0, _streamShownLen), " ▍".AsSpan())
                     : _streamTargetText;
                 if (_streamLiveBadge != null && _streamLiveBadge.Visibility != Visibility.Visible)
                 {
@@ -5766,8 +5780,7 @@ public sealed class MainWindow : Window
             cardStack.Children.Add(ctaRow);
         }
 
-        _renderedTurnSignatures[rid] = ComputeSingleTurnSignature(finalRun);
-        _lastRenderSignature = JsonSerializerSignature() + "|" + _hasMoreHistory;
+        _renderedTurns[rid] = finalRun;
 
         if (stickToBottom)
         {
@@ -5778,10 +5791,6 @@ public sealed class MainWindow : Window
 
     private void RenderMessages(bool animateStage = false, bool scrollToBottom = true)
     {
-        string sig = JsonSerializerSignature() + "|" + _hasMoreHistory;
-        if (!animateStage && sig == _lastRenderSignature) return;
-        _lastRenderSignature = sig;
-
         var lastRun = _conversationRuns.LastOrDefault();
         MaybeAutoOpenCloudPcForLatestRun();
         bool busyOrError = lastRun != null && (
@@ -5796,7 +5805,7 @@ public sealed class MainWindow : Window
         {
             StopActiveTypewriter();
             _renderedTurnNodes.Clear();
-            _renderedTurnSignatures.Clear();
+            _renderedTurns.Clear();
             _renderedTurnOrder.Clear();
             _trailingEpochDivider = null;
             _renderedStageHeaderSig = $"{CurrentView}|{CurrentSession}|{CurrentEpoch}|{_hasMoreHistory}|empty";
@@ -5807,6 +5816,7 @@ public sealed class MainWindow : Window
             return;
         }
 
+        _heroMascotAvatar = null;
         ApplyStageHeroMode(false);
 
         string headerSig = $"{CurrentView}|{CurrentSession}|{_hasMoreHistory}|nonempty";
@@ -5833,7 +5843,7 @@ public sealed class MainWindow : Window
         {
             StopActiveTypewriter();
             _renderedTurnNodes.Clear();
-            _renderedTurnSignatures.Clear();
+            _renderedTurns.Clear();
             _renderedTurnOrder.Clear();
             _trailingEpochDivider = null;
             _renderedStageHeaderSig = headerSig;
@@ -5863,7 +5873,7 @@ public sealed class MainWindow : Window
                 bool isLast = idx == _conversationRuns.Count - 1;
                 var turnCard = BuildRunTurnElement(run, bindLiveStream: isLast);
                 _renderedTurnNodes[rid] = turnCard;
-                _renderedTurnSignatures[rid] = ComputeSingleTurnSignature(run);
+                _renderedTurns[rid] = run;
                 _renderedTurnOrder.Add(rid);
                 if (animateStage)
                 {
@@ -5871,7 +5881,7 @@ public sealed class MainWindow : Window
                 }
                 else if (scrollToBottom && isLast && _animatedTurnIds.Add(rid))
                 {
-                    UiMotion.SlideFadeIn(turnCard, fromY: 10, durationMs: 180);
+                    UiMotion.SlideFadeIn(turnCard, fromY: 6, durationMs: 155);
                 }
                 _messagesPanel.Children.Add(turnCard);
             }
@@ -5894,22 +5904,16 @@ public sealed class MainWindow : Window
             string rid = run["id"]?.GetValue<string>() ?? $"idx_{idx}";
             bool isLast = idx == _conversationRuns.Count - 1;
 
-            // 1. 正在就地打字机输出的活卡片 -> 仅喂入增量文本，零控件销毁重建
+            // Runs are immutable snapshots. Only the changed snapshot needs inspection.
+            if (_renderedTurns.TryGetValue(rid, out var drawn) && ReferenceEquals(run, drawn)) continue;
             if (rid == _streamRunId && TryUpdateActiveStreamInPlace(run))
             {
+                _renderedTurns[rid] = run;
                 continue;
             }
 
-            string turnSig = ComputeSingleTurnSignature(run);
             if (_renderedTurnNodes.TryGetValue(rid, out var existingEl))
             {
-                // 2. 未变化的历史回合 -> 完全不动
-                if (_renderedTurnSignatures.TryGetValue(rid, out var oldSig) && oldSig == turnSig)
-                {
-                    continue;
-                }
-
-                // 3. 结构发生变化的单回合（如派单步骤/审批卡/群聊换人/异常）-> 仅替换该单个节点，绝不淡入闪烁
                 int childIdx = _messagesPanel.Children.IndexOf(existingEl);
                 bool stickBottom = scrollToBottom && IsMessagesNearBottom();
                 var replacement = BuildRunTurnElement(run, bindLiveStream: isLast);
@@ -5923,7 +5927,7 @@ public sealed class MainWindow : Window
                     _messagesPanel.Children.Add(replacement);
                 }
                 _renderedTurnNodes[rid] = replacement;
-                _renderedTurnSignatures[rid] = turnSig;
+                _renderedTurns[rid] = run;
                 if (stickBottom) _messagesScroll.ScrollToEnd();
             }
             else
@@ -5946,11 +5950,11 @@ public sealed class MainWindow : Window
                 var turnCard = BuildRunTurnElement(run, bindLiveStream: isLast);
                 _messagesPanel.Children.Add(turnCard);
                 _renderedTurnNodes[rid] = turnCard;
-                _renderedTurnSignatures[rid] = turnSig;
+                _renderedTurns[rid] = run;
                 _renderedTurnOrder.Add(rid);
                 if (scrollToBottom && _animatedTurnIds.Add(rid))
                 {
-                    UiMotion.SlideFadeIn(turnCard, fromY: 10, durationMs: 180);
+                    UiMotion.SlideFadeIn(turnCard, fromY: 6, durationMs: 155);
                 }
                 if (scrollToBottom) _messagesScroll.ScrollToEnd();
             }
@@ -6172,6 +6176,20 @@ public sealed class MainWindow : Window
         }
     }
 
+    private void FollowCaret()
+    {
+        if (_caretUpdatePending || _heroMascotAvatar == null || !SystemParameters.ClientAreaAnimation) return;
+        _caretUpdatePending = true;
+        // Allow text layout and IME composition to finish before reading the insertion point.
+        Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
+        {
+            _caretUpdatePending = false;
+            if (_heroMascotAvatar == null || !_typingIdleTimer.IsEnabled || _promptInput.ActualWidth < 1) return;
+            var caret = _promptInput.GetRectFromCharacterIndex(_promptInput.CaretIndex);
+            if (!caret.IsEmpty) _heroMascotAvatar.LookAtCaret(caret.X / _promptInput.ActualWidth);
+        }));
+    }
+
     private void RenderEmptyHero()
     {
         string avKind = CurrentView.StartsWith("group:") ? "group"
@@ -6243,7 +6261,7 @@ public sealed class MainWindow : Window
     {
         _sidebarAnimTimer?.Stop();
         double startWidth = _sidebarCol.Width.IsAbsolute ? _sidebarCol.Width.Value : (_sidebarVisible ? 0 : 216);
-        if (Math.Abs(targetWidth - startWidth) < 1)
+        if (!SystemParameters.ClientAreaAnimation || Math.Abs(targetWidth - startWidth) < 1)
         {
             _sidebarCol.Width = new GridLength(targetWidth);
             return;
@@ -6731,7 +6749,7 @@ public sealed class MainWindow : Window
 
                     var bodyHost = new StackPanel();
                     var streamTb = UiTheme.CreateSelectableTextBox(
-                        "✦ 正在思考与输入…",
+                        "正在组织回复…",
                         UiTheme.InkSecondary,
                         13.8,
                         Math.Round(13.8 * 1.55));
@@ -6761,7 +6779,7 @@ public sealed class MainWindow : Window
                     }
                     if (!string.IsNullOrEmpty(_streamTargetText))
                     {
-                        _typewriterTimer.Start();
+                        StartTypewriter();
                     }
                 }
                 else
@@ -6913,7 +6931,7 @@ public sealed class MainWindow : Window
 
                     var bodyHost = new StackPanel();
                     var streamTb = UiTheme.CreateSelectableTextBox(
-                        "✦ 正在星穹轨道中推演与处理…",
+                        "正在思考…",
                         UiTheme.InkSecondary,
                         13.8,
                         Math.Round(13.8 * 1.58));
@@ -6965,7 +6983,7 @@ public sealed class MainWindow : Window
                     }
                     if (!string.IsNullOrEmpty(_streamTargetText))
                     {
-                        _typewriterTimer.Start();
+                        StartTypewriter();
                     }
                 }
                 else
@@ -6986,7 +7004,7 @@ public sealed class MainWindow : Window
                         }
                         else if (string.IsNullOrWhiteSpace(liveThoughtNow))
                         {
-                            bodyText = "✦ 正在星穹轨道中推演与处理…";
+                            bodyText = "正在思考…";
                         }
                     }
                     if (isLiveStreaming)
@@ -7391,7 +7409,7 @@ public sealed class MainWindow : Window
                         nextRole,
                         rObj?["name"]?.GetValue<string>() ?? nextRole,
                         rObj?["avatar"]?.GetValue<string>() ?? nextRole,
-                        "✦ 正在思考与输入…",
+                        "正在组织回复…",
                         false,
                         false,
                         IsLive: true,
@@ -8771,7 +8789,24 @@ public sealed class MainWindow : Window
     public async Task SendCurrentAsync(bool interrupt = false)
     {
         ShowNotice("");
-        string text = _promptInput.Text.Trim();
+        string convKey = CurrentConvKey();
+        string original = _promptInput.Text;
+        string text = original.Trim();
+        // A slow POST may finish after more typing, an upload, or a switch to another chat.
+        void ClearSubmittedDraft(List<PendingAttachment>? sent = null)
+        {
+            if (sent is { Count: > 0 } && _attachmentsByConversation.TryGetValue(convKey, out var staged))
+                staged.RemoveAll(a => sent.Contains(a));
+            if (convKey != CurrentConvKey())
+            {
+                if (_drafts.GetValueOrDefault(convKey) == original) _drafts.Remove(convKey);
+                return;
+            }
+            if (_promptInput.Text == original) _promptInput.Clear();
+            if (sent is { Count: > 0 }) RenderPendingAttachments();
+            UpdateSendEnabled();
+        }
+
         try
         {
             if (CurrentView == "machine")
@@ -8799,13 +8834,12 @@ public sealed class MainWindow : Window
                 _starfield.TriggerWarp(1.1);
                 var res = await Engine.PostAsync("/api/runs", payload);
                 string runId = res["id"]?.GetValue<string>() ?? "";
-                _promptInput.Clear();
-                _drafts.Remove(CurrentConvKey());
+                ClearSubmittedDraft();
                 await AttachNewlyStartedRunAsync(runId);
                 return;
             }
 
-            if (string.IsNullOrEmpty(text) && _pendingAttachments.Count == 0) return;
+            if (string.IsNullOrEmpty(text) && PendingAttachments.Count == 0) return;
             string sendText = text;
             if (CurrentView.StartsWith("group:") && _selectedMentions.Count > 0 && !string.IsNullOrEmpty(sendText))
             {
@@ -8819,7 +8853,7 @@ public sealed class MainWindow : Window
             string roleId = CurrentView.StartsWith("role:")
                 ? (mode == "dispatch" ? _dispatchTargetRole : CurrentView[5..])
                 : "lead";
-            var attSnapshot = _pendingAttachments.ToList();
+            var attSnapshot = PendingAttachments.ToList();
             string displayTxt = !string.IsNullOrWhiteSpace(sendText)
                 ? sendText
                 : (attSnapshot.Count == 1 ? $"[附件] {attSnapshot[0].Name}" : $"[{attSnapshot.Count} 个附件]");
@@ -8841,69 +8875,39 @@ public sealed class MainWindow : Window
                 LeadRouting: CurrentView == "role:lead" && mode == "chat",
                 Attachments: attSnapshot);
 
-            string convKey = item.Room + "::" + item.Session;
-            if (interrupt)
+            if (interrupt || IsCurrentRoomBusy() || CurrentQueueCount() > 0 || _flushingConvKeys.Contains(convKey))
             {
-                _promptInput.Clear();
-                _pendingAttachments.Clear();
-                RenderPendingAttachments();
-                _drafts.Remove(convKey);
-                UpdateSendEnabled();
+                if (!interrupt) EnqueueMessage(item, announce: true);
+                ClearSubmittedDraft(attSnapshot);
                 _promptInput.Focus();
-                await InterruptAndSendItemAsync(item);
-                return;
-            }
-            bool shouldQueue = IsCurrentRoomBusy() || CurrentQueueCount() > 0 || _flushingConvKeys.Contains(convKey);
-            if (shouldQueue)
-            {
-                EnqueueMessage(item, announce: true);
-                _promptInput.Clear();
-                _pendingAttachments.Clear();
-                RenderPendingAttachments();
-                _drafts.Remove(convKey);
-                UpdateSendEnabled();
-                _promptInput.Focus();
+                if (interrupt) await InterruptAndSendItemAsync(item);
                 return;
             }
 
             _sendBtn.IsEnabled = false;
             _starfield.TriggerWarp(1.1);
+            string started;
             try
             {
-                string runId = await DispatchQueuedItemAsync(item, useCurrentRoomState: true);
-                _promptInput.Clear();
-                _pendingAttachments.Clear();
-                RenderPendingAttachments();
-                _drafts.Remove(convKey);
-                await AttachNewlyStartedRunAsync(runId);
+                started = await DispatchQueuedItemAsync(item, useCurrentRoomState: true);
             }
             catch (Exception ex) when (ex.Message.Contains("上一回合包含本机工具结果"))
             {
-                if (PromptEnableCloudToolsContinuation())
-                {
-                    var allowedItem = item with { AllowCloudTools = true };
-                    string runId = await DispatchQueuedItemAsync(allowedItem, useCurrentRoomState: true);
-                    _promptInput.Clear();
-                    _pendingAttachments.Clear();
-                    RenderPendingAttachments();
-                    _drafts.Remove(convKey);
-                    await AttachNewlyStartedRunAsync(runId);
-                }
-                else
+                if (convKey != CurrentConvKey() || !PromptEnableCloudToolsContinuation())
                 {
                     UpdateSendEnabled();
+                    return;
                 }
+                started = await DispatchQueuedItemAsync(item with { AllowCloudTools = true }, useCurrentRoomState: true);
             }
             catch (Exception ex) when (ex.Message.Contains("对方还在回复"))
             {
-                // 极窄竞态下后端刚进入回复态时自动无感转入待发队列，不报打断错误
                 EnqueueMessage(item, announce: true);
-                _promptInput.Clear();
-                _pendingAttachments.Clear();
-                RenderPendingAttachments();
-                _drafts.Remove(convKey);
-                UpdateSendEnabled();
+                ClearSubmittedDraft(attSnapshot);
+                return;
             }
+            ClearSubmittedDraft(attSnapshot);
+            await AttachNewlyStartedRunAsync(started);
         }
         catch (Exception ex)
         {
@@ -9032,7 +9036,7 @@ public sealed class MainWindow : Window
                 {
                     foreach (var pa in qItem.Attachments)
                     {
-                        if (_pendingAttachments.All(x => x.Id != pa.Id)) _pendingAttachments.Add(pa);
+                        if (PendingAttachments.All(x => x.Id != pa.Id)) PendingAttachments.Add(pa);
                     }
                     RenderPendingAttachments();
                 }
@@ -9260,8 +9264,18 @@ public sealed class MainWindow : Window
     {
         if (!string.IsNullOrEmpty(runId))
         {
-            if (_streamFinalizing && _streamRunId != null) FinalizeActiveStreamCardInPlace();
             var created = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(runId)}");
+            bool belongsHere = created["mode"]?.GetValue<string>() == "machine"
+                ? CurrentView == "machine"
+                : created["room"]?.GetValue<string>() == CurrentView
+                    && (created["session"]?.GetValue<string>() ?? "main") == CurrentSession;
+            if (!belongsHere)
+            {
+                await RefreshSidebarAsync();
+                return;
+            }
+            if (_conversationRuns.Any(r => r["id"]?.GetValue<string>() == runId)) return;
+            if (_streamFinalizing && _streamRunId != null) FinalizeActiveStreamCardInPlace();
             _justSentRunId = runId;
             _conversationRuns.Add(created);
             _currentRun = created;
@@ -9533,6 +9547,7 @@ public sealed class MainWindow : Window
     private async Task RegenerateRunAsync(JsonObject sourceRun, bool retriedWithAuth = false, bool forceFlagship = false)
     {
         if (CurrentView == "machine") return;
+        string convKey = CurrentConvKey();
         if (_currentRun?["status"]?.GetValue<string>() == "running")
         {
             ShowNotice("当前回复正在进行中，稍等片刻再重新回答哦。");
@@ -9585,27 +9600,13 @@ public sealed class MainWindow : Window
             _starfield.TriggerWarp(1.0);
             var res = await Engine.PostAsync("/api/runs", payload);
             string runId = res["id"]?.GetValue<string>() ?? "";
-            if (!string.IsNullOrEmpty(runId))
-            {
-                if (_streamFinalizing && _streamRunId != null) FinalizeActiveStreamCardInPlace();
-                var created = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(runId)}");
-                _justSentRunId = runId;
-                _conversationRuns.Add(created);
-                _currentRun = created;
-                _pollTimer.Interval = TimeSpan.FromMilliseconds(100);
-                RenderMessages();
-                UpdateSendEnabled();
-            }
-            if (_currentRun?["status"]?.GetValue<string>() is not ("running" or "waiting_pc"))
-            {
-                await RefreshSidebarAsync();
-            }
+            await AttachNewlyStartedRunAsync(runId);
         }
         catch (Exception ex) when (!retriedWithAuth && ex.Message.Contains("上一回合包含本机工具结果"))
         {
-            if (PromptEnableCloudToolsContinuation())
+            if (convKey == CurrentConvKey() && PromptEnableCloudToolsContinuation())
             {
-                await RegenerateRunAsync(sourceRun, retriedWithAuth: true);
+                await RegenerateRunAsync(sourceRun, retriedWithAuth: true, forceFlagship: forceFlagship);
             }
         }
         catch (Exception ex)
@@ -9614,10 +9615,23 @@ public sealed class MainWindow : Window
         }
     }
 
+    private void ApplyPointerMarkers(JsonObject response)
+    {
+        int seq = response["seq"]?.GetValue<int>() ?? 0;
+        if (seq <= _lastPointerMarkerSeq || response["markers"] is not JsonArray markers) return;
+        _lastPointerMarkerSeq = seq;
+        foreach (var item in markers.OfType<JsonObject>())
+        {
+            ComputerUseMarkerOverlay.ShowClickRipple(item["x"]?.GetValue<int>() ?? 0,
+                item["y"]?.GetValue<int>() ?? 0, item["action"]?.GetValue<string>() ?? "点击");
+        }
+    }
+
     private async Task PollLiveUpdatesAsync()
     {
         if (_pollInFlight) return;
         _pollInFlight = true;
+        int gen = _openConversationGen;
         try
         {
             bool roomHasActive = _conversationRuns.Any(r => r["status"]?.GetValue<string>() is "running" or "waiting_pc");
@@ -9633,52 +9647,43 @@ public sealed class MainWindow : Window
             else
             {
                 if (_pollTimer.Interval.TotalMilliseconds < 1000) _pollTimer.Interval = TimeSpan.FromMilliseconds(1300);
-                await RefreshSidebarAsync();
+                await RefreshSidebarAsync(force: false);
+                if (gen != _openConversationGen) return;
             }
 
             if (anyRunning)
             {
-                // 电脑操控实时点击涟漪消费：检测到 AI 在本机点击/拖拽坐标立即在屏幕对应位置绽放透明光环
-                try
+                bool justFinished = false, changed = false;
+                var pending = _conversationRuns.Where(r => r["status"]?.GetValue<string>() is "running" or "waiting_pc").ToList();
+                if (pending.Count == 0)
                 {
-                    var pm = await Engine.GetAsync($"/api/pointer-markers?since={_lastPointerMarkerSeq}");
-                    int nextSeq = pm["seq"]?.GetValue<int>() ?? _lastPointerMarkerSeq;
-                    if (nextSeq > _lastPointerMarkerSeq)
-                    {
-                        _lastPointerMarkerSeq = nextSeq;
-                        if (pm["markers"] is JsonArray marr)
-                        {
-                            foreach (var mk in marr.OfType<JsonObject>())
-                            {
-                                int mx = mk["x"]?.GetValue<int>() ?? 0;
-                                int my = mk["y"]?.GetValue<int>() ?? 0;
-                                string act = mk["action"]?.GetValue<string>() ?? "点击";
-                                ComputerUseMarkerOverlay.ShowClickRipple(mx, my, act);
-                            }
-                        }
-                    }
+                    ApplyPointerMarkers(await Engine.GetAsync($"/api/pointer-markers?since={_lastPointerMarkerSeq}"));
                 }
-                catch { }
-
-                bool justFinished = false;
-                for (int i = 0; i < _conversationRuns.Count; i++)
+                foreach (var old in pending)
                 {
-                    string st = _conversationRuns[i]["status"]?.GetValue<string>() ?? "";
-                    if (st is "running" or "waiting_pc")
+                    string rid = old["id"]!.GetValue<string>();
+                    var updated = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(rid)}&markers_since={_lastPointerMarkerSeq}");
+                    if (gen != _openConversationGen) return;
+                    if (updated["pointer_markers"] is JsonObject markers)
                     {
-                        string rid = _conversationRuns[i]["id"]!.GetValue<string>();
-                        var updated = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(rid)}");
-                        _conversationRuns[i] = updated;
-                        if (updated["status"]?.GetValue<string>() is not ("running" or "waiting_pc"))
-                        {
-                            justFinished = true;
-                        }
+                        ApplyPointerMarkers(markers);
+                        updated.Remove("pointer_markers");
                     }
+                    // Pagination and room switches can move or replace a turn during await.
+                    int idx = _conversationRuns.IndexOf(old);
+                    if (idx < 0 || JsonNode.DeepEquals(old, updated)) continue;
+                    _conversationRuns[idx] = updated;
+                    changed = true;
+                    justFinished |= updated["status"]?.GetValue<string>() is not ("running" or "waiting_pc");
                 }
-                _currentRun = _conversationRuns.LastOrDefault();
-                RenderMessages();
-                RenderQueueBar();
-                UpdateSendEnabled();
+                if (changed)
+                {
+                    _currentRun = _conversationRuns.LastOrDefault();
+                    RenderMessages();
+                    if (justFinished) RenderQueueBar();
+                    UpdateSendEnabled();
+                    RefreshPetMood();
+                }
                 if (justFinished)
                 {
                     _pollTimer.Interval = TimeSpan.FromMilliseconds(_queuedByConv.Count > 0 ? 180 : 1300);
@@ -9752,17 +9757,20 @@ public sealed class MainWindow : Window
                 if (!ok) return;
             }
 
-            bool deletingCurrent = targetSessionId == CurrentSession;
+            string deletingRoom = CurrentView;
+            string deletedKey = deletingRoom + "::" + targetSessionId;
             var res = await Engine.PostAsync("/api/sessions", new JsonObject
             {
                 ["action"] = "delete",
                 ["room"] = CurrentView,
                 ["session"] = targetSessionId,
             });
-            _drafts.Remove(CurrentView + "::" + targetSessionId);
-            _queuedByConv.Remove(CurrentView + "::" + targetSessionId);
+            _drafts.Remove(deletedKey);
+            _attachmentsByConversation.Remove(deletedKey);
+            _queuedByConv.Remove(deletedKey);
+            if (deletingRoom != CurrentView) return;
 
-            if (deletingCurrent)
+            if (targetSessionId == CurrentSession)
             {
                 _sessionPopup.IsOpen = false;
                 string nextSess = res["session"]?.GetValue<string>() ?? "main";
@@ -10022,7 +10030,7 @@ public sealed class MainWindow : Window
 
     public void OpenBatchMapReduceCenter(string tab = "files")
     {
-        var dlg = new BatchMapReduceDialog(Engine, initialTab: tab);
+        var dlg = new BatchMapReduceDialog(Engine, initialTab: tab) { Owner = this };
         ShowModalWithDepth(dlg);
     }
 
@@ -10170,13 +10178,7 @@ public sealed class MainWindow : Window
             string runId = res["id"]?.GetValue<string>() ?? "";
             if (!string.IsNullOrEmpty(runId))
             {
-                var created = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(runId)}");
-                _justSentRunId = runId;
-                _conversationRuns.Add(created);
-                _currentRun = created;
-                _pollTimer.Interval = TimeSpan.FromMilliseconds(100);
-                RenderMessages();
-                UpdateSendEnabled();
+                await AttachNewlyStartedRunAsync(runId);
                 ShowNotice($"🔗 已启动多角色流水线「{wf["name"]?.GetValue<string>()}」！", "info");
             }
         }
@@ -10643,7 +10645,7 @@ public sealed class MainWindow : Window
             cm.Items.Add(new Separator());
             cm.Items.Add(Item("选择工作目录…", () => _ = ChooseWorkspaceFolderAsync()));
             cm.Items.Add(Item("文件修改与回滚记录", () => OpenSafetyCenter("diff")));
-            cm.Items.Add(Item("批量文档处理", () => OpenBatchMapReduceCenter()));
+            cm.Items.Add(Item("批量处理", () => OpenBatchMapReduceCenter()));
             cm.Items.Add(Item("定时任务管理", OpenAutomationCenter));
             cm.Items.Add(new Separator());
             cm.Items.Add(Item("扩展工具、技能与项目规则", () => OpenExtensionsCenter("mcp")));
@@ -10866,7 +10868,7 @@ public sealed class MainWindow : Window
             GetShowSidebarDesc = () => _showSidebarDescriptions,
             SetShowSidebarDesc = v => { _showSidebarDescriptions = v; RenderContacts(); },
             GetShowFollowupChips = () => _showFollowupSuggestions,
-            SetShowFollowupChips = v => { _showFollowupSuggestions = v; _lastRenderSignature = ""; RenderMessages(animateStage: false, scrollToBottom: false); },
+            SetShowFollowupChips = v => { _showFollowupSuggestions = v; RenderMessages(animateStage: false, scrollToBottom: false); },
             GetWebSearchEnabled = () => _webSearchEnabled,
             SetWebSearchEnabled = v => { _webSearchEnabled = v; UpdateScopeUi(); },
             GetComputerUseEnabled = () => _computerUseEnabled,
@@ -10947,8 +10949,7 @@ public sealed class MainWindow : Window
             string gid = dlg.SavedGroup["id"]?.GetValue<string>() ?? "";
             _ = RefreshSidebarAsync().ContinueWith(_ => Dispatcher.Invoke(async () =>
             {
-                _directoryTab = "groups";
-                UpdateDirectoryTabs();
+                SelectDirectory("groups");
                 await OpenConversationAsync("group:" + gid);
             }));
         }
@@ -11046,24 +11047,6 @@ public sealed class MainWindow : Window
         return string.IsNullOrWhiteSpace(s) ? null : s;
     }
 
-    private string JsonSerializerSignature()
-    {
-        var sb = new StringBuilder();
-        sb.Append(CurrentView).Append('|').Append(CurrentSession).Append('|').Append(CurrentEpoch);
-        foreach (var r in _conversationRuns)
-        {
-            sb.Append('|').Append(r["id"]?.GetValue<string>())
-              .Append(':').Append(r["status"]?.GetValue<string>())
-              .Append(':').Append(r["events"]?.AsArray().Count ?? 0)
-              .Append(':').Append(r["attachments"]?.AsArray().Count ?? 0)
-              .Append(':').Append(r["approval"] != null)
-              .Append(':').Append(r["result"]?.GetValue<string>()?.Length ?? 0)
-              .Append(':').Append(r["error"]?.GetValue<string>()?.Length ?? 0)
-              .Append(':').Append(r["live"]?.ToJsonString()?.Length ?? 0);
-        }
-        return sb.ToString();
-    }
-
     // =====================================================================
     // Multimodal Attachments (Image Pick, Ctrl+V Screenshot, File Drag-Drop)
     // =====================================================================
@@ -11103,7 +11086,7 @@ public sealed class MainWindow : Window
             encoder.Save(ms);
             byte[] pngBytes = ms.ToArray();
             string name = $"截图-{DateTime.Now:HHmmss}.png";
-            await UploadAndStageAttachmentAsync(name, "image/png", pngBytes);
+            await UploadAndStageAttachmentAsync(name, "image/png", pngBytes, PendingAttachments);
         }
         catch (Exception ex)
         {
@@ -11114,9 +11097,10 @@ public sealed class MainWindow : Window
     private async Task AttachFilesAsync(IEnumerable<string> paths)
     {
         ShowNotice("");
+        var target = PendingAttachments;
         foreach (string rawPath in paths)
         {
-            if (_pendingAttachments.Count >= 4)
+            if (target.Count >= 4)
             {
                 ShowNotice("每次最多同时附带 4 张图片或文档哦。");
                 break;
@@ -11146,7 +11130,7 @@ public sealed class MainWindow : Window
                     fileName = System.IO.Path.GetFileNameWithoutExtension(fileName) + ".png";
                     mime = "image/png";
                 }
-                await UploadAndStageAttachmentAsync(fileName, mime, bytes);
+                await UploadAndStageAttachmentAsync(fileName, mime, bytes, target);
             }
             catch (Exception ex)
             {
@@ -11155,9 +11139,9 @@ public sealed class MainWindow : Window
         }
     }
 
-    private async Task UploadAndStageAttachmentAsync(string fileName, string mime, byte[] bytes)
+    private async Task UploadAndStageAttachmentAsync(string fileName, string mime, byte[] bytes, List<PendingAttachment> target)
     {
-        if (_pendingAttachments.Count >= 4)
+        if (target.Count >= 4)
         {
             ShowNotice("每次最多同时附带 4 张图片或文档哦。");
             return;
@@ -11185,7 +11169,13 @@ public sealed class MainWindow : Window
                 _attachmentBytesCache[id] = bytes;
             }
         }
-        _pendingAttachments.Add(new PendingAttachment(id, meta["name"]?.GetValue<string>() ?? fileName, kind, meta["mime"]?.GetValue<string>() ?? mime, sizeLabel, note, thumb, kind == "image" ? bytes : null, localPath));
+        if (target.Count >= 4)
+        {
+            ShowNotice("单条消息最多添加 4 个附件，未添加「" + fileName + "」。");
+            return;
+        }
+        target.Add(new PendingAttachment(id, meta["name"]?.GetValue<string>() ?? fileName, kind, meta["mime"]?.GetValue<string>() ?? mime, sizeLabel, note, thumb, kind == "image" ? bytes : null, localPath));
+        if (target != PendingAttachments) return;
         RenderPendingAttachments();
         UpdateSendEnabled();
         if (!string.IsNullOrEmpty(note))
@@ -11197,13 +11187,13 @@ public sealed class MainWindow : Window
     private void RenderPendingAttachments()
     {
         _attachmentsBar.Children.Clear();
-        if (_pendingAttachments.Count == 0 || CurrentView == "machine")
+        if (PendingAttachments.Count == 0 || CurrentView == "machine")
         {
             _attachmentsBar.Visibility = Visibility.Collapsed;
             return;
         }
         _attachmentsBar.Visibility = Visibility.Visible;
-        foreach (var item in _pendingAttachments.ToList())
+        foreach (var item in PendingAttachments.ToList())
         {
             if (item.Kind == "image" && item.Thumbnail != null)
             {
@@ -11248,7 +11238,7 @@ public sealed class MainWindow : Window
                 removeBtn.MouseLeftButtonUp += (_, e) =>
                 {
                     e.Handled = true;
-                    _pendingAttachments.Remove(item);
+                    PendingAttachments.Remove(item);
                     RenderPendingAttachments();
                     UpdateSendEnabled();
                 };
@@ -11308,7 +11298,7 @@ public sealed class MainWindow : Window
                 rm.MouseLeftButtonUp += (_, e) =>
                 {
                     e.Handled = true;
-                    _pendingAttachments.Remove(item);
+                    PendingAttachments.Remove(item);
                     RenderPendingAttachments();
                     UpdateSendEnabled();
                 };

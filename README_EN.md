@@ -10,11 +10,23 @@
 
 Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
 
-[Download Latest Release (v0.2.4)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.3](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.3) · [v0.2.2](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.2) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
+[Windows v0.2.5](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [All tags](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
 
 ![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
 
-## What's New in v0.2.4
+## v0.2.5 · Batch processing and faster chat navigation
+
+Drop a folder into the batch window and choose a task. Edit the instructions when you need a custom prompt. File filters and concurrency controls live under More settings.
+
+- A page of 30 turns loads in one local history request. Long responses finish displaying sooner.
+- Drafts and unsent attachments stay with their conversation when you switch bots.
+- In group chats, a long message now leaves room for other speakers in the model context. Stored messages remain intact.
+
+![Batch processing on Windows](docs/screenshots/09-batch-mapreduce.png)
+
+[Light theme](docs/screenshots/17-batch-light.png) · [Release notes in Chinese](docs/releases/v0.2.5.md)
+
+### Earlier in v0.2.4
 
 - **Unified 2026 Minimalist Design System (Full Dark & Pure-White Light Parity)**:
   - Standardized all 10 desktop views (Main Workspace, Starry Hub, Settings, Extensions/MCP, Memory Book, Toasts, Queue Bar, Voice Dictation Bar, CheckBoxes, and ScrollBars) onto one high-contrast neutral monochrome scale with `5.5px` semantic dots — removing legacy tinted dark boxes in Light mode and colored badge clutter.
@@ -62,9 +74,9 @@ Give your AI assistant a task on Windows, keep a compact window beside your work
 
 ## Quick start
 
-### 1. Download v0.2.4
+### 1. Download the app
 
-Visit [GitHub Releases](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) to grab the standalone Windows x64 EXE (or Android APK).
+Download the [standalone Windows x64 app](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5). The Android APK is available from [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0).
 
 On Windows 10/11 x64, run the standalone EXE. It bundles Python and the .NET 8 desktop runtime. Follow the 1-minute Onboarding Wizard on first launch to connect a local engine or API key and start chatting. On Android 8 or later, install the APK and pair it with your PC.
 
@@ -80,7 +92,7 @@ cd starbot
 
 ### 3. Build the native clients
 
-For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.4-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
+For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.5-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
 
 ```powershell
 python -m pip install pyinstaller cryptography
@@ -112,7 +124,7 @@ Checkpoint rollback has size limits and may overwrite newer edits. Back up impor
 ## Key Features
 
 ### 1. 100X Turbo Engine: 32-Way Subagents × Batch Map-Reduce × Zero-Wait Core
-- **Batch Map-Reduce Workbench (100 Files / URLs / Rows in One Shot)**: Drop an entire folder or dozens of PDF/Word/Excel/code files, paste up to 100 webpage URLs, or batch-process CSV/text lines with **4–32 parallel `deepseek-v4.1-flash` workers** (with automatic 429 exponential backoff retry & SSRF guards), followed by flagship Reduce synthesis and 1-click **Excel CSV (UTF-8 BOM) / Markdown / JSON** export.
+- **Batch processing** accepts files, a folder, web links, or one item per line. Each batch supports up to 100 items. Concurrency defaults to 16 and can be set to 4, 8, 16, 24, or 32. Generate a summary and export results in CSV, Markdown, or JSON.
 - **Zero-Wait Execution Core**: Multi-tool read/search/RAG turns execute concurrently via `ThreadPoolExecutor` with a shared session/batch `ToolResultCache`; external Stdio MCP servers run in a **persistent warm process pool** (cutting subsequent calls from ~3,500ms to ~15ms); global Workbench concurrency expanded to 8 parallel rooms.
 - **Smart Auto-Router (`⚡ 分流`)**: Instantly routes quick Q&A/translation/summarization to `dsv4.1` while keeping complex coding/architecture on flagship models, with a 1-click **"Re-run with Flagship"** escalation button on every fast-routed reply.
 - **`Ctrl+K` Command Palette, Multi-Role Workflow Pipelines & Auto-Verify Self-Healing Loop**: Press `Ctrl+K` anywhere for instant **Clipboard Super-Actions** (translate, debug stack traces, summarize & copy back), 4 built-in **chained multi-role pipelines**, and an **Auto-Verify Loop** that runs your test/build command after edits and automatically feeds failures back to heal until green.

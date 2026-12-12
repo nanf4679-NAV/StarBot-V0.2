@@ -1324,93 +1324,60 @@ public static class UiMotion
 
     public static void SlideFadeIn(UIElement element, double fromY = 10, double fromX = 0, int durationMs = 210, int delayMs = 0)
     {
-        var trans = new TranslateTransform(fromX, fromY);
-        element.RenderTransform = trans;
-        element.Opacity = 0;
-
-        var dur = new Duration(TimeSpan.FromMilliseconds(durationMs));
-        var begin = TimeSpan.FromMilliseconds(delayMs);
-
-        var fade = new DoubleAnimation(0, 1, dur) { BeginTime = begin, EasingFunction = OutCubic };
-        element.BeginAnimation(UIElement.OpacityProperty, fade);
-
-        if (Math.Abs(fromY) > 0.01)
+        var offset = new TranslateTransform();
+        element.RenderTransform = offset;
+        var duration = TimeSpan.FromMilliseconds(durationMs);
+        var delay = TimeSpan.FromMilliseconds(delayMs);
+        element.Opacity = 1;
+        if (!SystemParameters.ClientAreaAnimation)
         {
-            var animY = new DoubleAnimation(fromY, 0, dur) { BeginTime = begin, EasingFunction = OutExpo };
-            trans.BeginAnimation(TranslateTransform.YProperty, animY);
+            element.BeginAnimation(UIElement.OpacityProperty, null);
+            return;
         }
-        if (Math.Abs(fromX) > 0.01)
+        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, duration)
         {
-            var animX = new DoubleAnimation(fromX, 0, dur) { BeginTime = begin, EasingFunction = OutExpo };
-            trans.BeginAnimation(TranslateTransform.XProperty, animX);
-        }
+            BeginTime = delay, EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop,
+        });
+        if (fromY != 0) offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(fromY, 0, duration)
+            { BeginTime = delay, EasingFunction = OutExpo, FillBehavior = FillBehavior.Stop });
+        if (fromX != 0) offset.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(fromX, 0, duration)
+            { BeginTime = delay, EasingFunction = OutExpo, FillBehavior = FillBehavior.Stop });
     }
 
     public static void CrossfadeStage(UIElement element)
     {
-        SlideFadeIn(element, fromY: 8, fromX: 0, durationMs: 185);
+        // Retarget from the currently presented frame instead of flashing a blank conversation.
+        var offset = new TranslateTransform();
+        element.RenderTransform = offset;
+        double start = Math.Min(element.Opacity, .65);
+        element.Opacity = 1;
+        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(start, 1, TimeSpan.FromMilliseconds(120))
+            { EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop });
+        if (SystemParameters.ClientAreaAnimation)
+            offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(4, 0, TimeSpan.FromMilliseconds(145))
+                { EasingFunction = OutQuint, FillBehavior = FillBehavior.Stop });
     }
 
-    /// <summary>
-    /// Apple 级 60~144fps 真物理胡克弹簧入场动效（CompositionTarget.Rendering + Stopwatch dt 积分）：
-    /// 模拟 SwiftUI .spring(response: 0.30, dampingFraction: 0.82)，具备真实惯性弹性与丝滑收束感。
-    /// </summary>
-    public static void SpringPopIn(UIElement element, double fromScale = 0.92, double fromY = 14.0, double stiffness = 430.0, double damping = 29.0, Point? origin = null)
+    public static void SpringPopIn(UIElement element, double fromScale = 0.96, double fromY = 10.0, double stiffness = 430.0, double damping = 29.0, Point? origin = null)
     {
-        var scale = new ScaleTransform(fromScale, fromScale);
-        var trans = new TranslateTransform(0, fromY);
+        // WPF owns the clocks. A second request replaces the first, with no frame callbacks left behind.
+        var scale = new ScaleTransform();
+        var move = new TranslateTransform();
         var group = new TransformGroup();
         group.Children.Add(scale);
-        group.Children.Add(trans);
-        element.RenderTransformOrigin = origin ?? new Point(0.5, 0.5);
+        group.Children.Add(move);
+        element.RenderTransformOrigin = origin ?? new Point(.5, .5);
         element.RenderTransform = group;
-        element.Opacity = 0.38;
-
-        double s = fromScale, sv = 0.0;
-        double y = fromY, yv = 0.0;
-        long startTicks = System.Diagnostics.Stopwatch.GetTimestamp();
-        long lastTicks = startTicks;
-        double invFreq = 1.0 / System.Diagnostics.Stopwatch.Frequency;
-        EventHandler? handler = null;
-        handler = (_, _) =>
-        {
-            long now = System.Diagnostics.Stopwatch.GetTimestamp();
-            double dt = (now - lastTicks) * invFreq;
-            if (dt < 0.002) return;
-            lastTicks = now;
-            double elapsedSec = (now - startTicks) * invFreq;
-            dt = Math.Clamp(dt, 0.004, 0.032);
-
-            double sAcc = -stiffness * (s - 1.0) - damping * sv;
-            sv += sAcc * dt;
-            s += sv * dt;
-
-            double yAcc = -stiffness * y - damping * yv;
-            yv += yAcc * dt;
-            y += yv * dt;
-
-            // 透明度按真实墙钟在 110ms 内利落到位（杜绝首帧布局较重时弹窗发灰停在半透明）
-            double op = Math.Min(1.0, 0.38 + (elapsedSec / 0.11) * 0.62);
-            scale.ScaleX = s;
-            scale.ScaleY = s;
-            trans.Y = y;
-            element.Opacity = op;
-
-            bool settled = op >= 0.999
-                && Math.Abs(s - 1.0) < 0.0008
-                && Math.Abs(sv) < 0.008
-                && Math.Abs(y) < 0.08
-                && Math.Abs(yv) < 0.4;
-            if (settled || elapsedSec >= 0.55)
-            {
-                scale.ScaleX = 1.0;
-                scale.ScaleY = 1.0;
-                trans.Y = 0.0;
-                element.Opacity = 1.0;
-                CompositionTarget.Rendering -= handler;
-            }
-        };
-        CompositionTarget.Rendering += handler;
+        element.Opacity = 1;
+        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.45, 1, TimeSpan.FromMilliseconds(125))
+            { EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop });
+        if (!SystemParameters.ClientAreaAnimation) return;
+        var duration = TimeSpan.FromSeconds(Math.Clamp(4.5 * damping / stiffness, .2, .42));
+        var grow = new DoubleAnimation(fromScale, 1, duration) { EasingFunction = OutQuint, FillBehavior = FillBehavior.Stop };
+        scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
+        scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
+        move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(fromY, 0, duration)
+            { EasingFunction = OutQuint, FillBehavior = FillBehavior.Stop });
     }
 
     /// <summary>
@@ -1436,26 +1403,26 @@ public static class UiMotion
             double maxOff = sv.ScrollableHeight;
             targetOffset = Math.Clamp(targetOffset, 0, Math.Max(0, maxOff));
             double diff = targetOffset - cur;
-            if (Math.Abs(diff) < 0.35)
+            if (Math.Abs(diff) < 1.0)
             {
                 sv.ScrollToVerticalOffset(targetOffset);
                 CompositionTarget.Rendering -= renderHandler;
                 active = false;
                 return;
             }
-            double next = cur + diff * (1.0 - Math.Exp(-15.5 * dt));
-            sv.ScrollToVerticalOffset(next);
+            double next = cur + diff * (1.0 - Math.Exp(-20 * dt));
+            // A rounded offset must not leave a rendering callback spinning indefinitely.
+            sv.ScrollToVerticalOffset(Math.Abs(next - cur) < .75 ? targetOffset : next);
         };
 
         sv.PreviewMouseWheel += (_, e) =>
         {
             if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0) return;
-            if (sv.ScrollableHeight <= 0.5) return;
+            if (!SystemParameters.ClientAreaAnimation || sv.ScrollableHeight <= 0.5) return;
             e.Handled = true;
-            if (!active)
-            {
-                targetOffset = sv.VerticalOffset;
-            }
+            if (!active) targetOffset = sv.VerticalOffset;
+            if (active && Math.Sign(e.Delta) == Math.Sign(targetOffset - sv.VerticalOffset))
+                targetOffset = sv.VerticalOffset; // Respond immediately to a reversed wheel.
             // 将 Windows 每次滚轮 120 delta 映射为克制顺滑的 84px 目标位移并叠加惯性
             targetOffset = Math.Clamp(targetOffset - (e.Delta / 120.0) * 84.0, 0, sv.ScrollableHeight);
             if (!active)
@@ -1592,6 +1559,7 @@ public static class UiMotion
     /// </summary>
     public static void AttachShimmerText(TextBlock tb)
     {
+        if (!SystemParameters.ClientAreaAnimation) return;
         Color baseC = UiTheme.InkMuted.Color;
         Color shineC = UiTheme.IsLightTheme ? Color.FromRgb(0x17, 0x17, 0x17) : Color.FromRgb(0xFF, 0xFF, 0xFF);
         var grad = new LinearGradientBrush
@@ -1621,53 +1589,58 @@ public static class UiMotion
     /// </summary>
     public static void AnimateFold(FrameworkElement target, bool open)
     {
-        if (open)
+        double start = target.Visibility == Visibility.Visible ? target.Opacity : 0;
+        target.Visibility = Visibility.Visible;
+        target.Opacity = open ? 1 : 0;
+        var fade = new DoubleAnimation(start, open ? 1 : 0, TimeSpan.FromMilliseconds(open ? 160 : 105))
+            { EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop };
+        if (!open) fade.Completed += (_, _) =>
         {
-            target.Visibility = Visibility.Visible;
-            var tx = new TranslateTransform(0, -4);
-            target.RenderTransform = tx;
-            target.Opacity = 0;
-            var dur = new Duration(TimeSpan.FromMilliseconds(200));
-            target.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, dur) { EasingFunction = OutQuint });
-            tx.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-4, 0, dur) { EasingFunction = OutQuint });
-        }
-        else
+            if (target.Opacity < .001) target.Visibility = Visibility.Collapsed;
+        };
+        target.BeginAnimation(UIElement.OpacityProperty, fade);
+        if (open && SystemParameters.ClientAreaAnimation)
         {
-            var dur = new Duration(TimeSpan.FromMilliseconds(140));
-            var fade = new DoubleAnimation(target.Opacity, 0, dur) { EasingFunction = OutCubic };
-            fade.Completed += (_, _) => target.Visibility = Visibility.Collapsed;
-            target.BeginAnimation(UIElement.OpacityProperty, fade);
+            var move = new TranslateTransform();
+            target.RenderTransform = move;
+            move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(-4 * (1 - start), 0,
+                TimeSpan.FromMilliseconds(165)) { EasingFunction = OutQuint, FillBehavior = FillBehavior.Stop });
         }
     }
 
-    /// <summary>
-    /// 逐字轻浮入场（借鉴 croli-type-reveal：每个字 translateY(8px)->0 + opacity 0->1，总跨度封顶 420ms）。
-    /// </summary>
     public static FrameworkElement CreateStaggeredRevealHeading(string text, double fontSize = 29)
     {
-        var panel = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
-        int len = Math.Max(1, text.Length);
-        double stepMs = Math.Min(28.0, 360.0 / len);
-        for (int i = 0; i < text.Length; i++)
+        // Keep emoji and combining marks intact and avoid one layout node per character.
+        var heading = new TextBlock
         {
-            var tx = new TranslateTransform(0, 8);
-            var ch = new TextBlock
+            Text = text,
+            FontFamily = UiTheme.BodyFont,
+            FontSize = fontSize,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiTheme.InkPrimary,
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
+            HorizontalAlignment = HorizontalAlignment.Center,
+        };
+        SlideFadeIn(heading, fromY: 6, durationMs: 225);
+        if (SystemParameters.ClientAreaAnimation)
+        {
+            var sweep = new TranslateTransform(1, 0);
+            var mask = new LinearGradientBrush(Colors.White, Colors.Transparent, 0)
             {
-                Text = text[i].ToString(),
-                FontFamily = UiTheme.BodyFont,
-                FontSize = fontSize,
-                FontWeight = FontWeights.SemiBold,
-                Foreground = UiTheme.InkPrimary,
-                Opacity = 0,
-                RenderTransform = tx,
+                RelativeTransform = sweep,
             };
-            var delay = TimeSpan.FromMilliseconds(Math.Round(i * stepMs));
-            var dur = new Duration(TimeSpan.FromMilliseconds(360));
-            ch.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, dur) { BeginTime = delay, EasingFunction = OutCubic });
-            tx.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, dur) { BeginTime = delay, EasingFunction = OutExpo });
-            panel.Children.Add(ch);
+            mask.GradientStops[0].Offset = .25;
+            mask.GradientStops[1].Offset = .75;
+            heading.OpacityMask = mask;
+            var reveal = new DoubleAnimation(-.75, 1, TimeSpan.FromMilliseconds(355))
+            {
+                EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop,
+            };
+            reveal.Completed += (_, _) => heading.OpacityMask = null;
+            sweep.BeginAnimation(TranslateTransform.XProperty, reveal);
         }
-        return panel;
+        return heading;
     }
 }
 

@@ -80,6 +80,31 @@ class Handler(BaseHTTPRequestHandler):
             'server_model': relay.server_model if relay else None,
         }
 
+    @staticmethod
+    def _pointer_markers(raw):
+        import computer_use
+        try:
+            since = int(raw)
+        except (TypeError, ValueError):
+            since = 0
+        return computer_use.list_pointer_markers(since)
+
+    def _enrich_run(self, run, totals):
+        """Per-request cache only. Never reuse a total across sessions or context resets."""
+        app = self.server.workbench
+        rid = run['id']
+        if run['status'] == 'running':
+            if app.toolbox:
+                run['approval'] = app.toolbox.pending(rid)
+            run['live'] = app.output(rid)
+        if app.toolbox:
+            run['artifacts'] = app.artifacts(rid).names()
+        if run.get('room'):
+            key = (run['room'], run.get('session') or 'main', run.get('epoch'))
+            if key not in totals:
+                totals[key] = app.store.session_usage(*key)
+            run['session_usage'] = totals[key]
+
     def do_GET(self):
         url = urlsplit(self.path)
         app = self.server.workbench
@@ -105,13 +130,7 @@ class Handler(BaseHTTPRequestHandler):
                                    'workspace': app.toolbox.current() if app.toolbox else '',
                                    'host_state': self._host_state()})
         if url.path == '/api/pointer-markers':
-            qs = parse_qs(url.query)
-            try:
-                since = int((qs.get('since') or ['0'])[0])
-            except Exception:
-                since = 0
-            import computer_use as _cu
-            return self.json(200, _cu.list_pointer_markers(since))
+            return self.json(200, self._pointer_markers(parse_qs(url.query).get('since', ['0'])[0]))
         if url.path == '/api/relay' and getattr(self.server, 'relay', None):
             return self.json(200, self.server.relay.status())
         if url.path == '/api/voice/status':
@@ -262,9 +281,11 @@ class Handler(BaseHTTPRequestHandler):
             q = parse_qs(url.query).get('q', [''])[0].strip()
             return self.json(200, {'query': q, 'results': app.store.search(q)})
         if url.path == '/api/runs':
-            room = parse_qs(url.query).get('room', [None])[0]
+            query = parse_qs(url.query)
+            room = query.get('room', [None])[0]
+            detail = query.get('detail', [''])[0]
             try:
-                session = parse_qs(url.query).get('session', ['main'])[0]
+                session = query.get('session', ['main'])[0]
                 data = {}
                 if room is not None:
                     app.room(room)
@@ -272,8 +293,14 @@ class Handler(BaseHTTPRequestHandler):
                     if session == 'latest':
                         session = data['sessions'][0]['id']
                     data.update(session=session, epoch=app.store.epoch(room, session))
-                data['runs'] = app.store.recent(room, session=session, before=parse_qs(url.query).get('before',[None])[0])
-                if app.artifact_root:
+                data['runs'] = app.store.recent(room, session=session, before=query.get('before', [None])[0],
+                                                detail=detail)
+                if (room and detail == 'page') or (room is None and detail == 'machine'):
+                    totals = {}
+                    for run in data['runs']:
+                        self._enrich_run(run, totals)
+                    return self.json(200, data)
+                if app.artifact_root and detail != 'sidebar':
                     for r_item in data['runs']:
                         try:
                             r_item['artifacts'] = app.artifacts(r_item['id']).names()
@@ -292,17 +319,15 @@ class Handler(BaseHTTPRequestHandler):
             except RequestError as exc:
                 return self.json(404, {'error': str(exc)})
         if url.path == '/api/run':
-            run_id = parse_qs(url.query).get('id', [''])[0]
+            query = parse_qs(url.query)
+            run_id = query.get('id', [''])[0]
             run = app.store.get(run_id) if re.fullmatch(r'[a-f0-9]{32}', run_id) else None
-            if run and app.toolbox and run['status'] == 'running':
-                run['approval'] = app.toolbox.pending(run_id)
-            if run and run['status'] == 'running':
-                run['live'] = app.output(run_id)
-            if run and app.toolbox:
-                run['artifacts'] = app.artifacts(run_id).names()
-            if run and run.get('room'):
-                run['session_usage'] = app.store.session_usage(run['room'], run.get('session') or 'main', run.get('epoch'))
-            return self.json(200, run) if run else self.json(404, {'error': '找不到该任务。'})
+            if run is None:
+                return self.json(404, {'error': '找不到该任务。'})
+            self._enrich_run(run, {})
+            if 'markers_since' in query:
+                run['pointer_markers'] = self._pointer_markers(query['markers_since'][0])
+            return self.json(200, run)
         if url.path == '/api/attachment':
             params = parse_qs(url.query)
             att_id = params.get('id', [''])[0]

@@ -4,6 +4,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from contextlib import contextmanager
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
+from io import StringIO
 import json
 import logging
 from hashlib import sha256
@@ -498,20 +499,51 @@ class Store:
             run['room'] = f'role:{run["roles"][0]}'
         return run
 
+    @staticmethod
+    def _load_details(db, runs):
+        """Hydrate a bounded page in its original order, inside the caller's snapshot."""
+        if not runs:
+            return
+        by_id = {run['id']: run for run in runs}
+        marks = ','.join('?' for _ in by_id)
+        ids = tuple(by_id)
+        samples = {key: [] for key in ids}
+        for r in db.execute(f'SELECT run_id,role,sample FROM model_calls WHERE run_id IN ({marks}) '
+                            'ORDER BY run_id,seq', ids):
+            samples[r['run_id']].append(dict(json.loads(r['sample']), role=r['role']))
+        for key, run in by_id.items():
+            run['usage'] = metering.summarize(samples[key])
+            run['events'] = []
+        for row in db.execute(f'SELECT run_id,seq,time,role,phase,text FROM events WHERE run_id IN ({marks}) '
+                              'ORDER BY run_id,seq', ids):
+            event = dict(row)
+            key = event.pop('run_id')
+            by_id[key]['events'].append(event)
+
+    def _read_turn(self, db, run_id):
+        row = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
+        return self.decode(row) if row is not None else None
+
     def get(self, run_id, include_events=True):
         with self.connect() as db:
             db.execute('BEGIN')
-            row = db.execute('SELECT * FROM runs WHERE id=?', (run_id,)).fetchone()
-            if row is None:
-                return None
-            run = self.decode(row)
-            if include_events:
-                samples = [dict(json.loads(r['sample']), role=r['role']) for r in db.execute(
-                    'SELECT role,sample FROM model_calls WHERE run_id=? ORDER BY seq', (run_id,))]
-                run['usage'] = metering.summarize(samples)
-                run['events'] = [dict(e) for e in db.execute(
-                    'SELECT seq, time, role, phase, text FROM events WHERE run_id=? ORDER BY seq', (run_id,))]
+            run = self._read_turn(db, run_id)
+            if run and include_events:
+                self._load_details(db, [run])
             return run
+
+    def previous_turns(self, previous, limit=10):
+        """Stop on a missing link, but yield it so the caller rejects a broken chain."""
+        with self.connect() as db:
+            db.execute('BEGIN')
+            for _ in range(limit):
+                if previous is None:
+                    break
+                turn = self._read_turn(db, previous)
+                yield turn
+                if turn is None:
+                    break
+                previous = turn['previous']
 
     def verification_events(self, run_id):
         with self.connect() as db:
@@ -525,7 +557,7 @@ class Store:
                        (run_id,role,json.dumps(sample)))
             db.execute('UPDATE runs SET sync_rev=? WHERE id=?', (rev, run_id))
 
-    def recent(self, room=None, *, running_only=False, session="main", before=None):
+    def recent(self, room=None, *, running_only=False, session="main", before=None, detail=None):
         with self.connect() as db:
             room_column = self.ROOM_COLUMN
             condition = (f'WHERE {room_column} = ? AND session = ?' if room else
@@ -536,6 +568,15 @@ class Store:
                     raise RequestError('无法读取更早的消息。')
                 condition += f' AND rowid < (SELECT rowid FROM runs WHERE id=? AND {room_column}=? AND session=?)'
                 params.extend([before, room, session])
+            if (room and detail == 'page') or (not room and detail == 'machine'):
+                db.execute('BEGIN')
+                rows = db.execute(f'SELECT * FROM runs {condition} ORDER BY rowid DESC LIMIT 30', params)
+                if detail == 'machine':
+                    # Match the desktop's existing view of the last 30 global turns.
+                    rows = [r for r in rows if r['mode'] == 'machine'][:12]
+                runs = [self.decode(row) for row in rows]
+                self._load_details(db, runs)
+                return runs
             last_message = ("FROM events WHERE run_id=runs.id AND phase IN "
                             "('task','chat','group','work','finish','error','verify','revision','waiting_pc') ORDER BY seq DESC LIMIT 1")
             rows = db.execute(
@@ -1443,6 +1484,55 @@ def invoke_tool_step(role, phase, messages, local, tool_schemas=None, key_lookup
     raise ProviderError('该模型后端不支持原生 Function Calling 步进调用。')
 
 
+def _keep_ends(text, budget):
+    """Keep the instruction and the conclusion when a single turn exceeds its share."""
+    if len(text) <= budget:
+        return text
+    gap = '\n…〔中间已省略〕…\n'
+    if budget <= len(gap) + 1:
+        return text[:max(0, budget)]
+    keep = budget - len(gap)
+    return text[:keep // 2] + gap + text[-(keep - keep // 2):]
+
+
+def _group_context(replies, budget=12000):
+    """Allocate space to every speaker. Short replies release their quota for longer ones."""
+    remaining = max(0, budget - 2 * (len(replies) - 1))
+    result = list(replies)
+    for count, i in enumerate(sorted(range(len(replies)), key=lambda j: len(replies[j]))):
+        result[i] = _keep_ends(replies[i], remaining // (len(replies) - count))
+        remaining -= len(result[i])
+    return '\n\n'.join(result)[:budget]
+
+
+class ConversationStream:
+    """Only stream plain replies. A routing JSON object or code fence stays private."""
+
+    def __init__(self, emit, reset):
+        self.emit = emit
+        self.reset = reset
+        self.leading = ''
+        self.plain = None
+
+    def __call__(self, chunk):
+        if self.plain is None:
+            prefix = (self.leading + chunk)[:16000]
+            first = prefix.lstrip()[:1]
+            if not first:
+                self.leading = prefix
+                return
+            self.plain = first not in ('{', chr(96))
+            self.leading = ''
+            chunk = prefix
+        if self.plain:
+            self.emit(chunk)
+
+    def clear(self):
+        self.leading = ''
+        self.plain = None
+        self.reset()
+
+
 class Workbench:
     def __init__(self, store, roles, provider=invoke, *, toolbox=None, artifact_root=None,
                  host_kind='desktop', host_label='本机电脑', route_formatter=None, defer_online_to_pc=None,
@@ -1689,9 +1779,10 @@ class Workbench:
             return
         with self.output_lock:
             entries = self.live_output.get(run_id)
-            if entries is None:
-                return
-            entries[(role, kind)] = str(text)[:16000]
+            if entries is not None:
+                buf = StringIO()
+                buf.write(str(text)[:16000])
+                entries[(role, kind)] = buf
 
     def append_output(self, run_id, role, kind, chunk):
         if not chunk:
@@ -1701,13 +1792,17 @@ class Workbench:
             if entries is None:
                 return
             key = (role, kind)
-            previous = entries.get(key, '')
-            entries[key] = previous + chunk[:max(0, 16000 - len(previous))]
+            buf = entries.get(key)
+            if buf is None:
+                buf = entries[key] = StringIO()
+            remaining = 16000 - buf.tell()
+            if remaining > 0:
+                buf.write(chunk[:remaining])
 
     def output(self, run_id):
         with self.output_lock:
-            return [{'role': role, 'kind': kind, 'text': text}
-                    for (role, kind), text in self.live_output.get(run_id, {}).items() if text]
+            return [{'role': role, 'kind': kind, 'text': buf.getvalue()}
+                    for (role, kind), buf in self.live_output.get(run_id, {}).items() if buf.tell()]
 
     def clear_output(self, run_id, role=None, kind=None):
         with self.output_lock:
@@ -2906,10 +3001,7 @@ class Workbench:
         if (mode not in ('chat', 'fanout') and not (mode == 'group' and room)) or not isinstance(previous, str):
             raise RequestError('只有固定会话支持续聊。')
         history = []
-        for _ in range(10):
-            if previous is None:
-                break
-            turn = self.store.get(previous, include_events=False)
+        for turn in self.store.previous_turns(previous):
             shared_room = bool(room and turn and turn['room'] == room and (
                 mode == 'group' and turn['mode'] == 'group'
                 or (mode in ('chat', 'fanout') and turn['mode'] in ('chat', 'fanout'))
@@ -2925,7 +3017,6 @@ class Workbench:
             if turn['cloud_tools'] and not allow_cloud_tools:
                 raise RequestError('上一回合包含本机工具结果。请授权回传本机结果，或新建会话。')
             if verification_failure:
-                previous = turn['previous']
                 continue
             hist_prompt = turn['prompt']
             hist_atts = turn.get('attachments') or []
@@ -2934,8 +3025,7 @@ class Workbench:
                 if att_names:
                     hist_prompt = f'{hist_prompt}\n[本轮附带：{att_names}]'
             history[0:0] = [{'role': 'user', 'content': hist_prompt},
-                            {'role': 'assistant', 'content': turn['result'][:4500]}]
-            previous = turn['previous']
+                            {'role': 'assistant', 'content': _keep_ends(turn['result'], 4500)}]
         # 长对话自动上下文压缩：超过 8 条消息或 22,000 字时将早期轮次折叠为高密度摘要，保留最近 6 条原文
         total_chars = sum(len(m.get('content', '')) for m in history)
         if len(history) > 8 or (len(history) > 6 and total_chars > 22000):
@@ -2944,7 +3034,7 @@ class Workbench:
             digest_lines = []
             for i in range(0, len(older), 2):
                 u_txt = older[i]['content'].replace('\n', ' ').strip()[:180]
-                a_txt = (older[i + 1]['content'].replace('\n', ' ').strip()[:260]) if i + 1 < len(older) else ''
+                a_txt = _keep_ends(older[i + 1]['content'].replace('\n', ' ').strip(), 260) if i + 1 < len(older) else ''
                 digest_lines.append(f'- 用户：{u_txt} ｜ 结论：{a_txt}')
             compacted = [
                 {'role': 'user', 'content': '【更早历史对话自动压缩摘要】\n' + '\n'.join(digest_lines)},
@@ -3378,34 +3468,19 @@ class Workbench:
                     and phase in ('chat', 'conversation', 'work', 'group')
                     and not structured
                 )
+                def stream_reply(chunk):
+                    self.append_output(run_id, role_id, 'reply', chunk)
+
+                def reset_reply():
+                    self.clear_output(run_id, role_id, 'reply')
+
+                if phase == 'conversation':
+                    gate = ConversationStream(stream_reply, reset_reply)
+                    scb, ccb = gate, gate.clear
+                else:
+                    scb, ccb = stream_reply, reset_reply
+
                 if use_native_toolbelt:
-                    if phase == 'conversation':
-                        prefix_buf = ''
-                        plain_mode = False
-
-                        def conv_stream(chunk):
-                            nonlocal prefix_buf, plain_mode
-                            if plain_mode:
-                                self.append_output(run_id, role_id, 'reply', chunk)
-                                return
-                            prefix_buf = (prefix_buf + chunk)[:16000]
-                            first = prefix_buf.lstrip()[:1]
-                            if first and first not in ('{', chr(96)):
-                                plain_mode = True
-                                self.append_output(run_id, role_id, 'reply', prefix_buf)
-                                prefix_buf = ''
-
-                        def conv_clear():
-                            nonlocal prefix_buf, plain_mode
-                            prefix_buf = ''
-                            plain_mode = False
-                            self.clear_output(run_id, role_id, 'reply')
-
-                        scb, ccb = conv_stream, conv_clear
-                    else:
-                        scb = lambda chunk: self.append_output(run_id, role_id, 'reply', chunk)
-                        ccb = lambda: self.clear_output(run_id, role_id, 'reply')
-
                     role_sub_cfg, role_sub_key = self._resolve_subagent_cfg_for_role(raw_subagent_cfg, role)
                     role_sub_ready = bool(
                         runtime == 'configured'
@@ -3467,7 +3542,7 @@ class Workbench:
                     oc_messages = [{'role': 'system', 'content': messages[0]['content'] + oc_tool_guide}, *messages[1:]]
                     oc_role = replace(
                         role,
-                        stream_reply=lambda chunk: self.append_output(run_id, role_id, 'reply', chunk),
+                        stream_reply=stream_reply,
                         stream_thought=emit_thought,
                     )
                     shot_idx = [0]
@@ -3522,25 +3597,11 @@ class Workbench:
                     if runtime == 'configured' and phase in ('chat', 'group', 'work', 'handoff', 'revision'):
                         role = replace(
                             role,
-                            stream_reply=lambda chunk: self.append_output(run_id, role_id, 'reply', chunk),
+                            stream_reply=stream_reply,
                             stream_thought=emit_thought,
                         )
                     if runtime == 'configured' and phase == 'conversation':
-                        prefix = ''
-                        plain_text = False
-
-                        def stream(chunk):
-                            nonlocal prefix, plain_text
-                            if plain_text:
-                                self.append_output(run_id, role_id, 'reply', chunk)
-                                return
-                            prefix = (prefix + chunk)[:16000]
-                            first = prefix.lstrip()[:1]
-                            if first and first not in ('{', chr(96)):
-                                plain_text = True
-                                self.append_output(run_id, role_id, 'reply', prefix)
-                                prefix = ''
-                        role = replace(role, stream_reply=stream, stream_thought=emit_thought)
+                        role = replace(role, stream_reply=scb, stream_thought=emit_thought)
                     reply = measured(role, phase, messages, local, runtime)
                     if self.host_kind == 'server' and isinstance(reply, str):
                         defer_obj = object_from_text(reply)
@@ -3991,9 +4052,9 @@ class Workbench:
         replies = []
         needs_verification = False
         for role in roles:
-            context = '\n\n'.join(replies)
+            context = _group_context(replies)
             try:
-                reply = ask(role, 'group', f'{prompt}\n\n本轮已有发言：\n{context[:12000]}' if replies else prompt,
+                reply = ask(role, 'group', f'{prompt}\n\n本轮已有发言：\n{context}' if replies else prompt,
                             history)
                 replies.append(f'## {self.roles[role].name}\n\n{reply}')
             except VerificationRequired:

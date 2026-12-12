@@ -12,7 +12,8 @@ namespace AgyWorkbench;
 
 public static class StarryDialogChrome
 {
-    public static (Border RootCard, StackPanel Body) WrapWindow(Window win, string title, double width, double maxHeight)
+    // Shared surface for dialogs that need their own scrolling content and fixed controls.
+    internal static Border WrapSurface(Window win, string title, double width, UIElement content)
     {
         win.Title = title;
         win.Width = width;
@@ -67,7 +68,20 @@ public static class StarryDialogChrome
             }
         };
 
+        outerGrid.Children.Add(content);
+        card.Child = outerGrid;
+        var hostGrid = new Grid();
+        hostGrid.Children.Add(shadowLayer);
+        hostGrid.Children.Add(card);
+        win.Content = hostGrid;
+        win.Loaded += (_, _) => UiMotion.PopOpen(hostGrid);
+        return card;
+    }
+
+    public static (Border RootCard, StackPanel Body) WrapWindow(Window win, string title, double width, double maxHeight)
+    {
         var dock = new DockPanel { Margin = new Thickness(20, 16, 20, 18) };
+        var card = WrapSurface(win, title, width, dock);
         var head = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 12), Background = Brushes.Transparent };
         head.MouseLeftButtonDown += (_, e) => { if (e.LeftButton == System.Windows.Input.MouseButtonState.Pressed) win.DragMove(); };
 
@@ -108,13 +122,6 @@ public static class StarryDialogChrome
         };
         UiMotion.AttachSmoothScroll(scroll);
         dock.Children.Add(scroll);
-        outerGrid.Children.Add(dock);
-        card.Child = outerGrid;
-        var hostGrid = new Grid();
-        hostGrid.Children.Add(shadowLayer);
-        hostGrid.Children.Add(card);
-        win.Content = hostGrid;
-        win.Loaded += (_, _) => UiMotion.PopOpen(hostGrid);
         return (card, body);
     }
 
@@ -344,14 +351,6 @@ public sealed class RelayAndTabletDialog : Window
         };
         var tokDock = new DockPanel();
         var copyTokBtn = UiTheme.CreatePillButton("复制令牌");
-        copyTokBtn.Click += (_, _) =>
-        {
-            if (!string.IsNullOrEmpty(_tabletTokenCode.Text))
-            {
-                Clipboard.SetText(_tabletTokenCode.Text);
-                copyTokBtn.Content = "已复制";
-            }
-        };
         DockPanel.SetDock(copyTokBtn, Dock.Right);
         _tabletTokenCode = new TextBlock
         {
@@ -361,6 +360,14 @@ public sealed class RelayAndTabletDialog : Window
             VerticalAlignment = VerticalAlignment.Center,
             TextTrimming = TextTrimming.CharacterEllipsis,
             Margin = new Thickness(0, 0, 8, 0),
+        };
+        copyTokBtn.Click += (_, _) =>
+        {
+            if (!string.IsNullOrEmpty(_tabletTokenCode.Text))
+            {
+                Clipboard.SetText(_tabletTokenCode.Text);
+                copyTokBtn.Content = "已复制";
+            }
         };
         var tokLeft = new StackPanel();
         tokLeft.Children.Add(new TextBlock { Text = "平板直连令牌（已配对平板会自动下发，也可手动粘贴）：", FontSize = 11, Foreground = UiTheme.InkSecondary });
@@ -411,14 +418,6 @@ public sealed class RelayAndTabletDialog : Window
         _fetchRelayModelsBtn.Click += async (_, _) => await FetchRelayModelsAsync();
         DockPanel.SetDock(_fetchRelayModelsBtn, Dock.Right);
         _modelCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5) };
-        _modelCombo.SelectionChanged += (_, _) =>
-        {
-            if (_syncingRelayModel) return;
-            if (_modelCombo.SelectedItem is ComboBoxItem item && item.Tag is string mid && !string.IsNullOrEmpty(mid))
-            {
-                _modelInput.Text = mid;
-            }
-        };
         mDock.Children.Add(_fetchRelayModelsBtn);
         mDock.Children.Add(_modelCombo);
         mCol.Children.Add(mDock);
@@ -433,6 +432,14 @@ public sealed class RelayAndTabletDialog : Window
 
         ms.Children.Add(StarryDialogChrome.Label("当前模型型号（跟随上方选择，也可手动输入）"));
         _modelInput = UiTheme.CreateInputBox();
+        _modelCombo.SelectionChanged += (_, _) =>
+        {
+            if (_syncingRelayModel) return;
+            if (_modelCombo.SelectedItem is ComboBoxItem item && item.Tag is string mid && !string.IsNullOrEmpty(mid))
+            {
+                _modelInput.Text = mid;
+            }
+        };
         ms.Children.Add(_modelInput);
 
         ms.Children.Add(StarryDialogChrome.Label("官方 API 基础地址（选厂商已自动对齐）"));

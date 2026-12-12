@@ -10,11 +10,23 @@
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
-[下载最新 Release (v0.2.4)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) · [v0.2.3](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.3) · [v0.2.2](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.2) · [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0)
+[Windows v0.2.5](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [版本记录](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
 
 ![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
 
-## v0.2.4 新特性：2026 极简视觉全站统一 × 双脑低延迟语音 × 现代「Bot 的电脑」分屏工作站
+## v0.2.5 · 批量处理与会话切换
+
+拖入一个文件夹，选择「提取要点」，就能逐份整理资料。想换成自己的提示词，点「编辑要求」。并发数量和文件名筛选放在「更多设置」里。
+
+- 打开一页 30 轮对话只需一次本地消息请求。长回复结束后，界面会更快显示剩余文字。
+- 每个会话单独保留未发送的文字和附件。切换 Bot 时，刚选中的文件会留在原会话。
+- 群聊里，发言很长的 Bot 会给其他成员留出上下文空间。原始聊天记录保持完整。
+
+![批量处理窗口](docs/screenshots/09-batch-mapreduce.png)
+
+[浅色界面](docs/screenshots/17-batch-light.png) · [发布说明](docs/releases/v0.2.5.md)
+
+### v0.2.4 回顾
 
 - **全站 UI「减法高定」与深浅双模统一度量衡**：
   - 彻底收敛旧版暗绿/暗蓝杂色底框与杂乱彩底胶囊，全站 10 个核心窗口（主工作台、星穹中枢、设置中心、插件/MCP、记忆本、顶部 Toast 通知、待发队列、语音录音栏、勾选框与滚动条）统一为纯中性黑白高反差体系，语义色严格克制于 `5.5px` 指示圆点；浅色模式升级为纯净雪白画布，零黑框残留。
@@ -74,7 +86,7 @@
 
 ### 1. 下载安装包
 
-前往 [GitHub Releases](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest) 下载最新 Windows 独立版 EXE（或 Android APK）。
+下载 [Windows x64 独立版](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5)。本次只发布 Windows 程序，Android 用户仍可从 [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) 获取 APK。
 
 Windows 10/11 x64 用户下载独立版 EXE，双击打开，跟着首次「新手引导」选择本机引擎或填入 API Key 即可开始聊天。包内已嵌入 Python 引擎与 .NET 8 桌面运行时，无需额外装环境。Android 8 及以上用户安装 APK 后，与电脑配对即可使用。
 
@@ -90,7 +102,7 @@ cd starbot
 
 ### 3. 自行编译原生客户端
 
-Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.4-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.5-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
 python -m pip install pyinstaller cryptography
@@ -122,7 +134,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Bac
 ## 核心特性一览
 
 ### 1. 100X 极速吞吐引擎：32 路子代理池 × 批量百路 Map-Reduce × 零延迟底座
-- **批量百路 Map-Reduce 工作台（一次吞几十上百份文件 / 网页 / 清单）**：支持直接拖放整个文件夹或几十份 PDF/Word/Excel/代码文件、批量粘贴多达 100 个网页 URL 或 CSV 清单行；以 **4~32 路 `deepseek-v4.1-flash` 真并发** 执行 Map（含 429 自动指数退避重试与 SSRF 防护），完成后由旗舰主脑 Reduce 生成横向对比报告，一键导出 **Excel CSV（UTF-8 BOM）/ Markdown / JSON**。
+- **批量处理** 支持文件、文件夹、网页链接和逐行清单。每批最多 100 项，默认同时处理 16 项，可选 4、8、16、24 或 32 项。完成后可生成汇总报告，并导出 CSV、Markdown 或 JSON。
 - **底层全链路零阻塞提速**：单轮多个只读/搜索/RAG 工具自动 `ThreadPoolExecutor` 真并行 + 会话/批次共享零毫秒缓存；外部 Stdio MCP 升级为**常驻温热进程池**（后续调用从 `3500ms → 15ms`）；全局任务并发槽扩至 8 路。
 - **智能极速分流（Auto-Router）**：底部栏一键开启「⚡ 分流」，轻量问答/翻译自动秒切 `dsv4.1` 直出，复杂工程/重构保留旗舰大脑，每条极速回复附带 **「🧠 用旗舰重答」** 一键升档。
 - **`Ctrl+K` 极速指令面板 & 多角色串联流水线 & 自愈验证闭环**：任意界面按 `Ctrl+K` 模糊呼出 **剪贴板闪电处理**（秒译/秒解报错/总结并一键回写）、4 套内置 **多角色串联流水线**（调研→拆解→报告 / 拆解→实施→审查等），以及改完代码自动跑单测、失败自动读报错修复至绿灯的 **自动验证自愈闭环（Auto-Verify Loop）**。
@@ -195,9 +207,9 @@ flowchart TD
 
 > 以下全部截图均在空白隔离测试目录中采集，不包含任何个人数据、真实路径或凭据信息。
 
-| Agent 主工作台（三栏原生星空界面） | 批量百路 Map-Reduce 流水线工作台（最高 32 路） |
+| Agent 主工作台（三栏原生星空界面） | 批量处理（最多同时处理 32 项） |
 | :---: | :---: |
-| ![Agent 主工作台](docs/screenshots/01-agent-workspace.png) | ![批量百路 Map-Reduce 工作台](docs/screenshots/09-batch-mapreduce.png) |
+| ![Agent 主工作台](docs/screenshots/01-agent-workspace.png) | ![批量处理](docs/screenshots/09-batch-mapreduce.png) |
 
 | `Ctrl+K` 极速指令与流水线面板 | 强模型 × `deepseek-v4.1-flash` 高并发子代理池 |
 | :---: | :---: |

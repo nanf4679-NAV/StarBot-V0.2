@@ -727,6 +727,11 @@ public sealed class App : Application
             case "draft":
                 win.SetDraftTextForTest(cmd["text"]?.GetValue<string>() ?? "");
                 break;
+            case "open_rooms_fast":
+                // Dispatch in click order on the UI thread, without waiting between clicks.
+                if (cmd["rooms"] is JsonArray rooms)
+                    await Task.WhenAll(rooms.Select(r => win.OpenConversationAsync(r!.GetValue<string>())));
+                break;
             case "open_room":
                 await win.OpenConversationAsync(cmd["room"]?.GetValue<string>() ?? "role:lead", cmd["session"]?.GetValue<string>());
                 break;
@@ -773,6 +778,9 @@ public sealed class App : Application
                 break;
             case "set_search":
                 await win.SetSearchForTestAsync(cmd["query"]?.GetValue<string>() ?? "");
+                break;
+            case "select_directory":
+                win.SelectDirectory(cmd["groups"]?.GetValue<bool>() == true ? "groups" : "private");
                 break;
             case "stream_reset_counters":
                 win.ResetStreamCountersForTest();
@@ -1396,7 +1404,7 @@ public sealed class App : Application
             case "open_avatar_customizer":
             {
                 string rid = cmd["role"]?.GetValue<string>() ?? "lead";
-                win.Dispatcher.BeginInvoke(new Action(() => win.OpenAvatarCustomizer(rid)), System.Windows.Threading.DispatcherPriority.Background);
+                _ = win.Dispatcher.BeginInvoke(new Action(() => win.OpenAvatarCustomizer(rid)), System.Windows.Threading.DispatcherPriority.Background);
                 break;
             }
             case "show_ripple":
@@ -1556,6 +1564,7 @@ public sealed class App : Application
             ["shell_mode"] = win.ShellMode,
             ["view"] = win.CurrentView,
             ["draft"] = win.GetDraftTextForTest(),
+            ["attachment_count"] = win.PendingAttachmentCountForTest,
             ["pet_mood"] = win.Pet.CurrentMood,
             ["pet_status"] = win.Pet.CurrentStatusText,
             ["voice_active"] = win.VoiceEngine.IsCallActive,
@@ -1565,6 +1574,9 @@ public sealed class App : Application
             ["voice_status"] = win.VoiceEngine.StatusMessage,
             ["engine_port"] = win.Engine.Port,
             ["engine_token"] = win.Engine.Token,
+            ["sidebar_renders"] = win.SidebarRendersForTest,
+            ["directory_slider_x"] = win.DirectorySliderX,
+            ["motion_enabled"] = SystemParameters.ClientAreaAnimation,
             ["full_rebuilds"] = win.FullMessageRebuildCountForTest,
             ["inplace_updates"] = win.InPlaceStreamUpdateCountForTest,
             ["typewriter_ticks"] = win.TypewriterTickAdvanceCountForTest,

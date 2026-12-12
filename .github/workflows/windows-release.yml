@@ -1,0 +1,66 @@
+name: Release StarBot v0.2.5 for Windows
+
+on:
+  push:
+    tags: ['v0.2.5']
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.11'
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          dotnet-version: '8.0.x'
+      - name: Install build dependencies
+        run: python -m pip install --only-binary=":all:" pyinstaller cryptography
+      - name: Test conversation and streaming behavior
+        run: python -B -m unittest discover -s tests -p test_desktop_performance.py -v
+      - name: Build the standalone application
+        shell: pwsh
+        run: |
+          '{"sdk":{"version":"8.0.100","rollForward":"latestFeature"}}' | Set-Content global.json -Encoding utf8
+          ./build-desktop.ps1 -PythonExe (Get-Command python.exe).Source -NoShortcut
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          $file = Get-Item -LiteralPath 'dist/StarBot-v0.2.5-win-x64-standalone.exe'
+          if ($file.Length -lt 50MB) { throw 'The self-contained executable is unexpectedly small.' }
+          if ($file.VersionInfo.ProductVersion -notlike '0.2.5*') { throw 'Version mismatch.' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: starbot-windows
+          path: |
+            dist/StarBot-v0.2.5-win-x64-standalone.exe
+            docs/releases/v0.2.5.md
+          if-no-files-found: error
+          retention-days: 3
+
+  publish:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: starbot-windows
+      - name: Publish the tagged release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        working-directory: dist
+        run: |
+          file=StarBot-v0.2.5-win-x64-standalone.exe
+          sha256sum "$file" > SHA256SUMS.txt
+          gh release create v0.2.5 "$file" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag \
+            --title '星穹小伴 StarBot v0.2.5 · 批量处理与会话切换' \
+            --notes-file ../docs/releases/v0.2.5.md

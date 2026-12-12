@@ -851,12 +851,6 @@ public sealed class CloudPcWorkstationView : Grid
         _cmdModeBtn.Height = 30;
         _cmdModeBtn.Padding = new Thickness(0);
         _cmdModeBtn.Margin = new Thickness(0, 0, 6, 0);
-        _cmdModeBtn.Click += (_, _) =>
-        {
-            _isUrlCommandMode = !_isUrlCommandMode;
-            SyncCommandModeUi();
-            _commandInput.Focus();
-        };
         DockPanel.SetDock(_cmdModeBtn, Dock.Left);
         capDock.Children.Add(_cmdModeBtn);
 
@@ -893,6 +887,12 @@ public sealed class CloudPcWorkstationView : Grid
             VerticalAlignment = VerticalAlignment.Center,
             VerticalContentAlignment = VerticalAlignment.Center,
             Padding = new Thickness(2, 0, 2, 0),
+        };
+        _cmdModeBtn.Click += (_, _) =>
+        {
+            _isUrlCommandMode = !_isUrlCommandMode;
+            SyncCommandModeUi();
+            _commandInput.Focus();
         };
         _commandPlaceholder = new TextBlock
         {

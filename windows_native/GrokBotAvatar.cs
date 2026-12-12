@@ -120,6 +120,7 @@ public static class GrokBotGazeHub
                 continue;
             }
             if (!av.IsVisible || av.ActualWidth < 2 || av.ActualHeight < 2) continue;
+            if (!immediate && !av.InViewport()) continue;
 
             if (_forcedVector.HasValue)
             {
@@ -427,7 +428,7 @@ public sealed class AvatarControl : Border
     private double _curBodyNx;
     private double _curBodyNy;
     private bool _typingActive;
-    private double _typingPhase;
+    private double _caretTarget;
     private long _nextBlinkMs;
     private long _blinkStartMs;
     private bool _blinking;
@@ -440,8 +441,11 @@ public sealed class AvatarControl : Border
     /// <summary>
     /// 打字联动专注态：用户输入时主舞台小伴柔和俯视输入区并随输入微幅扫视，停笔后丝滑回归鼠标追踪。
     /// </summary>
+    public void LookAtCaret(double fraction) => _caretTarget = Math.Clamp(fraction * 1.64 - .82, -.82, .82);
+
     public void SetTypingActive(bool active)
     {
+        if (!SystemParameters.ClientAreaAnimation) return;
         if (_typingActive == active) return;
         _typingActive = active;
         if (active)
@@ -496,7 +500,12 @@ public sealed class AvatarControl : Border
 
         Loaded += (_, _) =>
         {
-            GrokBotGazeHub.Register(this);
+            _window = Window.GetWindow(this);
+            for (DependencyObject? v = VisualTreeHelper.GetParent(this); v != null; v = VisualTreeHelper.GetParent(v))
+            {
+                if (v is ScrollViewer scroll) { _viewport = scroll; break; }
+            }
+            if (IsVisible && SystemParameters.ClientAreaAnimation) GrokBotGazeHub.Register(this);
             if (_themeHandler == null)
             {
                 _themeHandler = light => Dispatcher.Invoke(() => ApplyAvatarTheme(light));
@@ -509,9 +518,17 @@ public sealed class AvatarControl : Border
             }
             RefreshFromStore();
         };
+        IsVisibleChanged += (_, _) =>
+        {
+            if (!IsLoaded) return;
+            if (IsVisible && SystemParameters.ClientAreaAnimation) GrokBotGazeHub.Register(this);
+            else GrokBotGazeHub.Unregister(this);
+        };
         Unloaded += (_, _) =>
         {
             GrokBotGazeHub.Unregister(this);
+            _viewport = null;
+            _window = null;
             if (_themeHandler != null)
             {
                 UiTheme.ThemeChanged -= _themeHandler;
@@ -868,12 +885,22 @@ public sealed class AvatarControl : Border
         }
     }
 
+    private ScrollViewer? _viewport;
+    private Window? _window;
+
+    internal bool InViewport()
+    {
+        if (_window?.WindowState == WindowState.Minimized) return false;
+        if (_viewport == null || !_viewport.IsAncestorOf(this)) return true;
+        var p = TranslatePoint(new Point(0, 0), _viewport);
+        return p.Y < _viewport.ActualHeight && p.Y > -ActualHeight;
+    }
+
     internal void StepFrame(double targetNx, double targetNy, double dt, double nowSec, long nowMs, bool immediate)
     {
         if (_typingActive && !immediate)
         {
-            _typingPhase += dt * 4.8;
-            targetNx = Math.Sin(_typingPhase) * 0.42;
+            targetNx = _caretTarget;
             targetNy = 0.68;
         }
 
