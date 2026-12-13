@@ -10,11 +10,23 @@
 
 Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
 
-[Windows v0.2.5](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [All tags](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
+[Windows v0.2.5.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [All tags](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
 
 ![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
 
-## v0.2.5 · Batch processing and faster chat navigation
+## v0.2.5.1 · Settings, search and group mentions
+
+Press `Ctrl+,` to open Settings. General puts the theme, tray behavior and shortcuts together. Use `Ctrl+F` to find a setting by name.
+
+- Subscriptions & Models now separates local CLIs from API providers. Expand Codex, Claude Code, DeepSeek Harness or Antigravity for setup options.
+- Press `Ctrl+K` to find messages, groups, assistants and commands. Jump back to the latest message when you're done reading.
+- Use `@` to pick several assistants in a group chat. Your selection stays with the draft when you switch conversations.
+
+![General settings](docs/screenshots/18-settings.png)
+
+[Light theme](docs/screenshots/19-settings-light.png) · [Local CLIs](docs/screenshots/12-subscriptions-import.png) · [Group mentions](docs/screenshots/20-group-mentions.png) · [Release notes in Chinese](docs/releases/v0.2.5.1.md)
+
+### v0.2.5 · Batch processing and faster chat navigation
 
 Drop a folder into the batch window and choose a task. Edit the instructions when you need a custom prompt. File filters and concurrency controls live under More settings.
 
@@ -60,7 +72,7 @@ Drop a folder into the batch window and choose a task. Edit the instructions whe
   - Added native **`DeepSeek Harness`** (`deepseek_harness`) adapter with auto-detection for both local DSH service and CLI — ideal zero-API-key onboarding path (new DSH accounts include starter trial credits).
   - Joins existing native **`OpenAI Codex`** and **`Antigravity ACP`** engines.
 - **Optional Policy Hook & Ecosystem Sync (`--keep-provider` by Design)**:
-  - Settings → Subscriptions & Models now includes a **Native Coding Engines & Safety Hooks** panel with official download links, one-click install command copy, one-click sync for StarBot global rules, long-term memories, custom skills, Codex MCP, and Claude Code `PreToolUse` safety hooks — plus clean one-click rollback that never touches your subscriptions or API keys.
+  - Expand a tool in Settings → Subscriptions & Models → Local CLI for official download links, one-click install command copy, one-click sync for StarBot global rules, long-term memories, custom skills, Codex MCP, and Claude Code `PreToolUse` safety hooks — plus clean one-click rollback that never touches your subscriptions or API keys.
 - **4-Step Zero-Friction Onboarding Ladder**: DeepSeek Harness starter credits → [SiliconFlow](https://cloud.siliconflow.cn/i/DeG8SDq5) (*author referral link — both sides receive official free credits, completely optional*) & free API portals → Native Claude Code / Codex subscriptions → Optional 24/7 Cloud PC.
 
 ### Earlier in v0.2.1
@@ -76,7 +88,7 @@ Drop a folder into the batch window and choose a task. Edit the instructions whe
 
 ### 1. Download the app
 
-Download the [standalone Windows x64 app](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5). The Android APK is available from [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0).
+Download the [standalone Windows x64 app](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1). The Android APK is available from [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0).
 
 On Windows 10/11 x64, run the standalone EXE. It bundles Python and the .NET 8 desktop runtime. Follow the 1-minute Onboarding Wizard on first launch to connect a local engine or API key and start chatting. On Android 8 or later, install the APK and pair it with your PC.
 
@@ -92,7 +104,7 @@ cd starbot
 
 ### 3. Build the native clients
 
-For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.5-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
+For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.5.1-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
 
 ```powershell
 python -m pip install pyinstaller cryptography

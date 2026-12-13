@@ -3,13 +3,14 @@ using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
-using System.Windows.Shapes;
 using Microsoft.Win32;
 using IoPath = System.IO.Path;
 using ShapesPath = System.Windows.Shapes.Path;
@@ -18,7 +19,7 @@ namespace AgyWorkbench;
 
 /// <summary>
 /// 纯原生 Win32 系统托盘常驻 + 全局热键（Alt+Space / Ctrl+Shift+Space 回退）+ 开机自启管理。
-/// 零 WinForms 依赖，右键菜单使用星穹暗色 WPF 样式。
+/// 零 WinForms 依赖，右键菜单跟随应用主题。
 /// </summary>
 public sealed class TrayAndHotkeyService : IDisposable
 {
@@ -59,6 +60,16 @@ public sealed class TrayAndHotkeyService : IDisposable
     private StarryTrayPopupWindow? _trayPopup;
 
     public bool MinimizeToTray { get; private set; } = true;
+    public bool ShowDescriptions { get; private set; }
+    public bool ShowFollowups { get; private set; }
+
+    public void SetDisplayPreferences(bool descriptions, bool followups)
+    {
+        ShowDescriptions = descriptions;
+        ShowFollowups = followups;
+        SavePrefs();
+    }
+
     public bool GlobalHotkeyEnabled { get; private set; } = true;
     public string ActiveHotkeyLabel { get; private set; } = "";
     public bool AllowRealClose { get; set; }
@@ -66,7 +77,7 @@ public sealed class TrayAndHotkeyService : IDisposable
     public event Action? OpenMainRequested;
     public event Action? ToggleQuickWakeRequested;
     public event Action? OpenVoiceRequested;
-    public event Action? OpenPetRequested;
+    public event Action<string>? OpenModeRequested;
     public event Action? ExitRequested;
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
@@ -198,11 +209,11 @@ public sealed class TrayAndHotkeyService : IDisposable
     {
         if (!_trayAdded || _shownFirstHideBalloon || _hwndSource == null) return;
         _shownFirstHideBalloon = true;
-        string hk = string.IsNullOrEmpty(ActiveHotkeyLabel) ? "点右下角图标" : $"按 {ActiveHotkeyLabel} 或点托盘图标";
+        string hint = string.IsNullOrEmpty(ActiveHotkeyLabel) ? "点击托盘图标可重新打开窗口。" : $"点击托盘图标或按 {ActiveHotkeyLabel} 可重新打开窗口。";
         var nid = CreateBaseData(_hwndSource.Handle);
         nid.uFlags = NIF_INFO;
-        nid.szInfoTitle = "StarBot · 星穹小伴正在后台守护";
-        nid.szInfo = $"已收进右下角系统托盘，{hk}就能随时叫出小伴！";
+        nid.szInfoTitle = "星穹小伴已最小化到托盘";
+        nid.szInfo = hint;
         nid.dwInfoFlags = NIIF_INFO;
         Shell_NotifyIconW(NIM_MODIFY, ref nid);
     }
@@ -267,8 +278,8 @@ public sealed class TrayAndHotkeyService : IDisposable
         var nid = CreateBaseData(_hwndSource.Handle);
         nid.uFlags = NIF_TIP;
         nid.szTip = string.IsNullOrEmpty(ActiveHotkeyLabel)
-            ? "StarBot · 星穹小伴 · 左键打开，右键菜单"
-            : $"StarBot · 按 {ActiveHotkeyLabel} 随时唤起";
+            ? "星穹小伴"
+            : $"星穹小伴  ({ActiveHotkeyLabel})";
         Shell_NotifyIconW(NIM_MODIFY, ref nid);
     }
 
@@ -299,7 +310,7 @@ public sealed class TrayAndHotkeyService : IDisposable
             }
             else if (evt == WM_RBUTTONUP || evt == WM_CONTEXTMENU)
             {
-                ShowDarkTrayMenu(hwnd);
+                ShowTrayMenu(hwnd);
             }
             handled = true;
         }
@@ -310,12 +321,13 @@ public sealed class TrayAndHotkeyService : IDisposable
     {
         return new StarryTrayPopupWindow(
             hotkeyLabel: hotkeyOverride ?? ActiveHotkeyLabel,
+            isCompact: _owner is MainWindow { ShellMode: "compact" },
             minimizeToTray: MinimizeToTray,
             autoStart: IsAutoStartEnabled(),
-            onOpenMain: () => OpenMainRequested?.Invoke(),
-            onQuickWake: () => ToggleQuickWakeRequested?.Invoke(),
+            onOpenMain: () => OpenModeRequested?.Invoke("main"),
+            onCompact: () => OpenModeRequested?.Invoke("compact"),
             onVoice: () => OpenVoiceRequested?.Invoke(),
-            onPet: () => OpenPetRequested?.Invoke(),
+            onPet: () => OpenModeRequested?.Invoke("pet"),
             onToggleMinimizeToTray: val => SetMinimizeToTray(val),
             onToggleAutoStart: val => SetAutoStart(val),
             onExit: () =>
@@ -325,7 +337,7 @@ public sealed class TrayAndHotkeyService : IDisposable
             });
     }
 
-    private void ShowDarkTrayMenu(IntPtr hwnd)
+    private void ShowTrayMenu(IntPtr hwnd)
     {
         try
         {
@@ -355,6 +367,8 @@ public sealed class TrayAndHotkeyService : IDisposable
             var obj = JsonNode.Parse(File.ReadAllText(_prefsPath))?.AsObject();
             if (obj == null) return;
             if (obj["minimize_to_tray"] != null) MinimizeToTray = obj["minimize_to_tray"]!.GetValue<bool>();
+            ShowDescriptions = obj["sidebar_descriptions"]?.GetValue<bool>() ?? false;
+            ShowFollowups = obj["followup_chips"]?.GetValue<bool>() ?? false;
             if (obj["global_hotkey_enabled"] != null) GlobalHotkeyEnabled = obj["global_hotkey_enabled"]!.GetValue<bool>();
         }
         catch { }
@@ -367,6 +381,8 @@ public sealed class TrayAndHotkeyService : IDisposable
             Directory.CreateDirectory(IoPath.GetDirectoryName(_prefsPath)!);
             var obj = new JsonObject
             {
+                ["sidebar_descriptions"] = ShowDescriptions,
+                ["followup_chips"] = ShowFollowups,
                 ["minimize_to_tray"] = MinimizeToTray,
                 ["global_hotkey_enabled"] = GlobalHotkeyEnabled,
             };
@@ -407,27 +423,19 @@ public sealed class TrayAndHotkeyService : IDisposable
     }
 }
 
-/// <summary>
-/// 旗舰级原生 WPF 星穹空间玻璃托盘菜单弹窗（取代 Windows 默认白边右键菜单）。
-/// 支持高分屏精确锚定任务栏上方、矢量图标徽章、交互式星云拨动开关与丝滑入场动效。
-/// </summary>
+/// <summary>Keyboard and pointer access to the same seven tray commands.</summary>
 public sealed class StarryTrayPopupWindow : Window
 {
-    private readonly Border _card;
+    private readonly StackPanel _rows = new();
+    private readonly List<ButtonBase> _commands = new();
     private bool _closing;
 
     public StarryTrayPopupWindow(
-        string hotkeyLabel,
-        bool minimizeToTray,
-        bool autoStart,
-        Action onOpenMain,
-        Action onQuickWake,
-        Action onVoice,
-        Action onPet,
-        Action<bool> onToggleMinimizeToTray,
-        Func<bool, bool> onToggleAutoStart,
-        Action onExit)
+        string hotkeyLabel, bool isCompact, bool minimizeToTray, bool autoStart,
+        Action onOpenMain, Action onCompact, Action onVoice, Action onPet,
+        Action<bool> onToggleMinimizeToTray, Func<bool, bool> onToggleAutoStart, Action onExit)
     {
+        Title = "星穹小伴";
         WindowStyle = WindowStyle.None;
         AllowsTransparency = true;
         Background = Brushes.Transparent;
@@ -435,511 +443,211 @@ public sealed class StarryTrayPopupWindow : Window
         SizeToContent = SizeToContent.WidthAndHeight;
         ShowInTaskbar = false;
         Topmost = true;
-        ShowActivated = true;
         FontFamily = UiTheme.BodyFont;
+        UseLayoutRounding = true;
+        TextOptions.SetTextFormattingMode(this, TextFormattingMode.Display);
 
-        // 主题自适应托盘浮层（深邃纯黑 / 柔和纯白无缝跟随主窗主题）
-        var cardBg = UiTheme.PopupBg;
-        var rimBrush = UiTheme.PopupBorder;
-
-        _card = new Border
+        AddAction("打开主窗口", "panel", onOpenMain, isCompact ? "" : hotkeyLabel);
+        AddAction("小窗模式", "compact", onCompact, isCompact ? hotkeyLabel : "");
+        AddAction("语音通话", "phone", onVoice);
+        AddAction("悬浮小伴", "planet", onPet);
+        Divider();
+        AddOption("关闭时最小化到托盘", minimizeToTray, value =>
         {
-            Width = 288,
-            Margin = new Thickness(14),
-            Background = cardBg,
-            BorderBrush = rimBrush,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(14),
-            Padding = new Thickness(8, 9, 8, 8),
-            RenderTransformOrigin = new Point(0.5, 0.92),
-            RenderTransform = new TransformGroup
-            {
-                Children =
-                {
-                    new ScaleTransform(1, 1),
-                    new TranslateTransform(0, 0),
-                },
-            },
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 26,
-                ShadowDepth = 8,
-                Direction = 270,
-                Opacity = UiTheme.IsLightTheme ? 0.22 : 0.65,
-                Color = Color.FromRgb(0, 0, 0),
-            },
-        };
+            onToggleMinimizeToTray(value);
+            return true;
+        });
+        AddOption("开机自启", autoStart, onToggleAutoStart);
+        Divider();
+        AddAction("退出星穹小伴", "power", onExit);
 
-        var root = new StackPanel();
-
-        // 1. 顶部极简品牌状态栏
-        var header = new Border
+        KeyboardNavigation.SetTabNavigation(_rows, KeyboardNavigationMode.Cycle);
+        var shell = new Grid { MinWidth = 228, Margin = new Thickness(9) };
+        shell.Children.Add(new Border
         {
-            Background = UiTheme.CardSoft,
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(10, 8, 10, 8),
-            Margin = new Thickness(1, 0, 1, 6),
-        };
-        var headerDock = new DockPanel();
-
-        var crest = new Border
-        {
-            Width = 28,
-            Height = 28,
-            CornerRadius = new CornerRadius(8),
-            Background = UiTheme.CardWhite,
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 9, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = MakeVectorIcon("M8,1 L9.8,6.2 L15,8 L9.8,9.8 L8,15 L6.2,9.8 L1,8 L6.2,6.2 Z", UiTheme.InkPrimary, filled: true, size: 13),
-        };
-        DockPanel.SetDock(crest, Dock.Left);
-        headerDock.Children.Add(crest);
-
-        var statusPill = new Border
-        {
-            Background = UiTheme.EmeraldSoft,
-            BorderBrush = UiTheme.EmeraldCardBorder,
+            Background = UiTheme.PopupBg,
+            BorderBrush = UiTheme.PopupBorder,
             BorderThickness = new Thickness(1),
             CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(7, 2.5, 7, 2.5),
-            VerticalAlignment = VerticalAlignment.Center,
-        };
-        var statusRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        statusRow.Children.Add(new Ellipse
-        {
-            Width = 6,
-            Height = 6,
-            Fill = UiTheme.Emerald,
-            Margin = new Thickness(0, 0, 5, 0),
-            VerticalAlignment = VerticalAlignment.Center,
+            Effect = new DropShadowEffect
+            {
+                BlurRadius = 11, ShadowDepth = 2, Direction = 270,
+                Opacity = UiTheme.IsLightTheme ? .15 : .32,
+            },
         });
-        statusRow.Children.Add(new TextBlock
-        {
-            Text = "运行中",
-            FontSize = 10.6,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.Emerald,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        statusPill.Child = statusRow;
-        DockPanel.SetDock(statusPill, Dock.Right);
-        headerDock.Children.Add(statusPill);
+        _rows.Margin = new Thickness(6);
+        shell.Children.Add(_rows);
+        Content = shell;
 
-        var brandStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
-        brandStack.Children.Add(new TextBlock
+        Deactivated += (_, _) => Dismiss();
+        Closing += (_, _) => _closing = true;
+        PreviewKeyDown += Navigate;
+        if (SystemParameters.ClientAreaAnimation)
+            Loaded += (_, _) => shell.BeginAnimation(OpacityProperty,
+                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(85)) { FillBehavior = FillBehavior.Stop });
+    }
+
+    private static FrameworkElement RowIcon(string name)
+    {
+        string? data = name switch
         {
-            Text = "StarBot",
-            FontSize = 13.4,
-            FontWeight = FontWeights.SemiBold,
+            "compact" => "M1.5 10.5 V3.5 Q1.5 2 3 2 H13 Q14.5 2 14.5 3.5 V5 M6 7 H14.5 V14 H6 Z",
+            "power" => "M8 1.5 V7.5 M4.5 3.8 A5.9 5.9 0 1 0 11.5 3.8",
+            _ => null
+        };
+        if (data == null) return UiTheme.CreateVectorIcon(name, UiTheme.InkSecondary, 14);
+        return new ShapesPath
+        {
+            Data = Geometry.Parse(data), Width = 16, Height = 16,
+            Stroke = UiTheme.InkSecondary, StrokeThickness = 1.35,
+            StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+            StrokeLineJoin = PenLineJoin.Round,
+        };
+    }
+
+    private void AddRow(ButtonBase control, string title, FrameworkElement icon, string shortcut = "")
+    {
+        var row = new DockPanel { Margin = new Thickness(10, 0, 10, 0) };
+        row.Children.Add(new Grid { Width = 16, Margin = new Thickness(0, 0, 11, 0), Children = { icon } });
+        if (!string.IsNullOrWhiteSpace(shortcut))
+        {
+            var hint = new TextBlock
+            {
+                Text = shortcut, Foreground = UiTheme.InkSecondary, FontSize = 12,
+                Margin = new Thickness(18, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center,
+            };
+            DockPanel.SetDock(hint, Dock.Right);
+            row.Children.Add(hint);
+            AutomationProperties.SetAcceleratorKey(control, shortcut);
+        }
+        row.Children.Add(new TextBlock
+        {
+            Text = title, VerticalAlignment = VerticalAlignment.Center, FontSize = 13,
             Foreground = UiTheme.InkPrimary,
         });
-        brandStack.Children.Add(new TextBlock
+        control.Content = row;
+        control.MinHeight = 34;
+        control.FocusVisualStyle = null;
+        control.Template = RowTemplate;
+        AutomationProperties.SetName(control, title);
+        _rows.Children.Add(control);
+        _commands.Add(control);
+    }
+
+    // Override both the button and checkbox chrome, retaining native activation and accessibility.
+    private static readonly ControlTemplate RowTemplate = MakeTemplate();
+
+    private static ControlTemplate MakeTemplate()
+    {
+        var surface = new FrameworkElementFactory(typeof(Border), "surface");
+        surface.SetValue(Border.BackgroundProperty, Brushes.Transparent);
+        surface.SetValue(Border.CornerRadiusProperty, new CornerRadius(5));
+        surface.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        surface.AppendChild(new FrameworkElementFactory(typeof(ContentPresenter)));
+        var template = new ControlTemplate(typeof(ButtonBase)) { VisualTree = surface };
+        foreach (var flag in new[] { IsMouseOverProperty, IsKeyboardFocusedProperty, ButtonBase.IsPressedProperty })
         {
-            Text = "星穹小伴 · 后台守护",
-            FontSize = 10.6,
-            Foreground = UiTheme.InkMuted,
-            Margin = new Thickness(0, 1, 0, 0),
-        });
-        headerDock.Children.Add(brandStack);
-        header.Child = headerDock;
-        root.Children.Add(header);
+            var trigger = new Trigger { Property = flag, Value = true };
+            trigger.Setters.Add(new Setter(Border.BackgroundProperty,
+                UiTheme.Dyn(flag == ButtonBase.IsPressedProperty ? "UiTheme.LineStrong" : "UiTheme.CardHover"), "surface"));
+            if (flag == IsKeyboardFocusedProperty)
+                trigger.Setters.Add(new Setter(Border.BorderBrushProperty, UiTheme.Dyn("UiTheme.InkMuted"), "surface"));
+            template.Triggers.Add(trigger);
+        }
+        return template;
+    }
 
-        var neutralTile = UiTheme.CardSoft;
-        var neutralIcon = UiTheme.InkSecondary;
-
-        // 2. 四项高频快捷操作（统一单色精密图标风格）
-        root.Children.Add(CreateActionRow(
-            title: "打开主工作台",
-            iconGeo: "M2,3.5 A1.5,1.5 0 0 1 3.5,2 L12.5,2 A1.5,1.5 0 0 1 14,3.5 L14,12.5 A1.5,1.5 0 0 1 12.5,14 L3.5,14 A1.5,1.5 0 0 1 2,12.5 Z M2,5.6 L14,5.6",
-            iconFilled: false,
-            iconTileBg: neutralTile,
-            iconBrush: neutralIcon,
-            titleBrush: UiTheme.InkPrimary,
-            badgeText: "",
-            isKeycap: false,
-            isDanger: false,
-            onClick: () => RunAndClose(onOpenMain)));
-
-        root.Children.Add(CreateActionRow(
-            title: "快速唤起小窗",
-            iconGeo: "M9.2,1 L3,9 L7.7,9 L6.6,15 L13,7 L8.3,7 Z",
-            iconFilled: true,
-            iconTileBg: neutralTile,
-            iconBrush: UiTheme.InkPrimary,
-            titleBrush: UiTheme.InkPrimary,
-            badgeText: string.IsNullOrWhiteSpace(hotkeyLabel) ? "Alt+Space" : hotkeyLabel,
-            isKeycap: true,
-            isDanger: false,
-            onClick: () => RunAndClose(onQuickWake)));
-
-        root.Children.Add(CreateActionRow(
-            title: "实时语音通话",
-            iconGeo: "M3.2,2.5 C2.7,2.5 2.3,2.9 2.3,3.5 C2.3,9.1 6.9,13.7 12.5,13.7 C13.1,13.7 13.5,13.3 13.5,12.8 L13.5,10.6 C13.5,10.1 13.1,9.7 12.6,9.7 L10.3,9.7 C9.9,9.7 9.6,9.9 9.4,10.2 L8.7,11.1 C7.1,10.3 5.7,8.9 4.9,7.3 L5.8,6.6 C6.1,6.4 6.3,6.1 6.3,5.7 L6.3,3.4 C6.3,2.9 5.9,2.5 5.4,2.5 Z",
-            iconFilled: false,
-            iconTileBg: neutralTile,
-            iconBrush: neutralIcon,
-            titleBrush: UiTheme.InkPrimary,
-            badgeText: "",
-            isKeycap: false,
-            isDanger: false,
-            onClick: () => RunAndClose(onVoice)));
-
-        root.Children.Add(CreateActionRow(
-            title: "极简悬浮胶囊",
-            iconGeo: "M8,4.2 A3.8,3.8 0 1 0 8,11.8 A3.8,3.8 0 1 0 8,4.2 Z M1.6,9.2 C4.2,11.1 11.8,7.1 14.4,6.4",
-            iconFilled: false,
-            iconTileBg: neutralTile,
-            iconBrush: neutralIcon,
-            titleBrush: UiTheme.InkPrimary,
-            badgeText: "",
-            isKeycap: false,
-            isDanger: false,
-            onClick: () => RunAndClose(onPet)));
-
-        root.Children.Add(CreateDivider());
-
-        // 3. 现代极简拨动开关
-        root.Children.Add(CreateToggleRow(
-            title: "关闭时收进托盘",
-            iconGeo: "M2.5,9.5 L2.5,12.5 A1,1 0 0 0 3.5,13.5 L12.5,13.5 A1,1 0 0 0 13.5,12.5 L13.5,9.5 M8,2.5 L8,9.8 M5.3,7.3 L8,10 L10.7,7.3",
-            initialValue: minimizeToTray,
-            onChanged: val =>
-            {
-                onToggleMinimizeToTray(val);
-                return val;
-            }));
-
-        root.Children.Add(CreateToggleRow(
-            title: "开机自动启动",
-            iconGeo: "M8,2 L12.5,7.2 L9.7,7.2 L9.7,13.5 L6.3,13.5 L6.3,7.2 L3.5,7.2 Z",
-            initialValue: autoStart,
-            onChanged: val => onToggleAutoStart(val) ? val : !val));
-
-        root.Children.Add(CreateDivider());
-
-        // 4. 底部柔和退出项
-        root.Children.Add(CreateActionRow(
-            title: "退出 StarBot",
-            iconGeo: "M8,2 L8,7.5 M4.6,4.2 A5.2,5.2 0 1 0 11.4,4.2",
-            iconFilled: false,
-            iconTileBg: UiTheme.DangerSoft,
-            iconBrush: UiTheme.DangerText,
-            titleBrush: UiTheme.DangerText,
-            badgeText: "",
-            isKeycap: false,
-            isDanger: true,
-            onClick: () => RunAndClose(onExit)));
-
-        _card.Child = root;
-        Content = _card;
-
-        Deactivated += (_, _) => SafeClose();
-        PreviewKeyDown += (_, e) =>
+    private void AddAction(string title, string icon, Action run, string shortcut = "")
+    {
+        var button = new Button();
+        button.Click += (_, _) =>
         {
-            if (e.Key == Key.Escape)
-            {
-                e.Handled = true;
-                SafeClose();
-            }
+            if (_closing) return;
+            Dismiss();
+            Dispatcher.BeginInvoke(run);
         };
-        Loaded += (_, _) => PlayEntrance();
+        AddRow(button, title, RowIcon(icon), shortcut);
+    }
+
+    private void AddOption(string title, bool initial, Func<bool, bool> save)
+    {
+        var toggle = new CheckBox { IsChecked = initial };
+        var tick = UiTheme.CreateVectorIcon("check", UiTheme.PrimaryBtnFg, 9);
+        var box = new Border
+        {
+            Width = 14, Height = 14, CornerRadius = new CornerRadius(3),
+            BorderThickness = new Thickness(1), Child = tick,
+        };
+        void Sync()
+        {
+            bool enabled = toggle.IsChecked == true;
+            tick.Visibility = enabled ? Visibility.Visible : Visibility.Hidden;
+            box.BorderBrush = enabled ? UiTheme.PrimaryBtnBg : UiTheme.InkMuted;
+            box.Background = enabled ? UiTheme.PrimaryBtnBg : Brushes.Transparent;
+        }
+        bool restoring = false;
+        void Changed(object sender, RoutedEventArgs e)
+        {
+            if (restoring) return;
+            bool value = toggle.IsChecked == true;
+            if (!save(value))
+            {
+                restoring = true;
+                toggle.IsChecked = !value;
+                restoring = false;
+            }
+            Sync();
+        }
+        toggle.Checked += Changed;
+        toggle.Unchecked += Changed;
+        Sync();
+        AddRow(toggle, title, box);
+    }
+
+    private void Divider() => _rows.Children.Add(new Border
+    {
+        Height = 1, Background = UiTheme.PopupBorder, Margin = new Thickness(7, 4, 7, 4),
+    });
+
+    private void Navigate(object sender, KeyEventArgs e)
+    {
+        int index = _commands.FindIndex(c => c.IsKeyboardFocused);
+        int last = _commands.Count - 1;
+        switch (e.Key)
+        {
+            case Key.Escape: Dismiss(); break;
+            case Key.Up: _commands[index <= 0 ? last : index - 1].Focus(); break;
+            case Key.Down: _commands[index >= last ? 0 : index + 1].Focus(); break;
+            case Key.Home: _commands[0].Focus(); break;
+            case Key.End: _commands[last].Focus(); break;
+            case Key.Enter when index >= 0 && _commands[index] is CheckBox toggle:
+                toggle.IsChecked = toggle.IsChecked != true;
+                break;
+            default: return;
+        }
+        e.Handled = true;
+    }
+
+    private void Dismiss()
+    {
+        if (_closing) return;
+        _closing = true;
+        Close();
     }
 
     public void ShowAtScreenPoint(int physicalX, int physicalY)
     {
-        // 先在屏幕外不可见预测量尺寸，再基于真实 DPI 与 WorkArea 精准落在托盘图标正上方
         Opacity = 0;
-        Left = -10000;
-        Top = -10000;
+        Left = Top = -10000;
         Show();
         UpdateLayout();
-
-        var source = PresentationSource.FromVisual(this);
-        double dpiX = source?.CompositionTarget?.TransformToDevice.M11 ?? 1.0;
-        double dpiY = source?.CompositionTarget?.TransformToDevice.M22 ?? 1.0;
-        double dipX = physicalX / dpiX;
-        double dipY = physicalY / dpiY;
-
-        double w = ActualWidth > 0 ? ActualWidth : 332;
-        double h = ActualHeight > 0 ? ActualHeight : 380;
+        var dpi = VisualTreeHelper.GetDpi(this);
+        double x = physicalX / dpi.DpiScaleX, y = physicalY / dpi.DpiScaleY;
         Rect work = SystemParameters.WorkArea;
-
-        // 右下角托盘优先向左上方展开，同时自动适配左/上/右侧任务栏
-        double targetLeft = dipX - w + 28;
-        double targetTop = dipY - h + 6;
-        if (targetTop < work.Top + 6) targetTop = dipY + 8;
-        if (targetLeft + w > work.Right - 4) targetLeft = work.Right - w - 4;
-        if (targetLeft < work.Left + 4) targetLeft = work.Left + 4;
-        if (targetTop + h > work.Bottom - 4) targetTop = work.Bottom - h - 4;
-        if (targetTop < work.Top + 4) targetTop = work.Top + 4;
-
-        Left = targetLeft;
-        Top = targetTop;
-        PlayEntrance();
-    }
-
-    private void PlayEntrance()
-    {
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        BeginAnimation(OpacityProperty, new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(150)) { EasingFunction = ease });
-        if (_card.RenderTransform is TransformGroup tg && tg.Children.Count >= 2)
-        {
-            if (tg.Children[0] is ScaleTransform st)
-            {
-                st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(0.95, 1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-                st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(0.95, 1.0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-            }
-            if (tg.Children[1] is TranslateTransform tt)
-            {
-                tt.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(8, 0, TimeSpan.FromMilliseconds(160)) { EasingFunction = ease });
-            }
-        }
-    }
-
-    private void RunAndClose(Action action)
-    {
-        SafeClose();
-        Dispatcher.BeginInvoke(action);
-    }
-
-    private void SafeClose()
-    {
-        if (_closing) return;
-        _closing = true;
-        try { Close(); } catch { }
-    }
-
-    private static UIElement MakeVectorIcon(string geometryData, Brush brush, bool filled, double size = 14)
-    {
-        var path = new ShapesPath
-        {
-            Data = Geometry.Parse(geometryData),
-            Stretch = Stretch.Uniform,
-            Width = size,
-            Height = size,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            VerticalAlignment = VerticalAlignment.Center,
-            SnapsToDevicePixels = false,
-        };
-        if (filled)
-        {
-            path.Fill = brush;
-        }
-        else
-        {
-            path.Stroke = brush;
-            path.StrokeThickness = 1.55;
-            path.StrokeStartLineCap = PenLineCap.Round;
-            path.StrokeEndLineCap = PenLineCap.Round;
-            path.StrokeLineJoin = PenLineJoin.Round;
-        }
-        return path;
-    }
-
-    private static Border CreateDivider()
-    {
-        return new Border
-        {
-            Height = 1,
-            Margin = new Thickness(6, 5, 6, 5),
-            Background = UiTheme.LineBorder,
-            SnapsToDevicePixels = true,
-        };
-    }
-
-    private Border CreateActionRow(
-        string title,
-        string iconGeo,
-        bool iconFilled,
-        Brush iconTileBg,
-        Brush iconBrush,
-        Brush titleBrush,
-        string badgeText,
-        bool isKeycap,
-        bool isDanger,
-        Action onClick)
-    {
-        var hoverBg = isDanger ? UiTheme.DangerSoft : UiTheme.CardHover;
-        var hoverRim = isDanger ? UiTheme.DangerCardBorder : UiTheme.LineBorder;
-
-        var row = new Border
-        {
-            Background = Brushes.Transparent,
-            BorderBrush = Brushes.Transparent,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(7, 6.5, 9, 6.5),
-            Margin = new Thickness(0, 1, 0, 1),
-            Cursor = Cursors.Hand,
-        };
-
-        var dock = new DockPanel { LastChildFill = true };
-
-        var iconTile = new Border
-        {
-            Width = 25,
-            Height = 25,
-            CornerRadius = new CornerRadius(7),
-            Background = iconTileBg,
-            BorderBrush = isDanger ? UiTheme.DangerCardBorder : UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 9, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = MakeVectorIcon(iconGeo, iconBrush, iconFilled, size: 12.5),
-        };
-        DockPanel.SetDock(iconTile, Dock.Left);
-        dock.Children.Add(iconTile);
-
-        if (!string.IsNullOrEmpty(badgeText))
-        {
-            UIElement rightBadge = isKeycap
-                ? new Border
-                {
-                    Background = UiTheme.CardSoft,
-                    BorderBrush = UiTheme.LineBorder,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(5),
-                    Padding = new Thickness(6, 1.5, 6, 1.5),
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 0, 0),
-                    Child = new TextBlock
-                    {
-                        Text = badgeText,
-                        FontFamily = UiTheme.MonoFont,
-                        FontSize = 10,
-                        Foreground = UiTheme.InkSecondary,
-                    },
-                }
-                : new TextBlock
-                {
-                    Text = badgeText,
-                    FontSize = 11,
-                    Foreground = UiTheme.InkMuted,
-                    VerticalAlignment = VerticalAlignment.Center,
-                    Margin = new Thickness(8, 0, 0, 0),
-                };
-            DockPanel.SetDock(rightBadge, Dock.Right);
-            dock.Children.Add(rightBadge);
-        }
-
-        dock.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 12.6,
-            FontWeight = FontWeights.Normal,
-            Foreground = titleBrush,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-
-        row.Child = dock;
-        row.MouseEnter += (_, _) =>
-        {
-            row.Background = hoverBg;
-            row.BorderBrush = hoverRim;
-        };
-        row.MouseLeave += (_, _) =>
-        {
-            row.Background = Brushes.Transparent;
-            row.BorderBrush = Brushes.Transparent;
-        };
-        row.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            onClick();
-        };
-        return row;
-    }
-
-    private Border CreateToggleRow(string title, string iconGeo, bool initialValue, Func<bool, bool> onChanged)
-    {
-        bool state = initialValue;
-        var row = new Border
-        {
-            Background = Brushes.Transparent,
-            BorderBrush = Brushes.Transparent,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(9),
-            Padding = new Thickness(7, 6.5, 9, 6.5),
-            Margin = new Thickness(0, 1, 0, 1),
-            Cursor = Cursors.Hand,
-        };
-
-        var dock = new DockPanel { LastChildFill = true };
-
-        var iconTile = new Border
-        {
-            Width = 25,
-            Height = 25,
-            CornerRadius = new CornerRadius(7),
-            Background = UiTheme.CardSoft,
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            Margin = new Thickness(0, 0, 9, 0),
-            VerticalAlignment = VerticalAlignment.Center,
-            Child = MakeVectorIcon(iconGeo, UiTheme.InkSecondary, filled: false, size: 12.5),
-        };
-        DockPanel.SetDock(iconTile, Dock.Left);
-        dock.Children.Add(iconTile);
-
-        var thumb = new Ellipse
-        {
-            Width = 13,
-            Height = 13,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(2.5, 0, 2.5, 0),
-        };
-        var track = new Border
-        {
-            Width = 34,
-            Height = 19,
-            CornerRadius = new CornerRadius(9.5),
-            BorderThickness = new Thickness(1),
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(10, 0, 0, 0),
-            Child = thumb,
-        };
-        void SyncVisual(bool on)
-        {
-            track.Background = on ? UiTheme.Emerald : UiTheme.CardHover;
-            track.BorderBrush = on ? UiTheme.Emerald : UiTheme.LineBorder;
-            thumb.Fill = Brushes.White;
-            thumb.HorizontalAlignment = on ? HorizontalAlignment.Right : HorizontalAlignment.Left;
-        }
-        SyncVisual(state);
-        DockPanel.SetDock(track, Dock.Right);
-        dock.Children.Add(track);
-
-        dock.Children.Add(new TextBlock
-        {
-            Text = title,
-            FontSize = 12.5,
-            Foreground = UiTheme.InkPrimary,
-            VerticalAlignment = VerticalAlignment.Center,
-            TextTrimming = TextTrimming.CharacterEllipsis,
-        });
-
-        row.Child = dock;
-        row.MouseEnter += (_, _) =>
-        {
-            row.Background = UiTheme.CardHover;
-            row.BorderBrush = UiTheme.LineBorder;
-        };
-        row.MouseLeave += (_, _) =>
-        {
-            row.Background = Brushes.Transparent;
-            row.BorderBrush = Brushes.Transparent;
-        };
-        row.MouseLeftButtonUp += (_, e) =>
-        {
-            e.Handled = true;
-            state = onChanged(!state);
-            SyncVisual(state);
-        };
-        return row;
+        double top = y - ActualHeight + 4;
+        if (top < work.Top + 4) top = y + 6;
+        Left = Math.Clamp(x - ActualWidth + 24, work.Left, Math.Max(work.Left, work.Right - ActualWidth));
+        Top = Math.Clamp(top, work.Top, Math.Max(work.Top, work.Bottom - ActualHeight));
+        Opacity = 1;
     }
 }

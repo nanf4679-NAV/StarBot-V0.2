@@ -49,6 +49,7 @@ public sealed class MainWindow : Window
     private string _workspacePath = "";
     private string _dispatchTargetRole = "writer";
     private readonly HashSet<string> _selectedMentions = new();
+    private readonly Dictionary<string, string[]> _mentionDrafts = new();
     private readonly Dictionary<string, string> _drafts = new();
     private CancellationTokenSource? _openRequest;
     private bool _hasMoreHistory;
@@ -322,7 +323,7 @@ public sealed class MainWindow : Window
     private Border _recentBox = null!;
     private Button _toolsHubBtn = null!;
     private Popup _toolsHubPopup = null!;
-    private StackPanel _activeCapsRow = null!;
+    private WrapPanel _activeCapsRow = null!;
     private bool _showSidebarDescriptions = false;
     private bool _showFollowupSuggestions = false;
     private bool _teamSectionExpanded = false; // 专业团队抽屉默认收起，突出「总管」主角叙事
@@ -358,6 +359,8 @@ public sealed class MainWindow : Window
         Pet = new PetWindow();
         Pet.WakeRequested += () => BringToFrontAndFocus(preferCompact: true);
         TrayService = new TrayAndHotkeyService(this, engine.DataDir, disableForAutomatedTest: isAutoTest);
+        _showSidebarDescriptions = TrayService.ShowDescriptions;
+        _showFollowupSuggestions = TrayService.ShowFollowups;
         TrayService.OpenMainRequested += () => Dispatcher.Invoke(() => BringToFrontAndFocus(preferCompact: false));
         TrayService.ToggleQuickWakeRequested += () => Dispatcher.Invoke(() =>
         {
@@ -375,7 +378,11 @@ public sealed class MainWindow : Window
             BringToFrontAndFocus(preferCompact: false);
             await OpenVoiceStudioAsync();
         });
-        TrayService.OpenPetRequested += () => Dispatcher.Invoke(() => SetShellMode("pet"));
+        TrayService.OpenModeRequested += mode => Dispatcher.Invoke(() =>
+        {
+            SetShellMode(mode);
+            if (mode != "pet") BringToFrontAndFocus(preferCompact: mode == "compact");
+        });
         TrayService.ExitRequested += () => Dispatcher.Invoke(ForceRealExit);
 
         Title = "StarBot · 星穹小伴";
@@ -642,8 +649,8 @@ public sealed class MainWindow : Window
             m1.Click += (_, _) => OpenQuickCreateBot();
             var m2 = new MenuItem { Header = "＋ 新建群聊", Foreground = UiTheme.InkPrimary };
             m2.Click += (_, _) => OpenGroupEditor(null);
-            var m3 = new MenuItem { Header = "设置中心…", Foreground = UiTheme.InkSecondary };
-            m3.Click += (_, _) => OpenUnifiedSettings("subscriptions");
+            var m3 = new MenuItem { Header = "设置…", Foreground = UiTheme.InkSecondary };
+            m3.Click += (_, _) => OpenUnifiedSettings("general");
             cm.Items.Add(m0);
             cm.Items.Add(m1);
             cm.Items.Add(m2);
@@ -797,8 +804,8 @@ public sealed class MainWindow : Window
         var quickSettingsBtn = UiTheme.CreatePillButton("", quiet: true);
         quickSettingsBtn.Content = UiTheme.CreateIconText("settings", "设置", UiTheme.InkMuted, UiTheme.InkMuted, 11.8, 11.2);
         quickSettingsBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
-        quickSettingsBtn.ToolTip = "打开设置中心（Ctrl+,）";
-        quickSettingsBtn.Click += (_, _) => OpenUnifiedSettings("subscriptions");
+        quickSettingsBtn.ToolTip = "设置    Ctrl+,";
+        quickSettingsBtn.Click += (_, _) => OpenUnifiedSettings("general");
         footerRightOps.Children.Add(_themeToggleBtn);
         footerRightOps.Children.Add(quickSettingsBtn);
         DockPanel.SetDock(footerRightOps, Dock.Right);
@@ -1130,9 +1137,28 @@ public sealed class MainWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = _messagesPanel,
         };
-        UiMotion.AttachSmoothScroll(_messagesScroll);
+        var stopScroll = UiMotion.AttachSmoothScroll(_messagesScroll);
         Grid.SetRow(_messagesScroll, 2);
         stageGrid.Children.Add(_messagesScroll);
+        var latest = UiTheme.CreatePillButton("↓  回到最新");
+        latest.VerticalAlignment = VerticalAlignment.Bottom;
+        latest.HorizontalAlignment = HorizontalAlignment.Center;
+        latest.Margin = new Thickness(0,0,0,9);
+        latest.BorderBrush = UiTheme.LineStrong;
+        latest.Visibility = Visibility.Collapsed;
+        latest.Click += (_, _) =>
+        {
+            stopScroll();
+            _messagesScroll.ScrollToEnd();
+            _promptInput?.Focus();
+        };
+        _messagesScroll.ScrollChanged += (_, e) =>
+        {
+            if (e.OriginalSource != _messagesScroll) return;
+            latest.Visibility = _conversationRuns.Count > 0 && !IsMessagesNearBottom() ? Visibility.Visible : Visibility.Collapsed;
+        };
+        Grid.SetRow(latest, 2);
+        stageGrid.Children.Add(latest);
 
         // 极简高定悬浮输入台（Claude Desktop × Linear 质感：空会话时黄金居中，开聊后平滑沉底）
         var composeOuter = new StackPanel { MaxWidth = 668, Margin = new Thickness(24, 0, 24, 16) };
@@ -1455,7 +1481,7 @@ public sealed class MainWindow : Window
         };
         _promptPlaceholder = new TextBlock
         {
-            Text = "发消息给总管，或按 Ctrl+K 呼出全部工具…",
+            Text = "给总管发消息…",
             FontSize = 13.8,
             Foreground = UiTheme.InkMuted,
             IsHitTestVisible = false,
@@ -1563,6 +1589,18 @@ public sealed class MainWindow : Window
             _meterHandle.BorderBrush = Brushes.Transparent;
         };
         (_meterPopup, _meterCard, _meterUsageTabBtn, _meterModelTabBtn, _meterUsagePane, _meterModelPane) = BuildMeterPopup();
+        _meterHandle.Focusable = true;
+        System.Windows.Automation.AutomationProperties.SetName(_meterHandle,"模型与用量");
+        _meterHandle.GotKeyboardFocus += (_,_) => _meterHandle.BorderBrush = UiTheme.InkMuted;
+        _meterHandle.LostKeyboardFocus += (_,_) => _meterHandle.BorderBrush = Brushes.Transparent;
+        _meterHandle.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key == Key.Escape) { _meterPopup.IsOpen = false; e.Handled = true; }
+            if (e.Key is not (Key.Enter or Key.Space)) return;
+            e.Handled = true;
+            if (_meterPopup.IsOpen) _meterPopup.IsOpen = false;
+            else OpenMeterHudInstant();
+        };
         _meterHandle.MouseLeftButtonUp += (_, _) =>
         {
             if (_meterPopup.IsOpen) _meterPopup.IsOpen = false;
@@ -1606,7 +1644,7 @@ public sealed class MainWindow : Window
         _sendBtn.IsEnabled = false;
         _sendBtn.IsEnabledChanged += (_, _) =>
         {
-            if (_sendBtn.IsLoaded && _sendBtn.IsEnabled && _sendBtn.Content is UIElement icon)
+            if (SystemParameters.ClientAreaAnimation && _sendBtn.IsLoaded && _sendBtn.IsEnabled && _sendBtn.Content is UIElement icon)
                 UiMotion.SlideFadeIn(icon, fromY: 4, durationMs: 140);
         };
         _sendBtn.ToolTip = "发送消息（Enter，Shift+Enter 换行）";
@@ -1677,10 +1715,15 @@ public sealed class MainWindow : Window
         _toolsHubBtn.Margin = new Thickness(0, 0, 4, 0);
         _toolsHubBtn.ToolTip = "展开联网搜索、电脑操控、协作模式与目录权限选项";
         _toolsHubPopup = BuildToolsHubPopup();
-        _toolsHubBtn.Click += (_, _) => _toolsHubPopup.IsOpen = !_toolsHubPopup.IsOpen;
+        _toolsHubBtn.Click += (_, _) =>
+        {
+            _toolsHubPopup.IsOpen = !_toolsHubPopup.IsOpen;
+            if (_toolsHubPopup.IsOpen && _toolsHubBtn.IsKeyboardFocused && !_toolsHubBtn.IsMouseOver)
+                _toolsHubPopup.Child.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
+        };
 
         // 仅在启用某项能力（如联网/电脑操控/并行模式）时轻盈展示的可一键关闭状态胶囊
-        _activeCapsRow = new StackPanel
+        _activeCapsRow = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
             VerticalAlignment = VerticalAlignment.Center,
@@ -1701,8 +1744,8 @@ public sealed class MainWindow : Window
 
         leftTools.Children.Add(_attachBtn);
         leftTools.Children.Add(_toolsHubBtn);
-        leftTools.Children.Add(_activeCapsRow);
-        leftTools.Children.Add(_dispatchRoleCombo);
+        _activeCapsRow.Margin = new Thickness(0, 2, 0, 3);
+        compStack.Children.Add(_activeCapsRow);
         compToolsDock.Children.Add(leftTools);
         compStack.Children.Add(compToolsDock);
 
@@ -2130,6 +2173,11 @@ public sealed class MainWindow : Window
         SourceInitialized += (_, _) => TrayService.Attach();
         PreviewKeyDown += async (_, e) =>
         {
+            if (e.IsRepeat && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.N or Key.K or Key.OemComma or Key.M)
+            {
+                e.Handled = true;
+                return;
+            }
             if (e.Key == Key.K && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
@@ -2139,7 +2187,7 @@ public sealed class MainWindow : Window
             if (e.Key == Key.OemComma && Keyboard.Modifiers == ModifierKeys.Control)
             {
                 e.Handled = true;
-                OpenUnifiedSettings("subscriptions");
+                OpenUnifiedSettings("general");
                 return;
             }
             if (e.Key == Key.N && Keyboard.Modifiers == ModifierKeys.Control)
@@ -2152,6 +2200,12 @@ public sealed class MainWindow : Window
             {
                 e.Handled = true;
                 await ToggleVoiceInputAsync();
+            }
+            else if (e.Key == Key.Escape && _toolsHubPopup.IsOpen)
+            {
+                _toolsHubPopup.IsOpen = false;
+                e.Handled = true;
+                _promptInput.Focus();
             }
             else if (e.Key == Key.Escape && _micRecorder.IsRecording)
             {
@@ -2634,167 +2688,75 @@ public sealed class MainWindow : Window
             CornerRadius = new CornerRadius(16),
             Padding = new Thickness(12, 11, 12, 10),
             Width = 316,
-            Effect = new DropShadowEffect { BlurRadius = 26, ShadowDepth = 6, Opacity = 0.28, Color = Colors.Black },
+            Effect = new DropShadowEffect { BlurRadius = 16, ShadowDepth = 4, Opacity = 0.2, Color = Colors.Black },
         };
         var root = new StackPanel();
 
-        // 现代胶囊拨动开关工厂（统一用于工具与权限面板）
-        (Border Row, Action SyncVisual) MakeSwitchRow(string iconKey, string title, string sub, Func<bool> getter, Action<bool> setter, Color accentColor)
-        {
-            var trackBg = new SolidColorBrush(UiTheme.IsLightTheme ? Color.FromRgb(0xD4, 0xD4, 0xD4) : Color.FromRgb(0x2E, 0x2E, 0x2E));
-            var knobTrans = new TranslateTransform(0, 0);
-            var track = new Border
-            {
-                Width = 34,
-                Height = 19,
-                CornerRadius = new CornerRadius(9.5),
-                Background = trackBg,
-                VerticalAlignment = VerticalAlignment.Center,
-                Padding = new Thickness(2),
-                Child = new Border
-                {
-                    Width = 15,
-                    Height = 15,
-                    CornerRadius = new CornerRadius(7.5),
-                    Background = Brushes.White,
-                    HorizontalAlignment = HorizontalAlignment.Left,
-                    RenderTransform = knobTrans,
-                },
-            };
-
-            void Sync()
-            {
-                bool on = getter();
-                var dur = new Duration(TimeSpan.FromMilliseconds(160));
-                Color offCol = UiTheme.IsLightTheme ? Color.FromRgb(0xD4, 0xD4, 0xD4) : Color.FromRgb(0x2E, 0x2E, 0x2E);
-                trackBg.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(on ? accentColor : offCol, dur));
-                UiMotion.AnimateX(knobTrans, on ? 15.0 : 0.0, 160);
-            }
-
-            var row = new Border
-            {
-                CornerRadius = new CornerRadius(10),
-                Padding = new Thickness(9, 7.5, 9, 7.5),
-                Margin = new Thickness(0, 0, 0, 2),
-                Background = Brushes.Transparent,
-                Cursor = Cursors.Hand,
-            };
-            row.MouseEnter += (_, _) => row.Background = UiTheme.CardHover;
-            row.MouseLeave += (_, _) => row.Background = Brushes.Transparent;
-            var dock = new DockPanel();
-            var ico = new Border
-            {
-                Width = 26,
-                Height = 26,
-                CornerRadius = new CornerRadius(7),
-                Background = UiTheme.CardSoft,
-                Margin = new Thickness(0, 0, 9, 0),
-                VerticalAlignment = VerticalAlignment.Center,
-                Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkSecondary, 12.5),
-            };
-            DockPanel.SetDock(ico, Dock.Left);
-            DockPanel.SetDock(track, Dock.Right);
-            dock.Children.Add(ico);
-            dock.Children.Add(track);
-
-            var info = new StackPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) };
-            info.Children.Add(new TextBlock { Text = title, FontSize = 12.4, FontWeight = FontWeights.Medium, Foreground = UiTheme.InkPrimary });
-            info.Children.Add(new TextBlock { Text = sub, FontSize = 10.6, Foreground = UiTheme.InkMuted, Margin = new Thickness(0, 1, 0, 0) });
-            dock.Children.Add(info);
-            row.Child = dock;
-
-            row.MouseLeftButtonUp += (_, _) =>
-            {
-                setter(!getter());
-                Sync();
-                UpdateScopeUi();
-            };
-            return (row, Sync);
-        }
-
         var syncActions = new List<Action>();
-
-        // 1. 高频能力开关（联网搜索 / 电脑操控）
-        root.Children.Add(new TextBlock { Text = "对话能力", FontSize = 10.8, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkMuted, Margin = new Thickness(6, 0, 0, 4) });
-
-        var (webRow, webSync) = MakeSwitchRow("globe", "联网搜索", "实时检索最新网页资料再作答",
-            () => _webSearchEnabled && _localModelCheck.IsChecked != true,
-            v =>
-            {
-                if (v && _localModelCheck.IsChecked == true)
-                {
-                    ShowNotice("离线本地模式下无法开启联网搜索。", "warning");
-                    return;
-                }
-                _webSearchEnabled = v;
-            },
-            Color.FromRgb(0x3B, 0x82, 0xF6));
-        syncActions.Add(webSync);
-        root.Children.Add(webRow);
-
-        var (cuRow, cuSync) = MakeSwitchRow("monitor", "电脑操控", "允许看屏、操作键鼠及编辑本地文件",
-            () => _computerUseEnabled,
-            v => _computerUseEnabled = v,
-            Color.FromRgb(0xF5, 0x9E, 0x0B));
-        syncActions.Add(cuSync);
-        root.Children.Add(cuRow);
-
-        // 2. 协作模式（4 枚紧凑胶囊，替代单独的模式按钮）
-        root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(4, 6, 4, 7) });
-        root.Children.Add(new TextBlock { Text = "协作模式", FontSize = 10.8, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkMuted, Margin = new Thickness(6, 0, 0, 5) });
-
-        var modeGrid = new UniformGrid { Columns = 4, Margin = new Thickness(4, 0, 4, 2) };
-        var modeBtns = new Dictionary<string, Button>();
-        foreach (var (mk, ml) in new[] { ("chat", "标准"), ("fanout", "并行"), ("dispatch", "指定"), ("swarm", "协同") })
+        bool refreshing = false;
+        void RefreshOptions()
         {
-            string capM = mk;
-            var mb = UiTheme.CreatePillButton(ml, quiet: true);
-            mb.Padding = new Thickness(0, 4.5, 0, 4.5);
-            mb.FontSize = 11.4;
-            mb.Margin = new Thickness(2, 0, 2, 0);
-            mb.Click += (_, _) =>
-            {
-                ActiveMode = capM;
-                UpdateScopeUi();
-                foreach (var a in syncActions) a();
-            };
-            modeBtns[mk] = mb;
-            modeGrid.Children.Add(mb);
+            refreshing = true;
+            try { foreach (var sync in syncActions) sync(); }
+            finally { refreshing = false; }
         }
+        CheckBox Option(string name, string hint, Func<bool> read, Action<bool> write)
+        {
+            var item = OptionControls.Toggle(name, hint, read(), value =>
+            {
+                if (!refreshing)
+                {
+                    write(value);
+                    UpdateScopeUi();
+                    RefreshOptions();
+                }
+                return true;
+            });
+            syncActions.Add(() => item.IsChecked = read());
+            root.Children.Add(item);
+            return item;
+        }
+
+        var web = Option("联网搜索", "", () => _webSearchEnabled && _localModelCheck.IsChecked != true, v => _webSearchEnabled = v);
+        syncActions.Add(() =>
+        {
+            bool offline = _localModelCheck.IsChecked == true;
+            web.IsEnabled = !offline;
+            web.Opacity = offline ? .55 : 1;
+            web.ToolTip = offline ? "请先关闭离线模式" : "允许助手查找网页资料";
+            ToolTipService.SetShowOnDisabled(web, true);
+        });
+        Option("操作本机电脑", "允许查看屏幕、操作键鼠和编辑文件。", () => _computerUseEnabled, v => _computerUseEnabled = v);
+        var divider = new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(8,6,8,10) };
+        root.Children.Add(divider);
+        var heading = new TextBlock { Text = "协作模式", FontSize = 12, Foreground = UiTheme.InkSecondary, Margin = new Thickness(9,0,0,6) };
+        root.Children.Add(heading);
+        var ids = new[] { "chat", "fanout", "dispatch", "swarm" };
+        void SetMode(int i)
+        {
+            ActiveMode = ids[i];
+            UpdateScopeUi();
+            RefreshOptions();
+        }
+        var lead = OptionControls.ChoiceBar(new[] { "标准", "并行", "指定", "协同" }, 0, SetMode, out var markLead);
+        var other = OptionControls.ChoiceBar(new[] { "标准", "并行" }, 0, SetMode, out var markOther);
+        root.Children.Add(lead);
+        root.Children.Add(other);
         syncActions.Add(() =>
         {
             bool isLead = CurrentView == "role:lead";
-            modeBtns["dispatch"].Visibility = isLead ? Visibility.Visible : Visibility.Collapsed;
-            modeBtns["swarm"].Visibility = isLead ? Visibility.Visible : Visibility.Collapsed;
-            modeGrid.Columns = isLead ? 4 : 2;
-            foreach (var (k, b) in modeBtns)
-            {
-                bool act = k == ActiveMode;
-                b.Background = act ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
-                b.Foreground = act ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
-                b.BorderBrush = act ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
-            }
+            bool group = CurrentView.StartsWith("group:");
+            lead.Visibility = isLead ? Visibility.Visible : Visibility.Collapsed;
+            other.Visibility = !isLead && !group ? Visibility.Visible : Visibility.Collapsed;
+            int idx = Array.IndexOf(ids, ActiveMode);
+            markLead(idx);
+            markOther(idx);
+            heading.Text = group ? "群聊中可用 @ 点名成员" : "协作模式";
         });
-        root.Children.Add(modeGrid);
-
-        // 3. 隐私与本地目录权限
-        root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(4, 7, 4, 7) });
-        root.Children.Add(new TextBlock { Text = "隐私与目录权限", FontSize = 10.8, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkMuted, Margin = new Thickness(6, 0, 0, 4) });
-
-        var (locRow, locSync) = MakeSwitchRow("shield", "离线本地模型", "断网仅使用本机推理引擎",
-            () => _localModelCheck.IsChecked == true,
-            v => _localModelCheck.IsChecked = v,
-            Color.FromRgb(0x10, 0xB9, 0x81));
-        syncActions.Add(locSync);
-        root.Children.Add(locRow);
-
-        var (editRow, editSync) = MakeSwitchRow("folder", "允许读写当前工作区", "修改或执行命令前自动备份 Diff",
-            () => _allowEditsCheck.IsChecked == true,
-            v => { _allowEditsCheck.IsChecked = v; if (v) _cloudToolsCheck.IsChecked = true; },
-            Color.FromRgb(0x63, 0x66, 0xF1));
-        syncActions.Add(editSync);
-        root.Children.Add(editRow);
-
+        root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(8,12,8,5) });
+        Option("离线本地模型", "只使用本机模型，暂停联网搜索。", () => _localModelCheck.IsChecked == true, v => _localModelCheck.IsChecked = v);
+        Option("允许读写工作目录", "允许修改文件和执行命令。", () => _allowEditsCheck.IsChecked == true,
+            v => { _allowEditsCheck.IsChecked = v; if (v) _cloudToolsCheck.IsChecked = true; });
         // 4. 底部直达完整设置中心与工作目录
         root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(4, 6, 4, 6) });
         var footDock = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 0, 4, 0) };
@@ -2807,9 +2769,9 @@ public sealed class MainWindow : Window
 
         var moreSettingsLink = UiTheme.CreatePillButton("更多设置 →", quiet: true);
         moreSettingsLink.FontSize = 11.2;
-        moreSettingsLink.Foreground = UiTheme.Lagoon;
+        moreSettingsLink.Foreground = UiTheme.InkSecondary;
         moreSettingsLink.Padding = new Thickness(7, 3.5, 7, 3.5);
-        moreSettingsLink.Click += (_, _) => { pop.IsOpen = false; OpenUnifiedSettings("subagents"); };
+        moreSettingsLink.Click += (_, _) => { pop.IsOpen = false; OpenUnifiedSettings("chat"); };
         DockPanel.SetDock(moreSettingsLink, Dock.Right);
         footDock.Children.Add(wsLink);
         footDock.Children.Add(moreSettingsLink);
@@ -2817,12 +2779,21 @@ public sealed class MainWindow : Window
 
         card.Child = root;
         pop.Child = card;
-        foreach (var a in syncActions) a();
+        RefreshOptions();
         pop.Opened += (_, _) =>
         {
-            foreach (var a in syncActions) a();
-            UiMotion.PopOpen(card);
+            RefreshOptions();
+            if (SystemParameters.ClientAreaAnimation)
+                card.BeginAnimation(OpacityProperty, new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(95)) { FillBehavior = FillBehavior.Stop });
         };
+        card.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            pop.IsOpen = false;
+            _toolsHubBtn.Focus();
+            e.Handled = true;
+        };
+        KeyboardNavigation.SetTabNavigation(card, KeyboardNavigationMode.Cycle);
         return pop;
     }
 
@@ -3680,9 +3651,85 @@ public sealed class MainWindow : Window
         _sessionLocalCheck.IsChecked = currentLocalOnly;
     }
 
+    private void BuildMentions(JsonArray members)
+    {
+        _mentionsBar.Visibility = Visibility.Visible;
+        var choose = UiTheme.CreatePillButton("@ 点名");
+        choose.Padding = new Thickness(9,4,9,4);
+        choose.Margin = new Thickness(0,0,8,4);
+        choose.ToolTip = "选择一位或多位成员，也可以直接输入 @成员名";
+        var open = false;
+        var hint = new TextBlock
+        {
+            Foreground = UiTheme.InkSecondary, FontSize = 11.8,
+            VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0,0,8,4),
+        };
+        var clear = UiTheme.CreatePillButton("清除", quiet:true);
+        clear.Foreground = UiTheme.InkSecondary;
+        clear.Padding = new Thickness(6,4,6,4);
+        clear.Margin = new Thickness(0,0,0,4);
+        _mentionsBar.Children.Add(choose);
+        _mentionsBar.Children.Add(hint);
+        var options = new Dictionary<string, Button>();
+        void Refresh()
+        {
+            choose.Content = open ? "完成" : "@ 点名";
+            hint.Text = open ? "可多选" : "不点名时全员参与";
+            hint.Visibility = open || _selectedMentions.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
+            clear.Visibility = _selectedMentions.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var (id, button) in options)
+            {
+                bool on = _selectedMentions.Contains(id);
+                button.Visibility = open || on ? Visibility.Visible : Visibility.Collapsed;
+                button.Background = on ? UiTheme.LineStrong : Brushes.Transparent;
+                button.Foreground = on ? UiTheme.InkPrimary : UiTheme.InkSecondary;
+                var label = (TextBlock)button.Content;
+                label.Text = (on && open ? "✓ " : "@") + FriendlyRoleName(id) + (on && !open ? "  ×" : "");
+                System.Windows.Automation.AutomationProperties.SetItemStatus(button, on ? "已点名" : "未点名");
+            }
+        }
+        choose.Click += (_, _) =>
+        {
+            open = !open;
+            Refresh();
+            if (!open) _promptInput.Focus();
+        };
+        foreach (var member in members)
+        {
+            string id = member?.ToString() ?? "";
+            if (id.Length == 0 || options.ContainsKey(id)) continue;
+            var item = UiTheme.RowButton("点名" + FriendlyRoleName(id));
+            item.MinHeight = 27;
+            item.Padding = new Thickness(7,3,7,3);
+            item.Margin = new Thickness(0,0,4,4);
+            item.Content = new TextBlock { FontSize = 12, MaxWidth = 146, TextTrimming = TextTrimming.CharacterEllipsis };
+            item.ToolTip = FriendlyRoleName(id);
+            item.Click += (_, _) =>
+            {
+                if (!_selectedMentions.Add(id)) _selectedMentions.Remove(id);
+                Refresh();
+                if (!open) _promptInput.Focus();
+            };
+            options[id] = item;
+            _mentionsBar.Children.Add(item);
+        }
+        clear.Click += (_, _) => { _selectedMentions.Clear(); Refresh(); if (!open) _promptInput.Focus(); };
+        _mentionsBar.Children.Add(clear);
+        Refresh();
+    }
+
     private void UpdateHeaderAndMentions()
     {
-        _selectedMentions.Clear();
+        string next = CurrentConvKey();
+        if (!Equals(_mentionsBar.Tag, next))
+        {
+            if (_mentionsBar.Tag is string previous && _selectedMentions.Count != 0 && _drafts.ContainsKey(previous))
+                _mentionDrafts[previous] = _selectedMentions.ToArray();
+            _selectedMentions.Clear();
+            if (_mentionDrafts.Remove(next, out var selected) && _drafts.ContainsKey(next))
+                _selectedMentions.UnionWith(selected);
+            _mentionsBar.Tag = next;
+        }
         _mentionsBar.Children.Clear();
 
         if (CurrentView == "machine")
@@ -3713,38 +3760,10 @@ public sealed class MainWindow : Window
             _stageSubtitle.Text = $"群聊 · {memArr.Count} 位成员";
             _teamGroupBtn.Visibility = Visibility.Collapsed;
 
-            _mentionsBar.Visibility = Visibility.Visible;
-            _mentionsBar.Children.Add(new TextBlock
-            {
-                Text = "@ 点名发言：",
-                FontSize = 11.5,
-                Foreground = UiTheme.InkMuted,
-                VerticalAlignment = VerticalAlignment.Center,
-                Margin = new Thickness(0, 0, 6, 0),
-            });
-            foreach (var m in memArr)
-            {
-                string rid = m?.GetValue<string>() ?? "";
-                var rObj = FindRole(rid);
-                string rName = rObj?["name"]?.GetValue<string>() ?? rid;
-                var chip = UiTheme.CreatePillButton($"@{rName}");
-                chip.Padding = new Thickness(9, 2, 9, 2);
-                chip.Margin = new Thickness(0, 0, 5, 3);
-                chip.Click += (_, _) =>
-                {
-                    if (_selectedMentions.Contains(rid))
-                    {
-                        _selectedMentions.Remove(rid);
-                        chip.Background = UiTheme.CardWhite;
-                    }
-                    else
-                    {
-                        _selectedMentions.Add(rid);
-                        chip.Background = UiTheme.NebulaGradient;
-                    }
-                };
-                _mentionsBar.Children.Add(chip);
-            }
+            _meterHandle.Child = UiTheme.CreateIconText("cpu", "用量 ▾", UiTheme.InkSecondary, UiTheme.InkSecondary, 12, 11.8);
+            _meterHandle.ToolTip = "查看用量或切换总管模型";
+            _selectedMentions.IntersectWith(memArr.Select(x => x?.ToString() ?? ""));
+            BuildMentions(memArr);
         }
         else
         {
@@ -3756,8 +3775,10 @@ public sealed class MainWindow : Window
             _stageSubtitle.Text = FriendlyPartnerDesc(rid, rawDesc);
             _stageTitle.ToolTip = _stageSubtitle.Text;
             string activeModel = rObj?["model"]?.GetValue<string>() ?? rObj?["provider"]?.GetValue<string>() ?? "模型";
-            if (activeModel.Length > 20) activeModel = activeModel[..20] + "…";
-            _meterHandle.Child = UiTheme.CreateIconText("cpu", activeModel + " ▾", UiTheme.InkMuted, UiTheme.InkMuted, 11.5, 11.2);
+            _meterHandle.ToolTip = activeModel + "  ·  模型与用量";
+            int maxChars = ShellMode == "compact" ? 11 : 20;
+            if (activeModel.Length > maxChars) activeModel = activeModel[..maxChars] + "…";
+            _meterHandle.Child = UiTheme.CreateIconText("cpu", activeModel + " ▾", UiTheme.InkSecondary, UiTheme.InkSecondary, 12, 11.8);
             _mentionsBar.Visibility = Visibility.Collapsed;
             _teamGroupBtn.Visibility = rid == "lead" ? Visibility.Visible : Visibility.Collapsed;
         }
@@ -3822,45 +3843,42 @@ public sealed class MainWindow : Window
 
         // 仅在启用特定能力时展示轻盈、可一键关闭的状态胶囊，默认标准对话保持极简零干扰
         _activeCapsRow.Children.Clear();
-        void AddActiveChip(string iconKey, string label, Brush bg, Brush border, Brush fg, Action onClear)
+        void AddActiveChip(string iconKey, string label, Brush bg, Brush fg, Action onClear)
         {
-            var pill = new Border
-            {
-                Background = bg,
-                BorderBrush = border,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(12),
-                Padding = new Thickness(8, 3, 7, 3),
-                Margin = new Thickness(0, 0, 5, 0),
-                Cursor = Cursors.Hand,
-                ToolTip = $"点击关闭「{label}」",
-            };
+            var pill = UiTheme.RowButton($"关闭{label}");
+            pill.Background = bg;
+            pill.MinHeight = 27;
+            pill.Padding = new Thickness(8,3,7,3);
+            pill.Margin = new Thickness(0,0,5,3);
+            pill.ToolTip = $"关闭{label}";
             var row = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
             row.Children.Add(UiTheme.CreateVectorIcon(iconKey, fg, 11));
             row.Children.Add(new TextBlock { Text = label, FontSize = 11.2, FontWeight = FontWeights.Medium, Foreground = UiTheme.InkPrimary, Margin = new Thickness(4.5, 0, 5, 0), VerticalAlignment = VerticalAlignment.Center });
             row.Children.Add(new TextBlock { Text = "×", FontSize = 11.5, Foreground = UiTheme.InkMuted, VerticalAlignment = VerticalAlignment.Center });
-            pill.Child = row;
-            pill.MouseLeftButtonUp += (_, _) => { onClear(); UpdateScopeUi(); };
+            pill.Content = row;
+            pill.Click += (_, _) => { onClear(); UpdateScopeUi(); _promptInput.Focus(); };
             _activeCapsRow.Children.Add(pill);
         }
 
         if (!isMachine)
         {
-            if (webOn) AddActiveChip("globe", "联网", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.InkPrimary, () => _webSearchEnabled = false);
-            if (_computerUseEnabled) AddActiveChip("monitor", "电脑操控", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.AmberText, () => _computerUseEnabled = false);
+            if (webOn) AddActiveChip("globe", "联网", UiTheme.CardSoft, UiTheme.InkPrimary, () => _webSearchEnabled = false);
+            if (_computerUseEnabled) AddActiveChip("monitor", "电脑操控", UiTheme.CardSoft, UiTheme.AmberText, () => _computerUseEnabled = false);
             if (isSingleRole && ActiveMode != "chat")
             {
                 string mLbl = ActiveMode == "fanout" ? "并行" : (ActiveMode == "dispatch" ? "指定" : "协同");
-                AddActiveChip("sparkles", mLbl, UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.InkPrimary, () => ActiveMode = "chat");
+                AddActiveChip("sparkles", mLbl, UiTheme.CardSoft, UiTheme.InkPrimary, () => ActiveMode = "chat");
             }
-            if (locMod) AddActiveChip("shield", "离线本地", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.Emerald, () => _localModelCheck.IsChecked = false);
-            else if (allowEdit) AddActiveChip("folder", "可编辑目录", UiTheme.CardSoft, UiTheme.LineBorder, UiTheme.InkPrimary, () => _allowEditsCheck.IsChecked = false);
+            if (locMod) AddActiveChip("shield", "离线本地", UiTheme.CardSoft, UiTheme.Emerald, () => _localModelCheck.IsChecked = false);
+            else if (allowEdit) AddActiveChip("folder", "可编辑目录", UiTheme.CardSoft, UiTheme.InkPrimary, () => _allowEditsCheck.IsChecked = false);
         }
 
+        if (_dispatchRoleCombo.Visibility == Visibility.Visible) _activeCapsRow.Children.Add(_dispatchRoleCombo);
         int activeCount = _activeCapsRow.Children.Count;
+        _activeCapsRow.Visibility = activeCount == 0 ? Visibility.Collapsed : Visibility.Visible;
         _toolsHubBtn.Content = UiTheme.CreateIconText(
             "sliders",
-            activeCount > 0 ? "工具" : "工具",
+            "工具",
             activeCount > 0 ? UiTheme.InkPrimary : UiTheme.InkSecondary,
             activeCount > 0 ? UiTheme.InkPrimary : UiTheme.InkSecondary,
             12.2,
@@ -3870,8 +3888,8 @@ public sealed class MainWindow : Window
         _promptPlaceholder.Text = isMachine
             ? (machOp == "powershell" ? "输入要运行的命令（Ctrl+Enter 执行）…" : machOp == "write" ? "输入要写入文件的内容（Ctrl+Enter 执行）…" : "点右侧直接查看文件夹…")
             : _computerUseEnabled
-                ? $"电脑操控已开启，直接向「{_stageTitle.Text}」描述目标…"
-                : $"给{_stageTitle.Text}发消息，或按 Ctrl+K 呼出全部工具…";
+                ? $"告诉{_stageTitle.Text}要在电脑上做什么…"
+                : $"给{_stageTitle.Text}发消息…";
 
         _scopeFootText.Text = "";
         UpdateSendEnabled();
@@ -3891,6 +3909,7 @@ public sealed class MainWindow : Window
     private void UpdateSendEnabled()
     {
         bool busyInRoom = IsCurrentRoomBusy();
+        _meterHandle.Visibility = busyInRoom && ShellMode == "compact" ? Visibility.Collapsed : Visibility.Visible;
         _stopRunBtn.Visibility = busyInRoom ? Visibility.Visible : Visibility.Collapsed;
         if (CurrentView == "machine")
         {
@@ -6077,7 +6096,7 @@ public sealed class MainWindow : Window
     {
         bool light = UiTheme.IsLightTheme;
         _themeToggleBtn.Content = UiTheme.CreateVectorIcon(light ? "moon" : "sun", UiTheme.InkMuted, 12.6);
-        _themeToggleBtn.ToolTip = light ? "切换为深邃纯黑主题" : "切换为柔和纯白主题";
+        _themeToggleBtn.ToolTip = light ? "切换到深色模式" : "切换到浅色模式";
     }
 
     public void ApplyThemeMode(bool light)
@@ -6085,7 +6104,7 @@ public sealed class MainWindow : Window
         UiTheme.SetLightTheme(light, Engine.DataDir);
         RefreshThemeToggleIcon();
         _sidebarFrostOverlay.Background = BuildSidebarFrostBrush();
-        if (_sendBtn.Tag is not string || _sendBtnVisualTag == "send")
+        if (_sendBtnVisualTag == "send")
         {
             _sendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 14);
         }
@@ -8799,7 +8818,11 @@ public sealed class MainWindow : Window
                 staged.RemoveAll(a => sent.Contains(a));
             if (convKey != CurrentConvKey())
             {
-                if (_drafts.GetValueOrDefault(convKey) == original) _drafts.Remove(convKey);
+                if (_drafts.GetValueOrDefault(convKey) == original)
+                {
+                    _drafts.Remove(convKey);
+                    _mentionDrafts.Remove(convKey);
+                }
                 return;
             }
             if (_promptInput.Text == original) _promptInput.Clear();
@@ -8841,10 +8864,17 @@ public sealed class MainWindow : Window
 
             if (string.IsNullOrEmpty(text) && PendingAttachments.Count == 0) return;
             string sendText = text;
-            if (CurrentView.StartsWith("group:") && _selectedMentions.Count > 0 && !string.IsNullOrEmpty(sendText))
+            if (CurrentView.StartsWith("group:") && _selectedMentions.Count > 0)
             {
-                string prefix = string.Join(" ", _selectedMentions.Select(m => "@" + m));
-                if (!sendText.Contains("@")) sendText = prefix + " " + sendText;
+                var missing = _selectedMentions.Where(id =>
+                {
+                    string aliases = System.Text.RegularExpressions.Regex.Escape(id) + "|" +
+                        System.Text.RegularExpressions.Regex.Escape(FriendlyRoleName(id));
+                    return !System.Text.RegularExpressions.Regex.IsMatch(text,
+                        $@"(?<![a-zA-Z0-9_@])@(?:{aliases})(?![a-zA-Z0-9_-])",
+                        System.Text.RegularExpressions.RegexOptions.IgnoreCase | System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+                });
+                sendText = (string.Join(" ", missing.Select(id => "@" + id)) + " " + text).Trim();
             }
 
             string mode = CurrentView.StartsWith("group:") ? "group"
@@ -9713,9 +9743,14 @@ public sealed class MainWindow : Window
         }
     }
 
+    private bool _changingSession;
     private async Task ChangeSessionAsync(string action)
     {
-        if (CurrentView == "machine") return;
+        if (CurrentView == "machine" || _changingSession) return;
+        _changingSession = true;
+        int gen = _openConversationGen;
+        string room = CurrentView;
+        string original = CurrentConvKey();
         try
         {
             var res = await Engine.PostAsync("/api/sessions", new JsonObject
@@ -9727,13 +9762,16 @@ public sealed class MainWindow : Window
             });
             if (action == "reset")
             {
-                _queuedByConv.Remove(CurrentConvKey());
+                _queuedByConv.Remove(original);
                 RenderQueueBar();
             }
             string nextSess = res["session"]?.GetValue<string>() ?? CurrentSession;
-            await OpenConversationAsync(CurrentView, nextSess);
+            if (gen != _openConversationGen) return;
+            await OpenConversationAsync(room, nextSess);
+            if (CurrentView == room && CurrentSession == nextSess) _promptInput.Focus();
         }
         catch (Exception ex) { ShowNotice(ex.Message); }
+        finally { _changingSession = false; }
     }
 
     public async Task DeleteSessionAsync(string targetSessionId, bool skipConfirm = false)
@@ -9766,6 +9804,7 @@ public sealed class MainWindow : Window
                 ["session"] = targetSessionId,
             });
             _drafts.Remove(deletedKey);
+            _mentionDrafts.Remove(deletedKey);
             _attachmentsByConversation.Remove(deletedKey);
             _queuedByConv.Remove(deletedKey);
             if (deletingRoom != CurrentView) return;
@@ -9884,6 +9923,11 @@ public sealed class MainWindow : Window
 
     private void ShowModalWithDepth(Window dlg)
     {
+        if (dlg is UnifiedSettingsDialog or CommandPaletteDialog || !SystemParameters.ClientAreaAnimation)
+        {
+            dlg.ShowDialog();
+            return;
+        }
         SpatialGlass.SetDepthRecede(_rootGrid, true);
         try { dlg.ShowDialog(); }
         finally { SpatialGlass.SetDepthRecede(_rootGrid, false); }
@@ -10085,35 +10129,25 @@ public sealed class MainWindow : Window
         }
     }
 
-    public async Task OpenCommandPaletteAsync()
+    public Task OpenCommandPaletteAsync()
     {
-        JsonArray workflows = new();
-        JsonArray skills = new();
-        try
-        {
-            var t = await Engine.GetAsync("/api/turbo/status");
-            _turboState = t;
-            workflows = t["workflows"]?.AsArray() ?? new JsonArray();
-        }
-        catch
-        {
-            workflows = _turboState["workflows"]?.AsArray() ?? new JsonArray();
-        }
-        try
-        {
-            var sk = await Engine.GetAsync("/api/agent-skills");
-            skills = sk["skills"]?.AsArray() ?? new JsonArray();
-        }
-        catch { }
+        ShowModalWithDepth(CreateCommandPalette());
+        return Task.CompletedTask;
+    }
 
+    private CommandPaletteDialog CreateCommandPalette()
+    {
         var dlg = new CommandPaletteDialog(
-            Engine,
-            _roles,
-            workflows,
-            skills,
+            Engine, _roles, _groups, _recentRuns,
+            onOpenConversation: (room, session, turn) => _ = OpenResultAsync(room, session, turn),
+            roomName: RoomDisplayName,
+            onSettings: tab => OpenUnifiedSettings(tab),
+            onNew: () => _ = ChangeSessionAsync("new"),
+            cachedWorkflows: _turboState["workflows"]?.AsArray() ?? new JsonArray(),
+            onStatus: data => _turboState = data,
             onOpenBatch: () => OpenBatchMapReduceCenter("files"),
-            onRunWorkflow: wfid => _ = LaunchWorkflowPipelineByIdAsync(wfid, workflows),
-            onSwitchRole: rid => _ = OpenConversationAsync($"role:{rid}"),
+            onRunWorkflow: (wfid, workflows) => _ = LaunchWorkflowPipelineByIdAsync(wfid, workflows),
+            onSwitchRole: rid => _ = OpenResultAsync($"role:{rid}", null, null),
             onInsertSkill: tok =>
             {
                 _promptInput.Text = string.IsNullOrWhiteSpace(_promptInput.Text) ? tok : _promptInput.Text.TrimEnd() + " " + tok;
@@ -10134,7 +10168,98 @@ public sealed class MainWindow : Window
                     case "compact": _ = CompactCurrentContextAsync(); break;
                 }
             });
-        ShowModalWithDepth(dlg);
+        dlg.Owner = this;
+        return dlg;
+    }
+
+    private async Task OpenResultAsync(string room, string? session, string? turn)
+    {
+        var opening = OpenConversationAsync(room, session);
+        int gen = _openConversationGen;
+        await opening;
+        if (gen != _openConversationGen || CurrentView != room || (session != null && CurrentSession != session)) return;
+        if (room.StartsWith("role:") || room.StartsWith("group:"))
+            SelectDirectory(room.StartsWith("group:") ? "groups" : "private");
+        if (string.IsNullOrEmpty(turn)) { _promptInput.Focus(); return; }
+        // Collect older pages before building visuals, to avoid re-rendering the conversation on each fetch.
+        var older = new List<JsonObject>();
+        bool more = _hasMoreHistory;
+        string? before = _conversationRuns.FirstOrDefault()?["id"]?.ToString();
+        string? start = before;
+        try
+        {
+            while (!_renderedTurnNodes.ContainsKey(turn) && more && before != null && older.Count < 120)
+            {
+                string url = $"/api/runs?detail=page&room={Uri.EscapeDataString(room)}&session={Uri.EscapeDataString(CurrentSession)}&before={Uri.EscapeDataString(before)}";
+                JsonObject reply;
+                try { reply = await Engine.GetAsync(url); }
+                catch (Exception) when (gen == _openConversationGen)
+                {
+                    await Task.Delay(120);
+                    if (gen != _openConversationGen) return;
+                    reply = await Engine.GetAsync(url);
+                }
+                if (gen != _openConversationGen || _conversationRuns.FirstOrDefault()?["id"]?.ToString() != start) return;
+                var batch = reply["runs"]?.AsArray() ?? new JsonArray();
+                more = batch.Count >= 30;
+                older.AddRange(batch.OfType<JsonObject>());
+                before = batch.LastOrDefault()?["id"]?.ToString();
+                if (batch.Any(x => x?["id"]?.ToString() == turn)) break;
+            }
+        }
+        catch { if (gen == _openConversationGen) await PreviewOldMatchAsync(turn, gen); return; }
+        if (!_renderedTurnNodes.ContainsKey(turn) && !older.Any(r => r["id"]?.ToString() == turn))
+        {
+            await PreviewOldMatchAsync(turn, gen);
+            return;
+        }
+        if (older.Count > 0)
+        {
+            older.Reverse();
+            _hasMoreHistory = more;
+            _conversationRuns.InsertRange(0, older);
+            ResetMessageStreamCache(clearAnimated:false);
+            RenderMessages(animateStage:false, scrollToBottom:false);
+        }
+        await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
+        if (gen != _openConversationGen) return;
+        if (!_renderedTurnNodes.TryGetValue(turn, out var node))
+        {
+            ShowNotice("已打开会话，请在顶部加载更早的消息。");
+            return;
+        }
+        _messagesScroll.UpdateLayout();
+        if (!node.IsDescendantOf(_messagesScroll)) return;
+        var point = node.TranslatePoint(new Point(), _messagesScroll);
+        _messagesScroll.ScrollToVerticalOffset(Math.Max(0, _messagesScroll.VerticalOffset + point.Y - 18));
+        if (SystemParameters.ClientAreaAnimation)
+            node.BeginAnimation(OpacityProperty, new DoubleAnimation(.5, 1, TimeSpan.FromMilliseconds(280)) { FillBehavior = FillBehavior.Stop });
+    }
+
+    // A search hit can be years back. Show that turn alone instead of building thousands of WPF elements.
+    private async Task PreviewOldMatchAsync(string turn, int generation)
+    {
+        try
+        {
+            var entry = await Engine.GetAsync("/api/run?id=" + Uri.EscapeDataString(turn));
+            if (generation != _openConversationGen || !IsVisible) return;
+            string prompt = entry["prompt"]?.ToString() ?? "";
+            string answer = entry["result"]?.ToString() ?? "";
+            if (string.IsNullOrWhiteSpace(answer) && entry["events"] is JsonArray events)
+                answer = string.Join("\n\n", events.OfType<JsonObject>()
+                    .Where(ev => ev["phase"]?.ToString() is "group" or "chat" or "finish" or "work")
+                    .Select(ev => ev["text"]?.ToString()));
+            var dialog = new Window { Owner = this };
+            var (_, body) = StarryDialogChrome.WrapWindow(dialog, RoomDisplayName(CurrentView) + "  ·  历史消息",
+                Math.Min(680, SystemParameters.WorkArea.Width), Math.Min(520, SystemParameters.WorkArea.Height - 125));
+            var preview = new TextBox { IsReadOnly = true, Text = prompt + "\n\n" + answer,
+                Foreground = UiTheme.InkPrimary, FontSize = 13.5, Background = Brushes.Transparent,
+                TextWrapping = TextWrapping.Wrap, BorderThickness = new Thickness(0) };
+            body.Children.Add(preview);
+            dialog.PreviewKeyDown += (_,e) => { if (e.Key == Key.Escape) dialog.Close(); };
+            dialog.ShowDialog();
+        }
+        catch { if (generation == _openConversationGen) ShowNotice("未能读取这条历史消息，请重试。"); }
     }
 
     private async Task LaunchWorkflowPipelineByIdAsync(string workflowId, JsonArray workflows)
@@ -10190,16 +10315,7 @@ public sealed class MainWindow : Window
 
     public BatchMapReduceDialog CreateBatchDialogForTest() => new(Engine, "files");
 
-    public async Task<CommandPaletteDialog> CreatePaletteDialogForTestAsync()
-    {
-        var t = await Engine.GetAsync("/api/turbo/status");
-        var sk = await Engine.GetAsync("/api/agent-skills");
-        return new CommandPaletteDialog(
-            Engine, _roles,
-            t["workflows"]?.AsArray() ?? new JsonArray(),
-            sk["skills"]?.AsArray() ?? new JsonArray(),
-            () => { }, _ => { }, _ => { }, _ => { }, () => { }, () => { }, _ => { });
-    }
+    public Task<CommandPaletteDialog> CreatePaletteDialogForTestAsync() => Task.FromResult(CreateCommandPalette());
 
     private async Task OpenContextRefMenuAsync(Button anchor)
     {
@@ -10628,7 +10744,7 @@ public sealed class MainWindow : Window
             cm.Items.Add(Item("订阅与模型管理…", () => OpenUnifiedSettings("subscriptions"), null, UiTheme.Lagoon));
             cm.Items.Add(Item("子智能体并发调度…", () => OpenUnifiedSettings("subagents")));
             cm.Items.Add(Item("图片生成设置…", () => OpenUnifiedSettings("image_gen")));
-            cm.Items.Add(Item("设置中心…", () => OpenUnifiedSettings("general"), "Ctrl+,"));
+            cm.Items.Add(Item("设置…", () => OpenUnifiedSettings("general"), "Ctrl+,"));
             cm.Items.Add(Item("快捷指令面板", () => _ = OpenCommandPaletteAsync(), "Ctrl+K"));
             cm.Items.Add(new Separator());
             cm.Items.Add(Item("新手引导与接入 AI 大脑…", () => OpenOnboardingWizard(0), null, UiTheme.Lagoon));
@@ -10678,7 +10794,7 @@ public sealed class MainWindow : Window
                 }
             };
             cm.Items.Add(toggleSide);
-            cm.Items.Add(Item(UiTheme.IsLightTheme ? "切换为深邃纯黑主题" : "切换为柔和纯白主题", () => ApplyThemeMode(!UiTheme.IsLightTheme)));
+            cm.Items.Add(Item(UiTheme.IsLightTheme ? "切换到深色模式" : "切换到浅色模式", () => ApplyThemeMode(!UiTheme.IsLightTheme)));
             cm.Items.Add(Item("任务进度看板", () => SetDrawer(_drawerKind == "inbox" ? "" : "inbox")));
             cm.Items.Add(Item("产物与成员详情", () =>
             {
@@ -10835,7 +10951,7 @@ public sealed class MainWindow : Window
         }
     }
 
-    private void OpenUnifiedSettings(string initialTab = "subscriptions")
+    private void OpenUnifiedSettings(string initialTab = "general")
     {
         var cb = new UnifiedSettingsDialog.Callbacks
         {
@@ -10862,13 +10978,25 @@ public sealed class MainWindow : Window
             SetMinimizeToTray = v => TrayService.SetMinimizeToTray(v),
             GetGlobalHotkey = () => TrayService.GlobalHotkeyEnabled,
             SetGlobalHotkey = v => TrayService.SetGlobalHotkeyEnabled(v),
-            GetHotkeyLabel = () => string.IsNullOrEmpty(TrayService.ActiveHotkeyLabel) ? "Alt+Space" : TrayService.ActiveHotkeyLabel,
+            GetHotkeyLabel = () => TrayService.ActiveHotkeyLabel,
+            SetTheme = ApplyThemeMode,
+            IsOffline = () => _localModelCheck.IsChecked == true,
             GetAutoStart = () => TrayService.IsAutoStartEnabled(),
             SetAutoStart = v => TrayService.SetAutoStart(v),
             GetShowSidebarDesc = () => _showSidebarDescriptions,
-            SetShowSidebarDesc = v => { _showSidebarDescriptions = v; RenderContacts(); },
+            SetShowSidebarDesc = v =>
+            {
+                _showSidebarDescriptions = v;
+                TrayService.SetDisplayPreferences(v, _showFollowupSuggestions);
+                RenderContacts();
+            },
             GetShowFollowupChips = () => _showFollowupSuggestions,
-            SetShowFollowupChips = v => { _showFollowupSuggestions = v; RenderMessages(animateStage: false, scrollToBottom: false); },
+            SetShowFollowupChips = v =>
+            {
+                _showFollowupSuggestions = v;
+                TrayService.SetDisplayPreferences(_showSidebarDescriptions, v);
+                RenderMessages(animateStage: false, scrollToBottom: false);
+            },
             GetWebSearchEnabled = () => _webSearchEnabled,
             SetWebSearchEnabled = v => { _webSearchEnabled = v; UpdateScopeUi(); },
             GetComputerUseEnabled = () => _computerUseEnabled,
@@ -10969,6 +11097,7 @@ public sealed class MainWindow : Window
     {
         string key = CurrentView + "::" + CurrentSession;
         _promptInput.Text = _drafts.TryGetValue(key, out string? saved) ? saved : "";
+        _promptInput.CaretIndex = _promptInput.Text.Length;
         _promptPlaceholder.Visibility = string.IsNullOrEmpty(_promptInput.Text) ? Visibility.Visible : Visibility.Collapsed;
     }
 

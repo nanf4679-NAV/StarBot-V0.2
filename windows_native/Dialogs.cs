@@ -13,7 +13,7 @@ namespace AgyWorkbench;
 public static class StarryDialogChrome
 {
     // Shared surface for dialogs that need their own scrolling content and fixed controls.
-    internal static Border WrapSurface(Window win, string title, double width, UIElement content)
+    internal static Border WrapSurface(Window win, string title, double width, UIElement content, bool subtle = false)
     {
         win.Title = title;
         win.Width = width;
@@ -74,7 +74,14 @@ public static class StarryDialogChrome
         hostGrid.Children.Add(shadowLayer);
         hostGrid.Children.Add(card);
         win.Content = hostGrid;
-        win.Loaded += (_, _) => UiMotion.PopOpen(hostGrid);
+        win.Loaded += (_, _) =>
+        {
+            if (!SystemParameters.ClientAreaAnimation) return;
+            if (subtle)
+                hostGrid.BeginAnimation(UIElement.OpacityProperty, new System.Windows.Media.Animation.DoubleAnimation(0, 1,
+                    TimeSpan.FromMilliseconds(105)) { FillBehavior = System.Windows.Media.Animation.FillBehavior.Stop });
+            else UiMotion.PopOpen(hostGrid);
+        };
         return card;
     }
 

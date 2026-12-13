@@ -535,19 +535,18 @@ public sealed class App : Application
                    xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
                    TargetType="Slider">
               <Setter Property="Height" Value="20"/>
-              <Setter Property="FocusVisualStyle" Value="{x:Null}"/>
               <Setter Property="Background" Value="Transparent"/>
               <Setter Property="Template">
                 <Setter.Value>
                   <ControlTemplate TargetType="Slider">
                     <Grid VerticalAlignment="Center" Height="20" Background="Transparent">
-                      <Border Height="4" CornerRadius="2" Background="#252A3B" VerticalAlignment="Center"/>
+                      <Border Height="4" CornerRadius="2" Background="{DynamicResource UiTheme.LineStrong}" VerticalAlignment="Center"/>
                       <Track x:Name="PART_Track" VerticalAlignment="Center">
                         <Track.DecreaseRepeatButton>
                           <RepeatButton Command="Slider.DecreaseLarge" Focusable="False">
                             <RepeatButton.Template>
                               <ControlTemplate TargetType="RepeatButton">
-                                <Border Height="4" CornerRadius="2" Background="#6366F1"/>
+                                <Border Height="4" CornerRadius="2" Background="{DynamicResource UiTheme.InkPrimary}"/>
                               </ControlTemplate>
                             </RepeatButton.Template>
                           </RepeatButton>
@@ -565,7 +564,7 @@ public sealed class App : Application
                           <Thumb Focusable="False">
                             <Thumb.Template>
                               <ControlTemplate TargetType="Thumb">
-                                <Ellipse x:Name="knob" Width="13" Height="13" Fill="#F4F4F6" Stroke="#6366F1" StrokeThickness="2"/>
+                                <Ellipse x:Name="knob" Width="13" Height="13" Fill="{DynamicResource UiTheme.CardWhite}" Stroke="{DynamicResource UiTheme.InkPrimary}" StrokeThickness="2"/>
                                 <ControlTemplate.Triggers>
                                   <Trigger Property="IsMouseOver" Value="True">
                                     <Setter TargetName="knob" Property="Width" Value="15"/>
@@ -895,6 +894,8 @@ public sealed class App : Application
                     OpenCloudPcPane = () => { },
                     OpenExtensions = () => { },
                     OpenPluginImporter = () => { },
+                    OpenSessionImporter = () => { },
+                    SetTheme = win.ApplyThemeMode,
                     OpenAutomations = () => { },
                     OpenSafetyCenter = () => { },
                     OpenWorkspacePicker = () => { },
@@ -970,7 +971,7 @@ public sealed class App : Application
             case "screenshot_tray_menu":
             {
                 string outPath = cmd["path"]?.GetValue<string>() ?? "";
-                var popup = win.TrayService.CreatePopupForPreview("Ctrl+Shift+Space");
+                var popup = win.TrayService.CreatePopupForPreview(cmd["hotkey"]?.GetValue<string>() ?? "Ctrl+Shift+Space");
                 popup.WindowStartupLocation = WindowStartupLocation.CenterScreen;
                 popup.Show();
                 popup.UpdateLayout();

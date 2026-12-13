@@ -10,11 +10,23 @@
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
-[Windows v0.2.5](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [版本记录](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
+[Windows v0.2.5.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [版本记录](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
 
 ![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
 
-## v0.2.5 · 批量处理与会话切换
+## v0.2.5.1 · 设置、搜索与群聊点名
+
+按 `Ctrl+,` 打开设置，主题、托盘和快捷键都在「通用」。想找 Codex，按 `Ctrl+F` 搜它的名字。
+
+- 「订阅与模型」分为「本机 CLI」和「API 平台」。展开 Codex、Claude Code、DeepSeek Harness 或 Antigravity，查看各自的接入选项。
+- 按 `Ctrl+K` 搜聊天记录、群聊、助手和指令。翻完旧消息，点「回到最新」继续聊。
+- 点群聊输入框里的「@ 点名」，可以一次选中多位助手。切到别的对话再回来，草稿和点名都还在。
+
+![通用设置](docs/screenshots/18-settings.png)
+
+[浅色界面](docs/screenshots/19-settings-light.png) · [本机 CLI](docs/screenshots/12-subscriptions-import.png) · [群聊点名](docs/screenshots/20-group-mentions.png) · [发布说明](docs/releases/v0.2.5.1.md)
+
+### v0.2.5 · 批量处理与会话切换
 
 拖入一个文件夹，选择「提取要点」，就能逐份整理资料。想换成自己的提示词，点「编辑要求」。并发数量和文件名筛选放在「更多设置」里。
 
@@ -52,7 +64,7 @@
 - **导入本地智能体会话（Codex / Claude Code / DeepSeek / Antigravity）**：
   - 全程只读并发扫描本机 **Codex**（`~/.codex/sessions`）、**Claude Code**（`~/.claude/projects`）、**DeepSeek Harness**（`~/.dsh/sessions`，支持多帧 `.jsonl.zstd` 批处理解压）与 **Antigravity**（`transcript.jsonl` + 会话标题库）历史对话，扫描界面实时跳动四家条数。
   - 支持按来源筛选、关键词搜索、指定导入目标助手与多选一键导入；重复导入同一外部会话时自动**增量追加新回合（「顺带刷新已导入会话」）**，导入后直接在 StarBot 中无缝续聊。
-  - 可从左侧栏「最近会话 → 导入」、顶部菜单「工作区 → 导入本地会话」或「设置 → 插件、规则与记忆」随时打开。
+  - 可从左侧栏「最近会话 → 导入」、顶部菜单「工作区 → 导入本地会话」或「设置 → 工作区与安全」随时打开。
 
 ### v0.2.2 核心亮点：原厂编码引擎内置与四级零门槛上手阶梯
 
@@ -62,7 +74,7 @@
   - **`DeepSeek Harness`（`deepseek_harness`）**：国内最简零 Key 试用首选——安装并登录 DeepSeek Harness 即可领取官方 2 元新人体验额度，StarBot 自动检测直连（支持本机服务与 UTF-8 CLI 双通道）。
   - **`Claude Code`（`claude_code`）**：直接复用本机 Claude Pro / Max 原厂订阅（流式正文 + 思考过程 + 真实 Token 计量），无需购买昂贵按量 API。
   - 连同已内置的 **`OpenAI Codex`** 与 **`Antigravity ACP`**，凑齐四大原厂编码引擎。
-- **可选安全钩子与生态同步（保留原厂订阅 · 一键无损撤回）**：设置中心「订阅与模型」新增「原生编码引擎与安全钩子」面板，支持查看官网下载链接、一键复制安装命令、一键同步 StarBot 的全局规则、长期记忆、自定义 Skills、Codex MCP 与 Claude Code `PreToolUse` 安全拦截钩子，所有改动均写入显式受管区块，随时一键无损撤回。
+- **可选安全钩子与生态同步（保留原厂订阅 · 一键无损撤回）**：在「设置 → 订阅与模型 → 本机 CLI」中展开对应工具，支持查看官网下载链接、一键复制安装命令、一键同步 StarBot 的全局规则、长期记忆、自定义 Skills、Codex MCP 与 Claude Code `PreToolUse` 安全拦截钩子，所有改动均写入显式受管区块，随时一键无损撤回。
 - **推荐新手四级上手阶梯**：
   1. **国内最快零 Key 体验**：安装 [DeepSeek Harness](https://github.com/deepseek-ai/deepseek-harness)（`npm install -g @deepseek-ai/dsh`）登录即领 2 元额度直接开聊；
   2. **免费额度扩充 / 多模型混搭**：前往 [硅基流动 SiliconFlow](https://cloud.siliconflow.cn/i/DeG8SDq5)（*注：含作者邀请码，新用户注册双方均可获赠官方免费额度，完全自愿，也可自行前往官网*）或智谱 `GLM-4-Flash` / 阿里云百炼 / 火山方舟领额度导入模型池；
@@ -86,7 +98,7 @@
 
 ### 1. 下载安装包
 
-下载 [Windows x64 独立版](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5)。本次只发布 Windows 程序，Android 用户仍可从 [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) 获取 APK。
+下载 [Windows x64 独立版](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1)。本次只发布 Windows 程序，Android 用户仍可从 [v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) 获取 APK。
 
 Windows 10/11 x64 用户下载独立版 EXE，双击打开，跟着首次「新手引导」选择本机引擎或填入 API Key 即可开始聊天。包内已嵌入 Python 引擎与 .NET 8 桌面运行时，无需额外装环境。Android 8 及以上用户安装 APK 后，与电脑配对即可使用。
 
@@ -102,7 +114,7 @@ cd starbot
 
 ### 3. 自行编译原生客户端
 
-Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.5-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.5.1-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
 python -m pip install pyinstaller cryptography

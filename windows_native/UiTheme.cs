@@ -371,6 +371,44 @@ public static class UiTheme
         return tb;
     }
 
+    // Shared list item surface. Use dynamic resources in templates so changing theme never freezes global brushes.
+    internal static Button RowButton(string name)
+    {
+        var button = new Button
+        {
+            Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand,
+            BorderThickness = new Thickness(1), BorderBrush = Brushes.Transparent,
+            MinHeight = 42, Padding = new Thickness(10, 6, 10, 6), FocusVisualStyle = null, Template = RowTemplate
+        };
+        System.Windows.Automation.AutomationProperties.SetName(button, name);
+        return button;
+    }
+
+    internal static readonly ControlTemplate RowTemplate = MakeRowTemplate();
+
+    private static ControlTemplate MakeRowTemplate()
+    {
+        var border = new FrameworkElementFactory(typeof(Border), "frame");
+        border.SetValue(Border.CornerRadiusProperty, new CornerRadius(7));
+        border.SetValue(Border.BorderThicknessProperty, new Thickness(1));
+        border.SetValue(Border.BackgroundProperty, new TemplateBindingExtension(Control.BackgroundProperty));
+        border.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
+        var content = new FrameworkElementFactory(typeof(ContentPresenter));
+        content.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
+        border.AppendChild(content);
+        var template = new ControlTemplate(typeof(System.Windows.Controls.Primitives.ButtonBase)) { VisualTree = border };
+        void Add(DependencyProperty property, DependencyProperty dest, string key)
+        {
+            var t = new Trigger { Property = property, Value = true };
+            t.Setters.Add(new Setter(dest, Dyn(key), "frame"));
+            template.Triggers.Add(t);
+        }
+        Add(UIElement.IsMouseOverProperty, Border.BackgroundProperty, "UiTheme.CardHover");
+        Add(System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty, Border.BackgroundProperty, "UiTheme.LineStrong");
+        Add(UIElement.IsKeyboardFocusedProperty, Border.BorderBrushProperty, "UiTheme.InkMuted");
+        return template;
+    }
+
     public static Button CreatePillButton(string text, bool primary = false, bool lagoon = false, bool quiet = false, bool danger = false)
     {
         // 统一按钮三阶视觉度量衡：主行动钮（高反差黑白）/ 次级中性钮（含历史 lagoon 统一收归中性）/ 幽灵透明钮 / 危险操作钮
@@ -415,6 +453,9 @@ public static class UiTheme
             primary ? Dyn("UiTheme.PrimaryBtnHover") : danger ? Dyn("UiTheme.DangerText") : (quiet ? Brushes.Transparent : Dyn("UiTheme.LineStrong")), "bd"));
         template.Triggers.Add(hover);
 
+        var keyboardFocus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
+        keyboardFocus.Setters.Add(new Setter(Border.BorderBrushProperty, Dyn("UiTheme.InkMuted"), "bd"));
+        template.Triggers.Add(keyboardFocus);
         var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
         disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.42, "bd"));
         template.Triggers.Add(disabled);
@@ -425,7 +466,10 @@ public static class UiTheme
         var pressScale = new ScaleTransform(1.0, 1.0);
         btn.RenderTransformOrigin = new Point(0.5, 0.5);
         btn.RenderTransform = pressScale;
-        btn.PreviewMouseLeftButtonDown += (_, _) => UiMotion.AnimateScale(pressScale, 0.972, 75);
+        btn.PreviewMouseLeftButtonDown += (_, _) =>
+        {
+            if (SystemParameters.ClientAreaAnimation) UiMotion.AnimateScale(pressScale, 0.976, 75);
+        };
         btn.PreviewMouseLeftButtonUp += (_, _) => UiMotion.AnimateScale(pressScale, 1.0, 150);
         btn.MouseLeave += (_, _) => UiMotion.AnimateScale(pressScale, 1.0, 130);
         return btn;
@@ -1383,7 +1427,7 @@ public static class UiMotion
     /// <summary>
     /// macOS 级 60~144fps 惯性顺滑滚轮滚动（告别 Windows WPF 生硬的 48px 阶梯跳滚，静止自动卸载回调零 CPU 占用）。
     /// </summary>
-    public static void AttachSmoothScroll(ScrollViewer sv)
+    public static Action AttachSmoothScroll(ScrollViewer sv)
     {
         double targetOffset = 0;
         bool active = false;
@@ -1432,18 +1476,21 @@ public static class UiMotion
                 CompositionTarget.Rendering += renderHandler;
             }
         };
-        sv.Unloaded += (_, _) =>
+        void Stop()
         {
-            if (active && renderHandler != null)
-            {
-                CompositionTarget.Rendering -= renderHandler;
-                active = false;
-            }
-        };
+            if (!active) return;
+            CompositionTarget.Rendering -= renderHandler;
+            active = false;
+        }
+        sv.Unloaded += (_, _) => Stop();
+        sv.PreviewKeyDown += (_, _) => Stop();
+        sv.PreviewMouseDown += (_, _) => Stop();
+        return Stop;
     }
 
     public static void PopOpen(UIElement element, Point? origin = null)
     {
+        if (!SystemParameters.ClientAreaAnimation) return;
         SpringPopIn(element, fromScale: 0.94, fromY: 8.0, stiffness: 470.0, damping: 32.0, origin: origin ?? new Point(0.5, 0.0));
     }
 
