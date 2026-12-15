@@ -455,7 +455,7 @@ public sealed class VoiceStudioWindow : Window
     private readonly StackPanel _captionsStack;
     private readonly StackPanel _jobsStack;
 
-    // 抽屉式语音与前置快答设置页（深浅主题切换时无损重建）
+    // 语音与前置快答设置页
     private Border _settingsSheet = null!;
     private Border _modeNativeCard = null!;
     private Border _modeOmniCard = null!;
@@ -476,6 +476,8 @@ public sealed class VoiceStudioWindow : Window
     private ComboBox _regionCombo = null!;
     private PasswordBox _keyInput = null!;
     private TextBlock _keyHint = null!;
+    private TextBlock _settingsFeedback = null!;
+    private Expander _bailianOptions = null!;
     private Expander _customOssExpander = null!;
     private TextBox _customSttUrlInput = null!;
     private TextBox _customSttModelInput = null!;
@@ -491,7 +493,7 @@ public sealed class VoiceStudioWindow : Window
     private readonly Border _bargeInBar;
     private readonly TextBlock _bargeInText;
 
-    // 状态字段（跨深浅主题重建保持同步）
+    // 已保存的语音状态
     private string _engineMode = "native_agent";
     private string _selectedVoiceName = "Tina";
     private string _sttEngineHint = "";
@@ -537,6 +539,12 @@ public sealed class VoiceStudioWindow : Window
     private readonly DispatcherTimer _clockTimer;
     private DateTime? _connectedSince;
     private double _tick;
+    private bool _dialing;
+    private bool _savingVoiceSettings;
+    private bool _resumeFailedSave;
+    private int _settingsRevision;
+    private readonly Grid _callSurface;
+    private string _selectedMode = "native_agent";
     private string _renderedAvatarId = "";
     private bool _captionsEnabled = true;
 
@@ -598,7 +606,7 @@ public sealed class VoiceStudioWindow : Window
         };
         _screenRoot.Children.Add(_ambientGlow);
 
-        var mainGrid = new Grid { Margin = new Thickness(18, 14, 18, 18) };
+        var mainGrid = _callSurface = new Grid { Margin = new Thickness(18, 14, 18, 18) };
         mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         mainGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
         mainGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
@@ -619,11 +627,7 @@ public sealed class VoiceStudioWindow : Window
         {
             if (_settingsSheet.Visibility == Visibility.Visible)
                 _settingsSheet.Visibility = Visibility.Collapsed;
-            else
-            {
-                SyncSettingsControlsFromState();
-                _settingsSheet.Visibility = Visibility.Visible;
-            }
+            else OpenVoiceSettings();
         };
         topBar.Children.Add(_gearBtn);
 
@@ -743,6 +747,7 @@ public sealed class VoiceStudioWindow : Window
         _avatarFrame.RenderTransform = _portraitParallax;
         orbGrid.MouseMove += (_, e) =>
         {
+            if (!UiMotion.Enabled) return;
             var pt = e.GetPosition(orbGrid);
             double nx = Math.Clamp((pt.X / 148.0 - 0.5) * 2.0, -1, 1);
             double ny = Math.Clamp((pt.Y / 148.0 - 0.5) * 2.0, -1, 1);
@@ -760,6 +765,8 @@ public sealed class VoiceStudioWindow : Window
         _callerNameText = new TextBlock
         {
             Text = "总管",
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 272,
             FontSize = 20,
             FontWeight = FontWeights.Bold,
             Foreground = UiTheme.InkPrimary,
@@ -779,7 +786,9 @@ public sealed class VoiceStudioWindow : Window
         };
         _callerModelText = new TextBlock
         {
-            Text = "双脑快答 · 自动高速前置 + 总管",
+            Text = "自动快答 · 总管",
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 245,
             FontSize = 11,
             FontWeight = FontWeights.Medium,
             Foreground = UiTheme.InkSecondary,
@@ -801,16 +810,12 @@ public sealed class VoiceStudioWindow : Window
             ToolTip = "点击配置前置极速快答模型与声线",
             Child = badgeRow,
         };
-        _callerModelBadge.MouseLeftButtonUp += (_, _) =>
-        {
-            SyncSettingsControlsFromState();
-            _settingsSheet.Visibility = Visibility.Visible;
-        };
+        BindAction(_callerModelBadge, "语音设置", OpenVoiceSettings);
         callerStage.Children.Add(_callerModelBadge);
 
         _callerStateText = new TextBlock
         {
-            Text = "已就绪 · 轻点下方拨号开始实时对话",
+            Text = "准备好后，点拨打开始通话",
             FontSize = 12,
             Foreground = UiTheme.InkSecondary,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -835,6 +840,8 @@ public sealed class VoiceStudioWindow : Window
             {
                 Width = 3.0,
                 Height = 4.0,
+                RenderTransformOrigin = new Point(0.5, 0.5),
+                RenderTransform = new ScaleTransform(),
                 CornerRadius = new CornerRadius(1.5),
                 Margin = new Thickness(2.8, 0, 2.8, 0),
                 VerticalAlignment = VerticalAlignment.Center,
@@ -929,13 +936,13 @@ public sealed class VoiceStudioWindow : Window
             Child = _muteIconPath,
         };
         UiMotion.AttachSpring(_muteCircle, 1.06, 0.93);
-        _muteCircle.MouseLeftButtonUp += async (_, _) =>
+        BindAction(_muteCircle, "静音或取消静音", async () =>
         {
             if (!_voice.IsCallActive) return;
             CancelPttCapture();
             await _voice.SetMutedAsync(!_voice.IsMuted);
             SyncCallUi();
-        };
+        });
         _muteLabel = new TextBlock
         {
             Text = "静音",
@@ -976,7 +983,16 @@ public sealed class VoiceStudioWindow : Window
             Child = _callIconPath,
         };
         UiMotion.AttachSpring(_callCircle, 1.06, 0.92);
-        _callCircle.MouseLeftButtonUp += async (_, _) =>
+        _callLabel = new TextBlock
+        {
+            Text = "拨打",
+            FontSize = 11.8,
+            FontWeight = FontWeights.SemiBold,
+            Foreground = UiTheme.InkPrimary,
+            HorizontalAlignment = HorizontalAlignment.Center,
+            Margin = new Thickness(0, 6, 0, 0),
+        };
+        BindAction(_callCircle, "拨打或挂断", async () =>
         {
             if (_voice.IsCallActive)
             {
@@ -984,11 +1000,16 @@ public sealed class VoiceStudioWindow : Window
                 await _voice.HangUpAsync();
                 return;
             }
+            if (_dialing) return;
+            if (_savingVoiceSettings)
+            {
+                _callerStateText.Text = "正在保存语音设置，请稍后再拨打";
+                return;
+            }
             bool canStart = _engineMode == "native_agent" ? _nativeReady : _omniReady;
             if (!canStart)
             {
-                SyncSettingsControlsFromState();
-                _settingsSheet.Visibility = Visibility.Visible;
+                OpenVoiceSettings();
                 _callerStateText.Text = _engineMode == "native_agent"
                     ? "请先在设置中配置语音识别服务（百炼 / OpenCode / Gemini / OpenAI / 开源 STT）"
                     : "百炼专线模式请先填入百炼业务空间与 API Key";
@@ -1000,23 +1021,24 @@ public sealed class VoiceStudioWindow : Window
             _usagePill.Visibility = Visibility.Collapsed;
             _connectedSince = null;
             SyncCallerIdentity();
-            await _voice.StartCallAsync(_getMembers(), new JsonObject
+            _dialing = true;
+            _callLabel.Text = "连接中…";
+            try
             {
-                ["engine_mode"] = _engineMode,
-                ["voice"] = _selectedVoiceName,
-                ["ptt_mode"] = _pttMode,
-            });
-            SyncCallUi();
-        };
-        _callLabel = new TextBlock
-        {
-            Text = "拨打",
-            FontSize = 11.8,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.InkPrimary,
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 6, 0, 0),
-        };
+                await _voice.StartCallAsync(_getMembers(), new JsonObject
+                {
+                    ["engine_mode"] = _engineMode,
+                    ["voice"] = _selectedVoiceName,
+                    ["ptt_mode"] = _pttMode,
+                });
+            }
+            catch (Exception ex) { _callerStateText.Text = ex.Message; }
+            finally
+            {
+                _dialing = false;
+                SyncCallUi();
+            }
+        });
         centerCol.Children.Add(_callCircle);
         centerCol.Children.Add(_callLabel);
         Grid.SetColumn(centerCol, 1);
@@ -1045,11 +1067,12 @@ public sealed class VoiceStudioWindow : Window
             Child = _captionToggleGlyph,
         };
         UiMotion.AttachSpring(_captionToggleCircle, 1.06, 0.93);
-        _captionToggleCircle.MouseLeftButtonUp += (_, _) =>
+        BindAction(_captionToggleCircle, "显示或隐藏字幕", () =>
         {
             _captionsEnabled = !_captionsEnabled;
+            if (_captionsEnabled) _captionsScroll.ScrollToEnd();
             SyncCallUi();
-        };
+        });
         _captionToggleLabel = new TextBlock
         {
             Text = "字幕开",
@@ -1085,7 +1108,7 @@ public sealed class VoiceStudioWindow : Window
             Child = _bargeInText,
         };
         UiMotion.AttachSpring(_bargeInBar, 1.03, 0.96);
-        _bargeInBar.MouseLeftButtonUp += async (_, _) => await _voice.InterruptAsync();
+        BindAction(_bargeInBar, "打断回复", async () => await _voice.InterruptAsync());
 
         // 按住说话大胶囊
         _pttHoldText = new TextBlock
@@ -1134,6 +1157,13 @@ public sealed class VoiceStudioWindow : Window
 
         PreviewKeyDown += async (_, e) =>
         {
+            if (e.Key == Key.Escape && _settingsSheet.Visibility == Visibility.Visible)
+            {
+                if (Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true }) return;
+                e.Handled = true;
+                _settingsSheet.Visibility = Visibility.Collapsed;
+                return;
+            }
             if (e.Key != Key.Space || Keyboard.Modifiers != ModifierKeys.None || !_voice.IsCallActive || !_voice.IsPttMode ||
                 _settingsSheet.Visibility == Visibility.Visible) return;
             e.Handled = true;
@@ -1146,7 +1176,11 @@ public sealed class VoiceStudioWindow : Window
             await ReleasePttAsync(PttSource.Keyboard);
         };
         Deactivated += (_, _) => CancelPttCapture();
-        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) CancelPttCapture(); };
+        StateChanged += (_, _) =>
+        {
+            if (WindowState == WindowState.Minimized) CancelPttCapture();
+            SyncVoiceTimers();
+        };
 
         _settingsSheet = BuildSettingsOverlayCard();
         _screenRoot.Children.Add(_settingsSheet);
@@ -1163,6 +1197,11 @@ public sealed class VoiceStudioWindow : Window
             UiTheme.ThemeChanged -= OnThemeChanged;
             AvatarAppearanceStore.AppearanceChanged -= OnAvatarAppearanceChanged;
             _animTimer?.Stop();
+            _voice.PhaseChanged -= HandlePhaseChanged;
+            _voice.TranscriptLine -= HandleTranscriptLine;
+            _voice.JobUpdated -= HandleJobUpdated;
+            _voice.UsageReported -= HandleUsageReported;
+            _voice.CallEnded -= HandleCallEnded;
             _clockTimer?.Stop();
         };
 
@@ -1172,13 +1211,15 @@ public sealed class VoiceStudioWindow : Window
             {
                 ApplyTheme();
                 SyncCallerIdentity();
+                if (_captionsEnabled) _captionsScroll.ScrollToEnd();
                 UiMotion.PopOpen(_shellFrame);
             }
             else CancelPttCapture();
+            SyncVoiceTimers();
         };
 
         // 订阅底层语音事件
-        _voice.PhaseChanged += (phase, msg) => Dispatcher.Invoke(() =>
+        void HandlePhaseChanged(string phase, string msg) => Dispatcher.Invoke(() =>
         {
             if (phase is "connected" or "listening" or "speaking" or "thinking" && _connectedSince == null)
             {
@@ -1191,28 +1232,68 @@ public sealed class VoiceStudioWindow : Window
             SyncCallerIdentity();
             SyncCallUi();
         });
-        _voice.TranscriptLine += (speaker, text) => Dispatcher.Invoke(() => AppendCaption(speaker, text));
-        _voice.JobUpdated += job => Dispatcher.Invoke(() => RenderJobPill(job));
-        _voice.UsageReported += tokens => Dispatcher.Invoke(() =>
+        void HandleTranscriptLine(string speaker, string text) => Dispatcher.Invoke(() => AppendCaption(speaker, text));
+        void HandleJobUpdated(JsonObject job) => Dispatcher.Invoke(() => RenderJobPill(job));
+        void HandleUsageReported(int tokens) => Dispatcher.Invoke(() =>
         {
             _usagePillText.Text = $"本轮消耗 {tokens} Token";
             _usagePill.Visibility = Visibility.Visible;
         });
-        _voice.CallEnded += msg => Dispatcher.Invoke(() =>
+        void HandleCallEnded(string msg) => Dispatcher.Invoke(() =>
         {
             _connectedSince = null;
             _callerStateText.Text = string.IsNullOrWhiteSpace(msg) ? "通话已结束" : msg;
             SyncCallUi();
         });
 
-        // 60fps 丝滑声场动效
+        _voice.PhaseChanged += HandlePhaseChanged;
+        _voice.TranscriptLine += HandleTranscriptLine;
+        _voice.JobUpdated += HandleJobUpdated;
+        _voice.UsageReported += HandleUsageReported;
+        _voice.CallEnded += HandleCallEnded;
+        // Only animate the visible live call. The elapsed time is derived from UTC
+        // so hiding the panel also stops the clock without losing call duration.
         _animTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
         _animTimer.Tick += (_, _) => AnimateSonicWaves();
-        _animTimer.Start();
+        _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
+        _clockTimer.Tick += (_, _) => SyncVoiceTimers();
+    }
 
-        _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
-        _clockTimer.Tick += (_, _) => UpdateCallClock();
-        _clockTimer.Start();
+    private void SyncVoiceTimers()
+    {
+        if (_animTimer == null || _clockTimer == null) return;
+        bool live = IsVisible && WindowState != WindowState.Minimized &&
+            _settingsSheet.Visibility != Visibility.Visible && _voice.IsCallActive;
+        _clockTimer.IsEnabled = live;
+        if (live) UpdateCallClock();
+        bool animate = live && UiMotion.Enabled && !_voice.IsMuted;
+        if (animate == _animTimer.IsEnabled) return;
+        _animTimer.IsEnabled = animate;
+        if (animate) return;
+        foreach (var ring in new[] { _ringOuter, _ringMid, _ringInner })
+        {
+            var scale = (ScaleTransform)ring.RenderTransform;
+            scale.ScaleX = scale.ScaleY = 1;
+        }
+        for (int i = 0; i < _waveBars.Count; i++)
+        {
+            _barHeights[i] = 4;
+            ((ScaleTransform)_waveBars[i].RenderTransform).ScaleY = 1;
+        }
+    }
+
+    // Space belongs to push-to-talk. Enter activates a focused control once.
+    private static void BindAction(Border target, string name, Action action)
+    {
+        target.Focusable = true;
+        System.Windows.Automation.AutomationProperties.SetName(target, name);
+        target.MouseLeftButtonUp += (_, e) => { e.Handled = true; action(); };
+        target.KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
+            e.Handled = true;
+            if (!e.IsRepeat) action();
+        };
     }
 
     private bool PttReady => _voice.IsCallActive && _voice.IsPttMode && !_voice.IsMuted &&
@@ -1264,9 +1345,10 @@ public sealed class VoiceStudioWindow : Window
     {
         Dispatcher.Invoke(() =>
         {
-            bool wasSettingsOpen = _settingsSheet.Visibility == Visibility.Visible;
+            // Shared brushes recolor the existing controls. Rebuilding them here
+            // would discard unsaved voice choices, scroll position and focus.
             ApplyTheme();
-            RebuildSettingsSheet(keepOpen: wasSettingsOpen);
+            RefreshModeCardsStyle();
         });
     }
 
@@ -1308,21 +1390,21 @@ public sealed class VoiceStudioWindow : Window
         _minBtn.Content = CreateCustomStrokeIcon("M3.2,8 L12.8,8", UiTheme.InkSecondary, 13);
 
         _centerTimerPill.Background = UiTheme.CardSoft;
-        _centerTimerPill.BorderBrush = UiTheme.LineBorder;
+        _centerTimerPill.BorderBrush = Brushes.Transparent;
         _callerNameText.Foreground = UiTheme.InkPrimary;
-        _callerModelBadge.Background = UiTheme.CardSoft;
-        _callerModelBadge.BorderBrush = UiTheme.LineBorder;
+        _callerModelBadge.Background = Brushes.Transparent;
+        _callerModelBadge.BorderBrush = Brushes.Transparent;
         _callerModelText.Foreground = UiTheme.InkSecondary;
         _callerStateText.Foreground = UiTheme.InkSecondary;
 
         foreach (var bar in _waveBars) bar.Background = UiTheme.InkPrimary;
 
-        _usagePill.Background = UiTheme.CardSoft;
-        _usagePill.BorderBrush = UiTheme.LineBorder;
+        _usagePill.Background = Brushes.Transparent;
+        _usagePill.BorderBrush = Brushes.Transparent;
         _usagePillText.Foreground = UiTheme.InkMuted;
 
         _captionsOverlay.Background = UiTheme.CardSoft;
-        _captionsOverlay.BorderBrush = UiTheme.LineBorder;
+        _captionsOverlay.BorderBrush = Brushes.Transparent;
 
         _bargeInBar.Background = UiTheme.CardHover;
         _bargeInBar.BorderBrush = UiTheme.LineStrong;
@@ -1339,18 +1421,6 @@ public sealed class VoiceStudioWindow : Window
         }
 
         SyncCallUi();
-    }
-
-    private void RebuildSettingsSheet(bool keepOpen)
-    {
-        if (_settingsSheet != null)
-        {
-            _screenRoot.Children.Remove(_settingsSheet);
-        }
-        _settingsSheet = BuildSettingsOverlayCard();
-        _settingsSheet.Visibility = keepOpen ? Visibility.Visible : Visibility.Collapsed;
-        _screenRoot.Children.Add(_settingsSheet);
-        SyncSettingsControlsFromState();
     }
 
     private static Button CreateGhostVectorButton(string iconKey, string tooltip)
@@ -1401,11 +1471,15 @@ public sealed class VoiceStudioWindow : Window
         SyncCallerIdentity();
     }
 
-    internal void OpenSettingsSheetForTest()
+    private void OpenVoiceSettings()
     {
-        SyncSettingsControlsFromState();
+        _settingsRevision++;
+        if (!_savingVoiceSettings && !_resumeFailedSave) SyncSettingsControlsFromState();
+        _resumeFailedSave = false;
         _settingsSheet.Visibility = Visibility.Visible;
     }
+
+    internal void OpenSettingsSheetForTest() => OpenVoiceSettings();
 
     internal void CloseSettingsSheetForTest()
     {
@@ -1469,7 +1543,7 @@ public sealed class VoiceStudioWindow : Window
     {
         var overlay = new Border
         {
-            Background = UiTheme.IsLightTheme ? UiTheme.BrushHex("#FFFFFF") : UiTheme.BrushHex("#111114"),
+            Background = UiTheme.WarmPaper,
             CornerRadius = new CornerRadius(21),
             Padding = new Thickness(18, 14, 18, 16),
             Visibility = Visibility.Collapsed,
@@ -1483,14 +1557,12 @@ public sealed class VoiceStudioWindow : Window
         head.Children.Add(closeCfg);
         head.Children.Add(new TextBlock
         {
-            Text = "语音与双脑设置",
+            Text = "语音设置",
             FontSize = 15.5,
             FontWeight = FontWeights.Bold,
             Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
         });
-        st.Children.Add(head);
-
         // =====================================================================
         // 卡片 1：前置极速快答语言模型（核心低延迟方案）
         // =====================================================================
@@ -1508,7 +1580,7 @@ public sealed class VoiceStudioWindow : Window
         var fastHeader = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 4) };
         fastHeader.Children.Add(new TextBlock
         {
-            Text = "前置极速快答大脑",
+            Text = "前置快答",
             FontSize = 12.6,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -1525,7 +1597,9 @@ public sealed class VoiceStudioWindow : Window
         };
         _fastLlmStatusText = new TextBlock
         {
-            Text = "自动复用高速模型",
+            Text = "自动选择",
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            MaxWidth = 154,
             FontSize = 10.8,
             Foreground = UiTheme.InkSecondary,
             VerticalAlignment = VerticalAlignment.Center,
@@ -1538,7 +1612,7 @@ public sealed class VoiceStudioWindow : Window
 
         fastStack.Children.Add(new TextBlock
         {
-            Text = "简单问答 1 秒直答并记入上下文；需要查文件、写代码或深度思考时先秒回过渡语，同步拉起后台总管。",
+            Text = "简单问题先回答，文件和代码任务交给总管。",
             FontSize = 10.8,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -1547,7 +1621,7 @@ public sealed class VoiceStudioWindow : Window
 
         _fastLlmEnabledCheck = new CheckBox
         {
-            Content = "开启前置快答（强烈推荐 · 告别思考冷场）",
+            Content = "启用快答",
             Foreground = UiTheme.InkPrimary,
             FontSize = 11.6,
             IsChecked = _fastLlmEnabled,
@@ -1557,7 +1631,7 @@ public sealed class VoiceStudioWindow : Window
 
         fastStack.Children.Add(new TextBlock { Text = "快答模型来源", FontSize = 11, Foreground = UiTheme.InkSecondary });
         _fastLlmModeCombo = new ComboBox { Margin = new Thickness(0, 4, 0, 6), Padding = new Thickness(8, 5, 8, 5) };
-        _fastLlmModeCombo.Items.Add(new ComboBoxItem { Content = "自动选最快模型（Flash 优先）", Tag = "auto" });
+        _fastLlmModeCombo.Items.Add(new ComboBoxItem { Content = "自动选择（优先 Flash）", Tag = "auto" });
         _fastLlmModeCombo.Items.Add(new ComboBoxItem { Content = "自定义前置快答模型", Tag = "custom" });
         _fastLlmModeCombo.SelectedIndex = 0;
         fastStack.Children.Add(_fastLlmModeCombo);
@@ -1579,7 +1653,7 @@ public sealed class VoiceStudioWindow : Window
         _fastLlmProviderCombo.SelectedIndex = 0;
         _fastLlmCustomPanel.Children.Add(_fastLlmProviderCombo);
 
-        _fastLlmCustomPanel.Children.Add(new TextBlock { Text = "快答模型名（如 deepseek-v4.1-flash / qwen-turbo）", FontSize = 11, Foreground = UiTheme.InkSecondary });
+        _fastLlmCustomPanel.Children.Add(new TextBlock { Text = "快答模型名", FontSize = 11, Foreground = UiTheme.InkSecondary });
         _fastLlmModelInput = UiTheme.CreateInputBox();
         _fastLlmModelInput.Margin = new Thickness(0, 3, 0, 6);
         _fastLlmCustomPanel.Children.Add(_fastLlmModelInput);
@@ -1608,7 +1682,7 @@ public sealed class VoiceStudioWindow : Window
         _fastLlmModeCombo.SelectionChanged += (_, _) => UpdateFastCustomVisibility();
 
         fastCard.Child = fastStack;
-        st.Children.Add(fastCard);
+
 
         // =====================================================================
         // 卡片 2：通话模式与声线
@@ -1623,13 +1697,13 @@ public sealed class VoiceStudioWindow : Window
         });
 
         _modeNativeCard = CreateModeOptionCard(
-            "原生主管直连（推荐）",
-            "前置快答秒回 + 后台直连当前主管工具、云电脑与子智能体，对话直接写入主聊天流。",
+            "与当前助手通话",
+            "可用工具和云电脑，记录保存在当前对话。",
             "native_agent");
         _modeNativeCard.Margin = new Thickness(0, 0, 0, 6);
         _modeOmniCard = CreateModeOptionCard(
             "百炼 Omni 专线",
-            "端到端 WebRTC 纯语音模式，适合超低延迟日常闲聊（挂断后保存纪要）。",
+            "适合日常聊天，挂断后保存纪要。",
             "omni_realtime");
         _modeOmniCard.Margin = new Thickness(0, 0, 0, 8);
         st.Children.Add(_modeNativeCard);
@@ -1664,18 +1738,20 @@ public sealed class VoiceStudioWindow : Window
 
         _pttModeCheck = new CheckBox
         {
-            Content = "嘈杂环境「按住说话」（防误触发）",
+            Content = "按住说话，松开发送",
             Foreground = UiTheme.InkPrimary,
             FontSize = 11.6,
             Margin = new Thickness(0, 2, 0, 10),
         };
         st.Children.Add(_pttModeCheck);
 
+        st.Children.Add(fastCard);
+
         // 开源自托管 STT / TTS 折叠区
         var ossPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 4) };
         ossPanel.Children.Add(new TextBlock
         {
-            Text = "可选接入本地 OpenAI 兼容语音服务（Faster-Whisper / SenseVoice / Kokoro / CosyVoice2），留空自动使用内置级联。",
+            Text = "填写兼容 OpenAI 的语音服务地址，留空沿用内置服务。",
             FontSize = 10.6,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -1728,7 +1804,7 @@ public sealed class VoiceStudioWindow : Window
 
         _customOssExpander = new Expander
         {
-            Header = new TextBlock { Text = "开源自托管 STT / TTS（可选）", FontSize = 11.6, Foreground = UiTheme.InkPrimary },
+            Header = new TextBlock { Text = "自托管语音识别与合成", FontSize = 11.6, Foreground = UiTheme.InkPrimary },
             Foreground = UiTheme.InkPrimary,
             Margin = new Thickness(0, 0, 0, 8),
             Content = ossPanel,
@@ -1739,7 +1815,7 @@ public sealed class VoiceStudioWindow : Window
         _omniFieldsPanel = new StackPanel { Margin = new Thickness(0, 6, 0, 4) };
         _omniFieldsPanel.Children.Add(new TextBlock
         {
-            Text = "阿里云百炼语音密钥（DPAPI 加密；直连模式下可加速中文识别与合成，百炼专线必填）",
+            Text = "密钥由 Windows 加密保存在本机。",
             FontSize = 10.6,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -1764,9 +1840,9 @@ public sealed class VoiceStudioWindow : Window
         _omniFieldsPanel.Children.Add(_keyInput);
         _omniFieldsPanel.Children.Add(_keyHint);
 
-        var bailianExpander = new Expander
+        var bailianExpander = _bailianOptions = new Expander
         {
-            Header = new TextBlock { Text = "百炼语音密钥（可选 / 专线必填）", FontSize = 11.6, Foreground = UiTheme.InkPrimary },
+            Header = new TextBlock { Text = "百炼语音密钥（专线必填）", FontSize = 11.6, Foreground = UiTheme.InkPrimary },
             Foreground = UiTheme.InkPrimary,
             Margin = new Thickness(0, 0, 0, 6),
             IsExpanded = _engineMode == "omni_realtime",
@@ -1778,26 +1854,74 @@ public sealed class VoiceStudioWindow : Window
         saveBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
         saveBtn.Padding = new Thickness(14, 9, 14, 9);
         saveBtn.Margin = new Thickness(0, 10, 0, 0);
-        saveBtn.Click += async (_, _) => await SaveVoiceSettingsAsync();
+        saveBtn.Click += async (_, _) =>
+        {
+            if (_savingVoiceSettings) return;
+            _savingVoiceSettings = true;
+            _settingsFeedback.Text = "";
+            // A slow save must never block returning to mute or end a live call.
+            st.IsEnabled = saveBtn.IsEnabled = false;
+            saveBtn.Content = "保存中…";
+            try { await SaveVoiceSettingsAsync(); }
+            finally
+            {
+                _savingVoiceSettings = false;
+                st.IsEnabled = saveBtn.IsEnabled = true;
+                saveBtn.Content = "保存并返回通话";
+            }
+        };
 
         closeCfg.Click += (_, _) => overlay.Visibility = Visibility.Collapsed;
-        var sheetLayout = new Grid();
-        sheetLayout.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) });
-        sheetLayout.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        _settingsFeedback = new TextBlock
+        {
+            FontSize = 11.5, Foreground = UiTheme.DangerText, TextWrapping = TextWrapping.Wrap,
+            TextTrimming = TextTrimming.CharacterEllipsis, MaxHeight = 52,
+        };
+        // Keep both navigation and submission visible while the options scroll.
+        var sheetLayout = new DockPanel();
+        DockPanel.SetDock(head, Dock.Top);
+        DockPanel.SetDock(saveBtn, Dock.Bottom);
+        DockPanel.SetDock(_settingsFeedback, Dock.Bottom);
+        sheetLayout.Children.Add(head);
+        sheetLayout.Children.Add(saveBtn);
+        sheetLayout.Children.Add(_settingsFeedback);
         var scroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Padding = new Thickness(0, 0, 4, 0), Content = st };
         UiMotion.AttachSmoothScroll(scroll);
-        Grid.SetRow(scroll, 0);
-        Grid.SetRow(saveBtn, 1);
         sheetLayout.Children.Add(scroll);
-        sheetLayout.Children.Add(saveBtn);
         overlay.Child = sheetLayout;
-        overlay.IsVisibleChanged += (_, _) => { if (overlay.IsVisible) CancelPttCapture(); };
+        KeyboardNavigation.SetTabNavigation(overlay, KeyboardNavigationMode.Cycle);
+        overlay.IsVisibleChanged += (_, _) =>
+        {
+            if (overlay.IsVisible)
+            {
+                CancelPttCapture();
+                _callSurface.Visibility = Visibility.Hidden;
+                if (UiMotion.Enabled) UiMotion.SlideFadeIn(overlay, 6, 0, 145);
+                if (IsActive) closeCfg.Focus();
+            }
+            else
+            {
+                _callSurface.Visibility = Visibility.Visible;
+                if (overlay.Visibility == Visibility.Collapsed)
+                {
+                    _keyInput.Clear();
+                    _fastLlmKeyInput.Clear();
+                    _customSttKeyInput.Clear();
+                    _customTtsKeyInput.Clear();
+                }
+                if (IsActive && IsVisible) _gearBtn.Focus();
+            }
+            SyncVoiceTimers();
+        };
         return overlay;
     }
 
     private void SyncSettingsControlsFromState()
     {
         if (_fastLlmEnabledCheck == null) return;
+        _selectedMode = _engineMode;
+        _settingsFeedback.Text = "";
+        _bailianOptions.IsExpanded = _selectedMode == "omni_realtime";
         _fastLlmEnabledCheck.IsChecked = _fastLlmEnabled;
         SelectComboByTag(_fastLlmModeCombo, _fastLlmMode);
         SelectComboByTag(_fastLlmProviderCombo, _fastLlmProvider);
@@ -1896,12 +2020,12 @@ public sealed class VoiceStudioWindow : Window
             Tag = modeKey,
             Child = st,
         };
-        card.MouseLeftButtonUp += (_, _) =>
+        BindAction(card, title, () =>
         {
-            _engineMode = modeKey;
+            _selectedMode = modeKey;
+            _bailianOptions.IsExpanded = modeKey == "omni_realtime";
             RefreshModeCardsStyle();
-            SyncCallerIdentity();
-        };
+        });
         return card;
     }
 
@@ -1909,19 +2033,22 @@ public sealed class VoiceStudioWindow : Window
     {
         void StyleCard(Border card, bool selected)
         {
-            card.Background = selected ? UiTheme.CardHover : UiTheme.CardSoft;
-            card.BorderBrush = selected ? UiTheme.InkPrimary : UiTheme.LineBorder;
-            card.BorderThickness = new Thickness(selected ? 1.4 : 1.0);
+            card.Background = selected ? UiTheme.CardHover : Brushes.Transparent;
+            card.BorderBrush = selected ? UiTheme.InkSecondary : Brushes.Transparent;
+            card.BorderThickness = new Thickness(1);
         }
-        if (_modeNativeCard != null) StyleCard(_modeNativeCard, _engineMode == "native_agent");
-        if (_modeOmniCard != null) StyleCard(_modeOmniCard, _engineMode == "omni_realtime");
+        if (_modeNativeCard != null) StyleCard(_modeNativeCard, _selectedMode == "native_agent");
+        if (_modeOmniCard != null) StyleCard(_modeOmniCard, _selectedMode == "omni_realtime");
     }
 
     public async Task RefreshStatusAsync()
     {
+        if (_savingVoiceSettings || _resumeFailedSave || _settingsSheet.IsVisible) return;
+        int revision = ++_settingsRevision;
         try
         {
             var st = await _engine.GetAsync("/api/voice/status");
+            if (revision != _settingsRevision) return;
             ApplyStatusSnapshot(st);
             SyncSettingsControlsFromState();
             SyncCallerIdentity();
@@ -1931,18 +2058,15 @@ public sealed class VoiceStudioWindow : Window
 
             if (!_voice.IsCallActive)
             {
-                string targetName = _engineMode == "native_agent" ? _voice.PeekTargetCaller().DisplayName : "小伴";
                 _callerStateText.Text = modeReady
-                    ? (_pttMode
-                        ? $"已就绪 · 按住说话直连「{targetName}」"
-                        : $"已就绪 · 轻点下方拨号直接和「{targetName}」通话")
-                    : "首次使用请先确认语音识别配置";
+                    ? (_pttMode ? "拨打后，按住空格说话" : "点拨打开始通话")
+                    : "请先配置语音识别服务";
             }
             SyncCallUi();
         }
         catch (Exception ex)
         {
-            _callerStateText.Text = ex.Message;
+            if (revision == _settingsRevision) _callerStateText.Text = ex.Message;
         }
     }
 
@@ -1990,7 +2114,7 @@ public sealed class VoiceStudioWindow : Window
 
             var payload = new JsonObject
             {
-                ["engine_mode"] = _engineMode,
+                ["engine_mode"] = _selectedMode,
                 ["voice_name"] = voiceName,
                 ["ptt_mode"] = ptt,
                 ["fast_llm_enabled"] = fastEnabled,
@@ -2034,23 +2158,29 @@ public sealed class VoiceStudioWindow : Window
             if (modeReady)
             {
                 _settingsSheet.Visibility = Visibility.Collapsed;
-                string targetName = _engineMode == "native_agent" ? _voice.PeekTargetCaller().DisplayName : "小伴";
                 if (!_voice.IsCallActive)
-                    _callerStateText.Text = $"已就绪 · 轻点下方拨号直接和「{targetName}」通话";
+                    _callerStateText.Text = _pttMode ? "拨打后，按住空格说话" : "点拨打开始通话";
             }
             else
             {
-                _keyHint.Text = _engineMode == "omni_realtime"
+                _settingsFeedback.Text = _engineMode == "omni_realtime"
                     ? "百炼专线需填写业务空间 ID 与 API Key"
-                    : "偏好已保存；请先填入百炼/开源 STT 或在主设置配置任一 API Key";
-                _keyHint.Foreground = UiTheme.AmberText;
+                    : "设置已保存，请再配置语音识别服务。";
+                _settingsFeedback.Foreground = UiTheme.AmberText;
+                if (!_voice.IsCallActive && _settingsSheet.Visibility != Visibility.Visible)
+                    _callerStateText.Text = "请打开语音设置，完成服务配置";
             }
             SyncCallUi();
         }
         catch (Exception ex)
         {
-            _keyHint.Text = ex.Message;
-            _keyHint.Foreground = UiTheme.DangerText;
+            _settingsFeedback.Text = ex.Message;
+            _settingsFeedback.Foreground = UiTheme.DangerText;
+            if (_settingsSheet.Visibility != Visibility.Visible)
+            {
+                _resumeFailedSave = true;
+                _callerStateText.Text = "保存失败，请打开语音设置重试";
+            }
         }
     }
 
@@ -2080,7 +2210,8 @@ public sealed class VoiceStudioWindow : Window
                 }
             }
         }
-        for (int k = 0; k < 12; k++) AnimateSonicWaves();
+        if (active && !muted && UiMotion.Enabled)
+            for (int k = 0; k < 12; k++) AnimateSonicWaves();
         SyncCallUi();
     }
 
@@ -2107,7 +2238,7 @@ public sealed class VoiceStudioWindow : Window
         {
             _callCircle.Background = UiTheme.BrushHex("#DC2626");
             _callCircle.BorderBrush = UiTheme.BrushHex("#EF4444");
-            _callCircle.Effect = new DropShadowEffect { BlurRadius = 18, ShadowDepth = 2, Opacity = 0.32, Color = Color.FromRgb(220, 38, 38) };
+            _callCircle.Effect = null;
             _callIconPath.Fill = Brushes.White;
             _callIconRotate.Angle = 135;
             _callLabel.Text = "挂断";
@@ -2117,19 +2248,14 @@ public sealed class VoiceStudioWindow : Window
         {
             _callCircle.Background = UiTheme.PrimaryBtnBg;
             _callCircle.BorderBrush = UiTheme.PrimaryBtnBg;
-            _callCircle.Effect = new DropShadowEffect
-            {
-                BlurRadius = 14,
-                ShadowDepth = 2,
-                Opacity = UiTheme.IsLightTheme ? 0.14 : 0.28,
-                Color = Colors.Black,
-            };
+            _callCircle.Effect = null;
             _callIconPath.Fill = UiTheme.PrimaryBtnFg;
             _callIconRotate.Angle = 0;
             _callLabel.Text = "拨打";
             _callLabel.Foreground = UiTheme.InkPrimary;
         }
 
+        _muteCircle.IsEnabled = active;
         _muteCircle.Opacity = active ? 1.0 : 0.48;
         _muteCircle.Background = muted ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
         _muteCircle.BorderBrush = muted ? UiTheme.PrimaryBtnBg : UiTheme.LineBorder;
@@ -2140,7 +2266,11 @@ public sealed class VoiceStudioWindow : Window
 
         if (muted && _voice.CurrentPhase is "connected" or "listening")
         {
-            _callerStateText.Text = "麦克风已静音 · 点左下角恢复";
+            _callerStateText.Text = "已静音，点麦克风恢复";
+        }
+        else if (_callerStateText.Text == "已静音，点麦克风恢复")
+        {
+            _callerStateText.Text = active ? (_voice.IsPttMode ? "按住空格说话" : "正在聆听") : "通话已结束";
         }
 
         _captionToggleCircle.Background = _captionsEnabled ? UiTheme.CardHover : UiTheme.CardSoft;
@@ -2152,7 +2282,8 @@ public sealed class VoiceStudioWindow : Window
         bool hasContent = _captionsStack.Children.Count > 0 || _jobsStack.Children.Count > 0;
         _captionsOverlay.Visibility = (_captionsEnabled && hasContent) ? Visibility.Visible : Visibility.Collapsed;
 
-        UpdateCallClock();
+        if (!active || !IsVisible) UpdateCallClock();
+        SyncVoiceTimers();
     }
 
     private void UpdateCallClock()
@@ -2203,11 +2334,12 @@ public sealed class VoiceStudioWindow : Window
             TextAlignment = TextAlignment.Center,
             Margin = new Thickness(2, 2, 2, 4),
         };
+        bool follow = _captionsScroll.ScrollableHeight - _captionsScroll.VerticalOffset < 24;
         _captionsStack.Children.Add(lineTb);
         if (_captionsEnabled)
         {
             _captionsOverlay.Visibility = Visibility.Visible;
-            _captionsScroll.ScrollToEnd();
+            if (follow && IsVisible) _captionsScroll.ScrollToEnd();
         }
     }
 
@@ -2239,6 +2371,7 @@ public sealed class VoiceStudioWindow : Window
         row.Children.Add(new TextBlock
         {
             Text = display,
+            MaxWidth = 216,
             FontSize = 11.2,
             Foreground = UiTheme.InkPrimary,
             TextWrapping = TextWrapping.Wrap,
@@ -2302,7 +2435,7 @@ public sealed class VoiceStudioWindow : Window
             double osc = 0.45 + 0.55 * Math.Sin(_tick * 2.1 + i * 0.85);
             double targetH = 4.0 + 18.0 * baseEnergy * centerWeight * osc;
             _barHeights[i] += (targetH - _barHeights[i]) * 0.28;
-            _waveBars[i].Height = _barHeights[i];
+            ((ScaleTransform)_waveBars[i].RenderTransform).ScaleY = _barHeights[i] / 4.0;
         }
     }
 }

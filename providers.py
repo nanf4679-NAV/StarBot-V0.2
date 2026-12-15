@@ -1067,7 +1067,7 @@ def _run_acp_prompt_turn(client, session_id, deliveries, role, messages, *, allo
             if perm_handler is None:
                 raise ProviderError(
                     f'该任务尝试执行本机操作（{client.last_permission_title}），但当前未开启「电脑操控」授权。'
-                    '请点亮输入框下方的「电脑操控」后再发一次，我会弹窗征得你同意后再执行。'
+                    '如需继续，请在「设置 → 对话与工具」中开启「电脑操控」，然后重试。'
                 )
             raise ProviderError(f'你已拒绝本机操作请求（{client.last_permission_title}），任务已安全中止。')
         if response.get('stopReason') not in ('end_turn', 'max_tokens'):

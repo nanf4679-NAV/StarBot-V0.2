@@ -27,6 +27,21 @@ ROOT = Path(__file__).resolve().parents[1]
 TASK = [{'role': 'user', 'content': '读一下说明文档'}]
 
 
+def fake_harness_desktop(local):
+    """Reproduce the Windows desktop carrier layout without any runnable program."""
+    app = local / 'Programs' / 'DeepSeek Harness'
+    shim = app / 'resources' / 'runtime' / 'cli' / 'bin' / 'dsh.cmd'
+    shim.parent.mkdir(parents=True)
+    (app / 'DeepSeek Harness.exe').touch()
+    (app / 'resources' / 'app.asar').touch()
+    shim.write_text(
+        '@echo off\nsetlocal DisableDelayedExpansion\nset "ELECTRON_RUN_AS_NODE=1"\n'
+        r'"%~dp0..\..\..\..\DeepSeek Harness.exe" --expose-internals '
+        r'"%~dp0..\..\..\app.asar\dsh\node_modules\@deepseek-ai\dsh-desktop-host\lib\cli.js" %*'
+        '\nexit /b %errorlevel%\n', encoding='utf-8')
+    return app, shim
+
+
 class WorkspaceRoutingTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
@@ -278,6 +293,42 @@ class NativeDiscoveryTests(unittest.TestCase):
         self.assertIn('DSH_HEADLESS_CLI', hint)
         self.assertEqual(connectors._dsh_token_file(), service)
 
+    @unittest.skipUnless(os.name == 'nt', 'Windows DeepSeek Harness desktop carrier')
+    def test_harness_desktop_beats_path_wrapper_but_respects_explicit_command(self):
+        self.env.pop('DSH_AGENT_TOKEN_FILE')
+        self.env.pop('DSH_AGENT_API', None)
+        wrapper = self.executable('dsh')
+        wrapper.write_text('node dsh-task.mjs %*', encoding='utf-8')
+        _, shim = fake_harness_desktop(self.root)
+        self.assertEqual(connectors._dsh_desktop_binary(), str(shim))
+        self.assertEqual(connectors._native_cli_binary('DSH_CLI', 'dsh'), str(shim))
+        self.assertEqual(connectors._dsh_headless_binary(str(shim)), str(shim))
+        with patch('agent_sync._dsh_token_file', side_effect=AssertionError('unexpected legacy service')):
+            installed, running, hint = self.detect('deepseek_harness')
+        self.assertTrue(installed)
+        self.assertFalse(running)
+        self.assertIn('桌面版内置 CLI', hint)
+        self.assertIn('只读', hint)
+        self.env['DSH_CLI'] = f'"{wrapper}"'
+        self.assertEqual(connectors._native_cli_binary('DSH_CLI', 'dsh'), str(wrapper))
+        self.assertFalse(connectors._dsh_headless_binary(str(wrapper)))
+        custom = self.executable('custom')
+        self.env['DSH_HEADLESS_CLI'] = str(custom)
+        self.assertEqual(connectors._dsh_headless_binary(str(shim)), str(custom))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows DeepSeek Harness desktop carrier')
+    def test_harness_desktop_requires_complete_install_and_matching_launcher(self):
+        app, shim = fake_harness_desktop(self.root)
+        for path in (app / 'DeepSeek Harness.exe', app / 'resources' / 'app.asar', shim):
+            with self.subTest(missing=path.name):
+                contents = path.read_bytes()
+                path.unlink()
+                self.assertEqual(connectors._dsh_desktop_binary(), '')
+                path.write_bytes(contents)
+        shim.write_text('node dsh-task.mjs %*', encoding='utf-8')
+        self.assertEqual(connectors._dsh_desktop_binary(), '')
+        self.assertFalse(connectors._dsh_headless_binary(str(shim)))
+
     def test_bad_local_service_address_cannot_break_discovery(self):
         token = self.root / 'stub'
         token.write_text('stub', encoding='utf-8')
@@ -319,6 +370,15 @@ class CliDiscoveryTests(unittest.TestCase):
             self.assertEqual(connectors._dsh_headless_binary(exe), str(exe.resolve()))
             manifest.write_text('{}', encoding='utf-8')
             self.assertFalse(connectors._dsh_headless_binary(exe))
+
+    def test_harness_runner_auth_rejection_is_not_desktop_logout(self):
+        for status in (401, 403):
+            with self.subTest(status=status), patch('connectors.http.client.HTTPConnection') as http:
+                http.return_value.getresponse.return_value.status = status
+                with self.assertRaisesRegex(ProviderError, '本机服务拒绝了连接') as error:
+                    connectors._dsh_http_task('http://127.0.0.1:7000/task', 'stub', 'hello')
+                self.assertNotIn('登录', str(error.exception))
+                http.return_value.close.assert_called_once()
 
     def test_http_cancellation_interrupts_socket_and_unregisters_hook(self):
         cancelled = threading.Event()
@@ -538,6 +598,7 @@ class NativeCliAdapterTests(unittest.TestCase):
         )
         self.dsh = replace(self.role, provider='deepseek_harness', model='legacy-model', thinking='high')
         self.env = self.enterContext(patch('os.environ', dict(os.environ) | {
+            'LOCALAPPDATA': str(self.root), 'DSH_CLI': '', 'DSH_AGENT_API': '',
             'DSH_AGENT_TOKEN_FILE': str(self.root / 'no-token'),
             'DSH_HEADLESS_CLI': 'fake-headless',
         }))
@@ -714,6 +775,83 @@ class NativeCliAdapterTests(unittest.TestCase):
         self.assertEqual(self.output, ['完成'])
         self.assertEqual(self.thought, ['准备中'])
         self.assertEqual(self.events, ['DeepSeek Harness · read_file'])
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows DeepSeek Harness desktop carrier')
+    def test_desktop_login_overlay_is_private_to_one_read_only_invocation(self):
+        for key in ('DSH_CLI', 'DSH_HEADLESS_CLI', 'DSH_AGENT_API', 'DSH_AGENT_TOKEN_FILE', 'ELECTRON_RUN_AS_NODE'):
+            self.env.pop(key, None)
+        local = self.root / '本机 应用'
+        self.env['LOCALAPPDATA'] = str(local)
+        app, shim = fake_harness_desktop(local)
+        self.resolve.return_value = str(shim)
+        self.health.return_value = True
+        token = self.enterContext(patch('connectors._dsh_token_file')).return_value
+        token.is_file.return_value = True
+        token.read_text.side_effect = AssertionError('do not read legacy token for desktop CLI')
+        self.enterContext(patch('pathlib.Path.home', return_value=self.root))
+        project, temp = self.root / '项目 测试', self.root / '临时 目录'
+        project.mkdir()
+        temp.mkdir()
+        self.enterContext(patch('tempfile.tempdir', str(temp)))
+        entry = app / 'resources' / 'app.asar' / 'dsh' / 'node_modules' / '@deepseek-ai' / 'dsh-desktop-host' / 'lib' / 'cli.js'
+        overlays = []
+
+        def launch(argv, **kwargs):
+            overlay = Path(argv[6])
+            self.assertTrue(overlay.is_absolute())
+            self.assertFalse(overlay.is_relative_to(project))
+            self.assertEqual(list(map(str, argv)), [
+                str(app / 'DeepSeek Harness.exe'), '--expose-internals', str(entry),
+                '--profile', 'headless', '--patch', str(overlay), '--json',
+                '--permission-mode', 'read-only', '--approval-policy', 'never', '-',
+            ])
+            self.assertEqual(kwargs['env']['ELECTRON_RUN_AS_NODE'], '1')
+            self.assertNotIn('ELECTRON_RUN_AS_NODE', os.environ)
+            self.assertEqual(overlay.read_text(encoding='utf-8').strip().splitlines(), [
+                '- id: credentials', '  disabled: false',
+                '- id: authorization', '  disabled: false',
+                '- id: deepseek-account', '  disabled: false',
+            ])
+            overlays.append(overlay)
+            cwd = Path(kwargs['cwd'])
+            if workspace:
+                self.assertEqual(cwd, project)
+            else:
+                self.assertTrue(cwd.is_relative_to(temp))
+            if fail:
+                return fake_process({'type': 'error', 'message': 'ACCOUNT_SIGN_IN_REQUIRED'}, exit_code=1)
+            frames = self.example_stream()
+            frames[0]['cwd'] = str(cwd)
+            return fake_process(*frames)
+
+        self.spawn.side_effect = launch
+        for workspace, fail in ((None, False), (str(project), False), (str(project), True)):
+            with self.subTest(workspace=workspace, fail=fail):
+                self.spawn.reset_mock()
+                role = replace(self.dsh, workspace=workspace)
+                if fail:
+                    with self.assertRaises(ProviderError):
+                        connectors.deepseek_harness_chat(role, TASK)
+                else:
+                    self.assertEqual(connectors.deepseek_harness_chat(role, TASK), '完成')
+                self.spawn.assert_called_once()
+                self.assertFalse(overlays[-1].exists())
+                self.assertNotIn('ELECTRON_RUN_AS_NODE', os.environ)
+        self.assertEqual(len(set(overlays)), 3)
+        token.read_text.assert_not_called()
+        self.health.assert_not_called()
+        self.http.assert_not_called()
+
+    def test_harness_errors_do_not_conclude_desktop_signed_out_or_echo_details(self):
+        for diagnostic in (r'cannot read C:\login\private-file', 'request id 401234 interrupted',
+                           'unauthorized', 'ACCOUNT_SIGN_IN_REQUIRED',
+                           'Sign in to DeepSeek to use the account provider. '
+                           'The request destination must allow account authentication.'):
+            with self.subTest(diagnostic=diagnostic):
+                error = connectors._cli_failure('DeepSeek Harness', diagnostic + ' private-detail')
+                self.assertIsInstance(error, ProviderError)
+                self.assertNotIn('需要登录', str(error))
+                self.assertNotIn('private-detail', str(error))
 
     def test_headless_rejects_wrong_folder_failed_or_missing_final_without_fallback(self):
         files = self.example_stream()

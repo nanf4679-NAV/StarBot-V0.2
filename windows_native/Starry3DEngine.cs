@@ -83,13 +83,8 @@ public static class SpatialGlass
             stage.RenderTransformOrigin = new Point(0.5, 0.5);
             stage.RenderTransform = st;
         }
-        var ease = new CubicEase { EasingMode = EasingMode.EaseOut };
-        var dur = new Duration(TimeSpan.FromMilliseconds(receded ? 260 : 300));
-        double targetScale = receded ? 0.985 : 1.0;
-        double targetOpacity = receded ? 0.78 : 1.0;
-        st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(targetScale, dur) { EasingFunction = ease });
-        st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(targetScale, dur) { EasingFunction = ease });
-        stage.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(targetOpacity, dur) { EasingFunction = ease });
+        UiMotion.AnimateScale(st, receded && UiMotion.Enabled ? .994 : 1, 155);
+        UiMotion.AnimateOpacity(stage, receded && UiMotion.Enabled ? .86 : 1, 140);
     }
 }
 
@@ -444,8 +439,7 @@ public sealed class LivingCharacterCard25D : Border
 
         _timer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(22) };
         _timer.Tick += (_, _) => StepPhysics();
-        Loaded += (_, _) => _timer.Start();
-        Unloaded += (_, _) => _timer.Stop();
+        UiMotion.WatchMotion(this, active => _timer.IsEnabled = active);
     }
 
     public void Poke()

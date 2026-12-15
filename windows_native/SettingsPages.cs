@@ -49,10 +49,21 @@ public sealed partial class UnifiedSettingsDialog
 
     private static TextBlock Group(string name, bool first = false)
     {
-        var group = Muted(name);
-        group.FontWeight = FontWeights.SemiBold;
-        group.Margin = new Thickness(10, first ? 4 : 20, 0, 6);
+        var group = Label(name, 13, true);
+        group.Margin = new Thickness(10, first ? 5 : 17, 0, 6);
         return group;
+    }
+
+    private static Border Keycap(string key)
+    {
+        var text = Muted(key);
+        text.FontSize = 11.5;
+        return new Border
+        {
+            BorderBrush = UiTheme.LineBorder, BorderThickness = new Thickness(1),
+            Background = UiTheme.CardSoft, CornerRadius = new CornerRadius(5),
+            Padding = new Thickness(7, 2, 7, 2), Child = text, IsHitTestVisible = false
+        };
     }
 
     private static Border Rule() => new()
@@ -84,7 +95,10 @@ public sealed partial class UnifiedSettingsDialog
         {
             panel.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
             turn.Angle = open ? 90 : 0;
+            arrow.Foreground = open ? UiTheme.InkPrimary : UiTheme.InkSecondary;
             AutomationProperties.SetItemStatus(button, open ? "已展开" : "已收起");
+            if (open && panel.IsLoaded && UiMotion.Enabled)
+                UiMotion.SlideFadeIn(panel, fromY: 3, durationMs: 125);
         }
         set = TogglePanel;
         TogglePanel(false);
@@ -98,6 +112,7 @@ public sealed partial class UnifiedSettingsDialog
         page.Children.Add(Group("界面", true));
         var themes = ChoiceBar(new[] { "浅色", "深色" }, UiTheme.IsLightTheme ? 0 : 1,
             i => { if (UiTheme.IsLightTheme != (i == 0)) cb.SetTheme?.Invoke(i == 0); }, out _);
+        themes.MinWidth = 132;
         page.Children.Add(Target("theme", new Border { Child = Pair(Label("外观主题"), themes), Padding = new Thickness(11,4,11,4) }));
         if (cb.GetShowSidebarDesc != null && cb.SetShowSidebarDesc != null)
             page.Children.Add(Target("intro", Toggle("在侧栏显示助手简介", "", cb.GetShowSidebarDesc(),
@@ -121,18 +136,18 @@ public sealed partial class UnifiedSettingsDialog
     private StackPanel BuildChatPage(Callbacks cb)
     {
         var page = new StackPanel();
-        page.Children.Add(Group("本次运行期间生效", true));
+        page.Children.Add(Group("对话权限 · 仅本次运行生效", true));
         if (cb.GetWebSearchEnabled != null && cb.SetWebSearchEnabled != null)
         {
             bool offline = cb.IsOffline?.Invoke() == true;
-            var web = Toggle("联网搜索", offline ? "请先在对话工具中关闭离线模式。" : "允许助手查找网页资料。",
+            var web = Toggle("联网搜索", offline ? "请先在输入框的「工具」中关闭「离线本地模型」。" : "允许助手查找网页资料。",
                 !offline && cb.GetWebSearchEnabled(), v => { cb.SetWebSearchEnabled(v); return true; });
             web.IsEnabled = !offline;
             web.Opacity = offline ? .65 : 1;
             page.Children.Add(Target("web", web));
         }
         if (cb.GetComputerUseEnabled != null && cb.SetComputerUseEnabled != null)
-            page.Children.Add(Target("computer", Toggle("操作本机电脑", "允许助手查看屏幕、操作键鼠和编辑文件。", cb.GetComputerUseEnabled(),
+            page.Children.Add(Target("computer", Toggle("电脑操控", "允许助手查看屏幕、操作键鼠、编辑文件和执行命令。", cb.GetComputerUseEnabled(),
                 v => { cb.SetComputerUseEnabled(v); return true; })));
         page.Children.Add(Rule());
         var keys = new StackPanel();
@@ -140,8 +155,8 @@ public sealed partial class UnifiedSettingsDialog
         foreach (var (title, key) in new[] { ("搜索助手、聊天和指令", "Ctrl+K"), ("任务进度", "Ctrl+J"), ("新建话题", "Ctrl+N"),
             ("语音输入", "Ctrl+M"), ("消息换行", "Shift+Enter"), ("打开设置", "Ctrl+,") })
         {
-            var row = Pair(Label(title), Muted(key));
-            row.Margin = new Thickness(11, 9, 11, 9);
+            var row = Pair(Label(title), Keycap(key));
+            row.Margin = new Thickness(11, 7, 11, 7);
             keys.Children.Add(row);
         }
         page.Children.Add(Target("keys", keys));

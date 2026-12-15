@@ -34,7 +34,12 @@ public sealed class OnboardingWizardDialog : Window
     private readonly TextBlock _discovery = Note("正在查找本机工具…");
     private readonly TextBlock _notice = Note("");
     private readonly Button _save = UiTheme.CreatePillButton("保存配置", primary: true);
+    private readonly StackPanel _cliPage = new();
+    private readonly TextBlock _cliIntro = Note("");
     private readonly StackPanel _cliRows = new();
+    private readonly Dictionary<Cli, Button> _toolButtons = new();
+    private readonly bool _short;
+    private readonly bool _twoColumns;
     private readonly StackPanel _ollamaPage = new();
     private readonly ScrollViewer _sourceScroll = Scroller();
     private readonly CheckBox _fillOthers;
@@ -48,7 +53,8 @@ public sealed class OnboardingWizardDialog : Window
     private Api _api;
     private Cli? _cli;
     private string? _expanded;
-    private bool _scanning, _scanned, _saving, _closed;
+    private FrameworkElement? _installation;
+    private bool _scanning, _checkingTools, _scanned, _saving, _closed;
     private string[]? _localModels;
     private int _step = -1;
 
@@ -81,7 +87,15 @@ public sealed class OnboardingWizardDialog : Window
         _scanOllama.Click += async (_, _) => await ScanAsync();
 
         var area = SystemParameters.WorkArea;
-        _root.Height = Math.Clamp(area.Height - 136, 304, 510);
+        _root.Height = Math.Clamp(area.Height - 122, 226, 510);
+        _short = _root.Height < 425;
+        _twoColumns = _short && area.Width >= 520;
+        if (_short)
+        {
+            _fillOthers.MinHeight = 35;
+            _fillOthers.Padding = new Thickness(8, 4, 8, 4);
+        }
+        _save.MinWidth = 96;
         var (_, body) = StarryDialogChrome.WrapWindow(this, "新手引导",
             Math.Clamp(area.Width - 24, 345, 680), _root.Height + 2);
         _root.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
@@ -104,7 +118,7 @@ public sealed class OnboardingWizardDialog : Window
         {
             if (e.Key != Key.Escape || e.Handled) return;
             e.Handled = true;
-            Close();
+            if (!e.IsRepeat) Close();
         };
     }
 
@@ -126,7 +140,7 @@ public sealed class OnboardingWizardDialog : Window
     private async Task ScanAsync()
     {
         if (_scanning || _closed) return;
-        _scanning = true;
+        _scanning = _checkingTools = true;
         SetNotice("");
         _scanCli.IsEnabled = _scanOllama.IsEnabled = false;
         _scanCli.Content = _scanOllama.Content = "检测中…";
@@ -142,6 +156,12 @@ public sealed class OnboardingWizardDialog : Window
             if (_cli != null && !_installed.Contains(_cli.Id)) _cli = null;
             if (!_scanned && installed.Count == 1) _cli = installed[0];
             _scanned = true;
+            // A slow Ollama endpoint must not hold up a choice of local CLI.
+            _checkingTools = false;
+            _scanCli.Content = "已检测";
+            _discovery.Text = _installed.Count > 0
+                ? $"找到 {_installed.Count} 个命令行工具，正在查看 Ollama 模型…"
+                : "正在查看 Ollama 模型…";
             if (_connectionPage != null) RenderTools();
             _localModels = await models;
             if (_closed) return;
@@ -156,7 +176,7 @@ public sealed class OnboardingWizardDialog : Window
         catch (OperationCanceledException) when (_closed) { }
         finally
         {
-            _scanning = false;
+            _scanning = _checkingTools = false;
             if (!_closed)
             {
                 _scanCli.Content = _scanOllama.Content = "重新检测";
@@ -169,15 +189,15 @@ public sealed class OnboardingWizardDialog : Window
 
     private FrameworkElement StepBar()
     {
-        var bar = new UniformGrid { Rows = 1, MaxWidth = 380, Margin = new Thickness(0, 0, 0, 14) };
-        var names = new[] { "1  欢迎", "2  选择模型", "3  开始使用" };
+        var bar = new UniformGrid { Rows = 1, MaxWidth = 415, Margin = new Thickness(0, 0, 0, _short ? 4 : 16) };
+        var names = new[] { "欢迎", "选择模型", "开始使用" };
         for (int i = 0; i < names.Length; i++)
         {
             int step = i;
-            var button = _steps[i] = UiTheme.RowButton(names[i]);
-            button.Content = new TextBlock { Text = names[i], FontSize = 12.5, HorizontalAlignment = HorizontalAlignment.Center };
-            button.Padding = new Thickness(3, 4, 3, 4);
-            button.MinHeight = 30;
+            var button = _steps[i] = UiTheme.RowButton($"{i + 1}  {names[i]}");
+            button.Tag = names[i];
+            button.Padding = new Thickness(1, 3, 1, 3);
+            button.MinHeight = 28;
             button.Click += (_, _) => SetStep(step);
             bar.Children.Add(button);
         }
@@ -194,9 +214,25 @@ public sealed class OnboardingWizardDialog : Window
             var b = _steps[i];
             b.IsEnabled = !active && (i < 2 || ConnectedSuccessfully);
             b.Cursor = b.IsEnabled ? Cursors.Hand : Cursors.Arrow;
-            b.Background = active ? UiTheme.CardHover : Brushes.Transparent;
-            b.Foreground = active ? UiTheme.InkPrimary : UiTheme.InkMuted;
-            b.FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal;
+            var content = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Center };
+            var number = new TextBlock
+            {
+                Text = (i + 1).ToString(), FontSize = 11, FontWeight = FontWeights.SemiBold,
+                HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center,
+                Foreground = active ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary,
+            };
+            content.Children.Add(new Border
+            {
+                Width = 19, Height = 19, CornerRadius = new CornerRadius(10),
+                Background = active ? UiTheme.PrimaryBtnBg : UiTheme.CardHover, Child = number,
+            });
+            content.Children.Add(new TextBlock
+            {
+                Text = (string)b.Tag, FontSize = 12.5, Margin = new Thickness(7,0,0,0),
+                FontWeight = active ? FontWeights.SemiBold : FontWeights.Normal,
+                VerticalAlignment = VerticalAlignment.Center, Foreground = active ? UiTheme.InkPrimary : UiTheme.InkSecondary,
+            });
+            b.Content = content;
             AutomationProperties.SetItemStatus(b, active ? "当前步骤" : "");
         }
         SetNotice("");
@@ -207,7 +243,7 @@ public sealed class OnboardingWizardDialog : Window
             _ => BuildReady(),
         };
         _stage.Content = page;
-        if (SystemParameters.ClientAreaAnimation) UiMotion.CrossfadeStage(page);
+        if (UiMotion.Enabled) UiMotion.CrossfadeStage(page);
     }
 
     private FrameworkElement? _welcomePage;
@@ -215,21 +251,21 @@ public sealed class OnboardingWizardDialog : Window
     private FrameworkElement BuildWelcome()
     {
         var center = CenterPanel();
-        center.Children.Add(new AvatarControl("lead", 74)
+        center.Children.Add(new AvatarControl("lead", _short ? 50 : 72)
         {
             HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(0, 0, 0, 14),
+            Margin = new Thickness(0, 0, 0, _short ? 3 : 12),
         });
-        center.Children.Add(Heading("你好，我是星穹小伴", 24));
-        center.Children.Add(Caption("选一个你常用的 AI，再邀请其他助手一起工作。", 18));
+        center.Children.Add(Heading("欢迎使用星穹小伴", _short ? 20 : 24));
+        center.Children.Add(Caption($"先为「{_roleName}」选一个模型，之后可以随时更换。", _short ? 7 : 17));
         foreach (var (icon, title, description) in new[]
         {
-            ("terminal", "连接工具", "使用本机 CLI、API 或 Ollama 模型。"),
-            ("team", "群聊点名", "点「@ 点名」，让选中的助手一起讨论。"),
-            ("folder", "处理文件", "选择工作目录，再按需授权助手读写。"),
+            ("terminal", "连接模型", "沿用官方 CLI 的登录，也可选择 API 或 Ollama。"),
+            ("team", "群聊点名", "用「@ 点名」邀请几位助手一起讨论。"),
+            ("folder", "处理文件", "选好工作目录，再按需授权助手读写。"),
         })
         {
-            var row = new DockPanel { Margin = new Thickness(4, 9, 4, 9) };
+            var row = new DockPanel { Margin = new Thickness(4, _short ? 5 : 9, 4, _short ? 5 : 9) };
             var mark = UiTheme.CreateVectorIcon(icon, UiTheme.InkSecondary, 15);
             mark.Margin = new Thickness(0, 0, 10, 0);
             mark.VerticalAlignment = VerticalAlignment.Center;
@@ -243,10 +279,11 @@ public sealed class OnboardingWizardDialog : Window
             row.Children.Add(Note(description));
             center.Children.Add(row);
         }
-        _discovery.Margin = new Thickness(0, 18, 0, 0);
+        _discovery.Margin = new Thickness(0, _short ? 8 : 17, 0, 0);
         _discovery.TextAlignment = TextAlignment.Center;
         center.Children.Add(_discovery);
         var next = UiTheme.CreatePillButton("选择模型", primary: true);
+        next.MinWidth = 100;
         next.IsDefault = true;
         next.Click += (_, _) => SetStep(1);
         return Page(Scroller(center), Footer(Skip(), next));
@@ -255,11 +292,11 @@ public sealed class OnboardingWizardDialog : Window
     private FrameworkElement BuildConnection()
     {
         var page = new DockPanel();
-        var header = new StackPanel { Margin = new Thickness(0, 0, 0, 8) };
-        header.Children.Add(Heading($"为「{_roleName}」选择模型", 17));
+        var header = new StackPanel { Margin = new Thickness(0, 0, 0, _short ? 1 : 8) };
+        header.Children.Add(Heading($"为「{_roleName}」选择模型", _short ? 16 : 19));
         var tabs = OptionControls.ChoiceBar(new[] { "本机 CLI", "API 平台", "自定义", "Ollama" },
             (int)_source, index => ShowSource((Source)index), out _);
-        tabs.Margin = new Thickness(0, 12, 0, 0);
+        tabs.Margin = new Thickness(0, _short ? 6 : 13, 0, 0);
         header.Children.Add(tabs);
         DockPanel.SetDock(header, Dock.Top);
         page.Children.Add(header);
@@ -273,6 +310,7 @@ public sealed class OnboardingWizardDialog : Window
         actions.Children.Add(skip);
         actions.Children.Add(_save);
         var footer = new StackPanel();
+        footer.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(0, 4, 0, 0) });
         footer.Children.Add(_notice);
         footer.Children.Add(_fillOthers);
         footer.Children.Add(Footer(previous, actions));
@@ -280,6 +318,13 @@ public sealed class OnboardingWizardDialog : Window
         page.Children.Add(footer);
         page.Children.Add(_sourceScroll);
 
+        var toolsHeader = new DockPanel { Margin = new Thickness(9, 0, 0, _short ? 2 : 7) };
+        DockPanel.SetDock(_scanCli, Dock.Right);
+        toolsHeader.Children.Add(_scanCli);
+        _cliIntro.VerticalAlignment = VerticalAlignment.Center;
+        toolsHeader.Children.Add(_cliIntro);
+        _cliPage.Children.Add(toolsHeader);
+        _cliPage.Children.Add(_cliRows);
         RenderTools();
         RenderOllama();
         ShowSource(_source);
@@ -294,12 +339,14 @@ public sealed class OnboardingWizardDialog : Window
         SetNotice("");
         _sourceScroll.Content = source switch
         {
-            Source.Cli => _cliRows,
+            Source.Cli => _cliPage,
             Source.Api => _apiPanel ??= BuildApiPage(),
             Source.Custom => Fields(null).View,
             _ => _ollamaPage,
         };
         _sourceScroll.ScrollToTop();
+        if (_sourceScroll.IsLoaded && UiMotion.Enabled)
+            UiMotion.SlideFadeIn(_sourceScroll, fromY: 3, durationMs: 120);
         UpdateSaveButton();
     }
 
@@ -307,7 +354,7 @@ public sealed class OnboardingWizardDialog : Window
     {
         _save.IsEnabled = !_saving && (_source switch
         {
-            Source.Cli => _cli != null && !_scanning,
+            Source.Cli => _cli != null && !_checkingTools,
             Source.Ollama => _models.SelectedItem is string && !_scanning,
             _ => true,
         });
@@ -316,42 +363,52 @@ public sealed class OnboardingWizardDialog : Window
     private void RenderTools()
     {
         _cliRows.Children.Clear();
-        var intro = Note(!_scanned ? "正在查找本机命令行工具…"
-            : _installed.Count == 0 ? "还没找到命令行工具。点开安装说明，或在上方选择其他方式。"
-            : "请选择已安装的工具并在工具里登录。首次发言时才能确认是否可用。");
-        intro.Margin = new Thickness(9, 6, 9, 8);
-        _cliRows.Children.Add(intro);
-        foreach (var tool in Tools.OrderByDescending(tool => _installed.Contains(tool.Id)))
+        _installation = null;
+        _toolButtons.Clear();
+        _cliIntro.Text = !_scanned ? "正在查找本机命令行工具…"
+            : _installed.Count == 0 ? "未找到本机工具。点开安装说明，或换一种连接方式。"
+            : "请先在工具内登录，首次对话时才能确认是否可用。";
+        Panel rows = _cliRows;
+        if (_twoColumns)
+        {
+            rows = new UniformGrid { Columns = 2 };
+            _cliRows.Children.Add(rows);
+        }
+        foreach (var tool in Tools)
         {
             bool installed = _installed.Contains(tool.Id);
             bool selected = _cli == tool;
-            bool open = _expanded == tool.Id;
+            bool open = !installed && _expanded == tool.Id;
             var row = UiTheme.RowButton(tool.Name);
-            row.MinHeight = 44;
-            row.Margin = new Thickness(0, 1, 0, 1);
-            row.Background = selected ? UiTheme.CardHover : Brushes.Transparent;
+            row.MinHeight = _short ? 39 : 45;
+            row.Margin = new Thickness(_twoColumns ? 2 : 0, 2, _twoColumns ? 2 : 0, 2);
+            row.Padding = new Thickness(_twoColumns ? 6 : 10, 4, _twoColumns ? 6 : 10, 4);
+            row.Background = selected || open ? UiTheme.CardHover : _twoColumns ? UiTheme.CardSoft : Brushes.Transparent;
             var line = new DockPanel();
             var status = !_scanned ? "检测中" : selected
                 ? installed ? "已选择" : "本机服务"
                 : installed ? "已安装" : open ? "收起说明" : "安装说明";
             AutomationProperties.SetItemStatus(row, status);
-            FrameworkElement indicator = selected ? UiTheme.CreateVectorIcon("check", UiTheme.InkPrimary, 13)
-                : new TextBlock { Text = open ? "▾" : "›", Foreground = UiTheme.InkMuted, FontSize = 15, Width = 13 };
+            FrameworkElement indicator = installed || selected ? new Border
+            {
+                Width = 14, Height = 14, CornerRadius = new CornerRadius(7),
+                BorderBrush = selected ? UiTheme.InkPrimary : UiTheme.InkMuted, BorderThickness = new Thickness(1),
+                Child = selected ? new Border { Background = UiTheme.InkPrimary, CornerRadius = new CornerRadius(4), Margin = new Thickness(2) } : null,
+            } : new TextBlock { Text = open ? "▾" : "›", Foreground = UiTheme.InkMuted, FontSize = 15, Width = 14, TextAlignment = TextAlignment.Center };
             indicator.VerticalAlignment = VerticalAlignment.Center;
-            indicator.Margin = new Thickness(10, 0, 0, 0);
-            indicator.Opacity = installed && !selected ? 0 : 1;
+            indicator.Margin = new Thickness(_twoColumns ? 5 : 10, 0, 0, 0);
             DockPanel.SetDock(indicator, Dock.Right);
             line.Children.Add(indicator);
             var state = Note(status);
             if (selected) state.Foreground = UiTheme.InkPrimary;
             state.VerticalAlignment = VerticalAlignment.Center;
-            state.Margin = new Thickness(8, 0, 0, 0);
+            state.Margin = new Thickness(5, 0, 0, 0);
             DockPanel.SetDock(state, Dock.Right);
             line.Children.Add(state);
             var name = Note(tool.Name);
             name.Foreground = UiTheme.InkPrimary;
             name.VerticalAlignment = VerticalAlignment.Center;
-            name.FontSize = 13.5;
+            name.FontSize = _twoColumns ? 13 : 13.5;
             name.FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal;
             line.Children.Add(name);
             row.Content = line;
@@ -372,9 +429,9 @@ public sealed class OnboardingWizardDialog : Window
                 RenderTools();
                 FocusTool(tool);
             };
-            row.Tag = tool;
-            _cliRows.Children.Add(row);
-            if (open && !installed) _cliRows.Children.Add(Installation(tool));
+            _toolButtons[tool] = row;
+            rows.Children.Add(row);
+            if (open) _cliRows.Children.Add(_installation = Installation(tool));
         }
         var selectedCli = _cli;
         if (selectedCli != null && _installed.Contains(selectedCli.Id))
@@ -384,15 +441,19 @@ public sealed class OnboardingWizardDialog : Window
             help.Children.Add(CopyCommand("复制登录命令", selectedCli.Login));
             _cliRows.Children.Add(help);
         }
-        _scanCli.HorizontalAlignment = HorizontalAlignment.Left;
-        _cliRows.Children.Add(_scanCli);
         UpdateSaveButton();
     }
 
     private void FocusTool(Cli tool)
     {
-        var button = _cliRows.Children.OfType<Button>().FirstOrDefault(row => Equals(row.Tag, tool));
-        button?.Focus();
+        if (!_toolButtons.TryGetValue(tool, out var button)) return;
+        button.Focus();
+        if (_expanded == tool.Id)
+            Dispatcher.InvokeAsync(() =>
+            {
+                if (_source == Source.Cli && _expanded == tool.Id && !_closed)
+                    _installation?.BringIntoView();
+            }, System.Windows.Threading.DispatcherPriority.Loaded);
     }
 
     private FrameworkElement Installation(Cli tool)
@@ -400,7 +461,7 @@ public sealed class OnboardingWizardDialog : Window
         var stack = new StackPanel { Margin = new Thickness(10, 0, 8, 7) };
         var hint = tool.Id switch
         {
-            "acp" => "未找到 agy。安装后在终端登录，再点「重新检测」。若使用其他路径，请设置 AGY_CLI 并重启小伴。",
+            "acp" => "未找到 agy。安装登录后重新检测。自定义路径请设置 AGY_CLI 并重启小伴。",
             "deepseek_harness" => "未找到 dsh。安装后在终端登录，再点「重新检测」。已配置本机服务也可以直接选择。",
             _ => "未检测到命令行工具。请先安装并在终端登录，再点「重新检测」。",
         };
@@ -467,23 +528,39 @@ public sealed class OnboardingWizardDialog : Window
         p["id"]?.ToString() == option.Id && p["endpoint"]?.ToString().TrimEnd('/') == option.Endpoint &&
         p["key_configured"]?.GetValue<bool>() == true);
 
+    private FrameworkElement ApiInputs(string title, FrameworkElement source, FrameworkElement model)
+    {
+        var row = new UniformGrid { Columns = _twoColumns ? 2 : 1 };
+        var left = new StackPanel { Margin = new Thickness(0, 0, _twoColumns ? 5 : 0, 0) };
+        left.Children.Add(StarryDialogChrome.Label(title));
+        left.Children.Add(source);
+        var right = new StackPanel { Margin = new Thickness(_twoColumns ? 5 : 0, 0, 0, 0) };
+        right.Children.Add(StarryDialogChrome.Label("模型 ID"));
+        right.Children.Add(model);
+        row.Children.Add(left);
+        row.Children.Add(right);
+        return row;
+    }
+
     private FrameworkElement BuildApiPage()
     {
-        var page = new StackPanel { Margin = new Thickness(5, 4, 5, 0) };
+        var page = new StackPanel { Margin = new Thickness(5, _short ? 0 : 4, 5, 0) };
         var providers = DropDown("API 平台");
         foreach (var platform in Platforms)
             providers.Items.Add(platform.Name + (HasSavedKey(platform) ? "  ·  已有密钥" : ""));
+        var model = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         var form = new ContentControl { HorizontalContentAlignment = HorizontalAlignment.Stretch };
         providers.SelectionChanged += (_, _) =>
         {
             if (providers.SelectedIndex < 0) return;
             _api = Platforms[providers.SelectedIndex];
             SetNotice("");
-            form.Content = Fields(_api).View;
+            var fields = Fields(_api);
+            model.Content = fields.Model;
+            form.Content = fields.View;
         };
         providers.SelectedIndex = Array.IndexOf(Platforms, _api);
-        page.Children.Add(StarryDialogChrome.Label("选择平台"));
-        page.Children.Add(providers);
+        page.Children.Add(ApiInputs("选择平台", providers, model));
         page.Children.Add(form);
         return page;
     }
@@ -498,6 +575,7 @@ public sealed class OnboardingWizardDialog : Window
         var view = new StackPanel();
         var endpoint = UiTheme.CreateInput("https://api.example.com/v1");
         var model = UiTheme.CreateInput("填写模型 ID");
+        model.MinHeight = endpoint.MinHeight = 33;
         var key = new PasswordBox
         {
             Background = Brushes.Transparent, Foreground = UiTheme.InkPrimary, CaretBrush = UiTheme.InkPrimary,
@@ -511,8 +589,7 @@ public sealed class OnboardingWizardDialog : Window
         {
             view.Margin = new Thickness(5, 4, 5, 0);
             view.Children.Add(Note("使用兼容 OpenAI 的 HTTPS 接口。请确认地址属于你信任的服务。"));
-            view.Children.Add(StarryDialogChrome.Label("接口地址（Base URL）"));
-            view.Children.Add(endpoint);
+            view.Children.Add(ApiInputs("接口地址（Base URL）", endpoint, model));
             endpoint.TextChanged += (_, _) => key.Clear();
         }
         else
@@ -520,9 +597,6 @@ public sealed class OnboardingWizardDialog : Window
             endpoint.Text = platform.Endpoint;
             model.Text = platform.Model;
         }
-        view.Children.Add(StarryDialogChrome.Label("模型 ID"));
-        view.Children.Add(model);
-
         var label = new DockPanel();
         if (platform != null)
         {
@@ -533,7 +607,7 @@ public sealed class OnboardingWizardDialog : Window
         }
         bool saved = platform != null && HasSavedKey(platform);
         label.Children.Add(StarryDialogChrome.Label(saved ? "API Key（留空沿用已有密钥）" : "API Key"));
-        label.Margin = new Thickness(0, 3, 0, 0);
+        if (!_short) label.Margin = new Thickness(0, 3, 0, 0);
         view.Children.Add(label);
         var frame = new Border
         {
@@ -545,12 +619,14 @@ public sealed class OnboardingWizardDialog : Window
         view.Children.Add(frame);
         var tip = Note(saved ? "更换密钥会影响使用该接口的其他助手。" :
             "此接口的密钥保存在本机，使用同一接口的助手会共用它。");
-        tip.Margin = new Thickness(0, 6, 0, 0);
+        tip.Margin = new Thickness(0, _short ? 3 : 6, 0, 0);
+        if (_short) tip.LineHeight = 16;
         view.Children.Add(tip);
         if (platform?.Id == "siliconflow")
         {
             var note = Note("「获取 API Key」链接含作者邀请码，也可以自行前往硅基流动官网。");
-            note.Margin = new Thickness(0, 4, 0, 0);
+            if (_short) note.LineHeight = 16;
+            else note.Margin = new Thickness(0, 4, 0, 0);
             view.Children.Add(note);
         }
         return _forms[id] = new ApiFields(view, endpoint, model, key);
@@ -672,15 +748,16 @@ public sealed class OnboardingWizardDialog : Window
     private FrameworkElement BuildReady()
     {
         var center = CenterPanel();
-        var icon = UiTheme.CreateVectorIcon("check", UiTheme.InkPrimary, 20);
-        center.Children.Add(new Border
+        if (!_short) center.Children.Add(new Border
         {
             Width = 44, Height = 44, CornerRadius = new CornerRadius(22), Background = UiTheme.CardSoft,
-            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 12), Child = icon,
+            HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 12),
+            Child = UiTheme.CreateVectorIcon("check", UiTheme.InkPrimary, 20),
         });
-        center.Children.Add(Heading(ConnectedSuccessfully ? "模型配置已保存" : "开始对话", 22));
-        if (ConnectedSuccessfully) center.Children.Add(Caption(ConnectedSummary, 12));
-        center.Children.Add(Caption(SavedNotice + "首次发送消息并收到回复后，才能确认模型可用。", 18));
+        center.Children.Add(Heading(ConnectedSuccessfully ? "模型配置已保存" : "开始对话", _short ? 19 : 22));
+        if (ConnectedSuccessfully) center.Children.Add(Caption(ConnectedSummary, _short ? 0 : 12));
+        if (SavedNotice.Length > 0) center.Children.Add(Caption(SavedNotice, 0));
+        center.Children.Add(Caption("首次发送消息并收到回复后，才能确认模型可用。", _short ? 8 : 16));
         var done = UiTheme.CreatePillButton("进入工作台", primary: true);
         done.Click += (_, _) => Close();
         var back = UiTheme.CreatePillButton("更改配置", quiet: true);
@@ -705,6 +782,11 @@ public sealed class OnboardingWizardDialog : Window
             })
             {
                 var button = UiTheme.RowButton("发送示例消息，" + prompt);
+                if (_short)
+                {
+                    button.MinHeight = 31;
+                    button.Padding = new Thickness(10, 3, 10, 3);
+                }
                 var row = new DockPanel();
                 var send = Note("发送 →");
                 send.Margin = new Thickness(12, 0, 0, 0);

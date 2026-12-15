@@ -28,6 +28,7 @@ public sealed partial class UnifiedSettingsDialog
         }
         var kind = OptionControls.ChoiceBar(new[] { "本机 CLI", "API 平台" }, 0, Show, out var mark);
         kind.HorizontalAlignment = HorizontalAlignment.Left;
+        kind.MinWidth = Width < 640 ? 136 : 176;
         page.Children.Add(Pair(kind, add));
         page.Children.Add(native);
         page.Children.Add(api);
@@ -36,17 +37,17 @@ public sealed partial class UnifiedSettingsDialog
         pane.Targets["api"] = () => { mark(1); Show(1); FocusRow(kind); };
         pane.Targets["custom"] = () => FocusRow(add);
 
-        var intro = Muted("沿用各工具的登录和订阅。安装状态仅表示已找到本机工具。");
-        intro.Margin = new Thickness(10, 18, 10, 10);
-        native.Children.Add(intro);
+        var intro = Muted("沿用本机登录和订阅。已安装的工具需在首次对话时确认可用。");
+        intro.Margin = new Thickness(10, 4, 7, 4);
+        var detect = UiTheme.CreatePillButton("重新检测", quiet: true);
+        detect.Foreground = UiTheme.InkSecondary;
+        var helper = Pair(intro, detect);
+        helper.Margin = new Thickness(0, 12, 0, 6);
+        native.Children.Add(helper);
         native.Children.Add(cliList);
         native.Children.Add(notice);
-        var detect = UiTheme.CreatePillButton("重新检测", quiet: true);
-        detect.HorizontalAlignment = HorizontalAlignment.Left;
-        detect.Foreground = UiTheme.InkSecondary;
         int scan = 0;
         detect.Click += async (_, _) => await LoadAgents();
-        native.Children.Add(detect);
 
         void Message(string text, bool error = false)
         {
@@ -113,7 +114,7 @@ public sealed partial class UnifiedSettingsDialog
                 bool synced = agent["synced"]?.GetValue<bool>() == true;
                 bool active = lead?["provider"]?.ToString() == provider;
                 var actions = new WrapPanel { Margin = new Thickness(0,9,0,0) };
-                var detail = new StackPanel { Margin = new Thickness(12, 0, 12, 10) };
+                var detail = new StackPanel { Margin = new Thickness(12, 4, 12, 10) };
                 var description = Muted(agent["status_hint"]?.ToString() ?? "");
                 if (synced && agent["synced_items"] is JsonArray entries && entries.Count > 0)
                     description.Text += "    已同步 " + string.Join(" / ", entries.Select(i => i?.ToString()));
@@ -189,18 +190,40 @@ public sealed partial class UnifiedSettingsDialog
                         catch { Message("无法打开网页。", true); }
                     });
                 var row = Expand(name, detail, out var expand);
-                row.MinHeight = 56;
+                row.MinHeight = Height < 565 ? 45 : 55;
                 string state = installed ? (synced ? "已同步" : "已安装") : "未安装";
                 var panel = (DockPanel)row.Content;
-                var status = Muted((active ? "总管已选   ·   " : "") + state);
-                status.Margin = new Thickness(4, 0, 18, 0);
+                var status = Muted(state);
+                status.Margin = new Thickness(5, 0, 12, 0);
                 DockPanel.SetDock(status, Dock.Right);
                 panel.Children.Insert(1, status);
+                if (active)
+                {
+                    var current = UiTheme.CreateIconText("check", "总管已选", UiTheme.InkPrimary, UiTheme.InkPrimary, 12, 12);
+                    current.Margin = new Thickness(4, 0, 10, 0);
+                    current.VerticalAlignment = VerticalAlignment.Center;
+                    DockPanel.SetDock(current, Dock.Right);
+                    panel.Children.Insert(2, current);
+                }
+                void RevealControls()
+                {
+                    // Keep the expanded actions next to their tool on a short screen.
+                    Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+                    {
+                        if (_closed || !detail.IsVisible || _host.Child != pane.View) return;
+                        double top = row.TranslatePoint(new Point(), pane.Scroll).Y;
+                        double bottom = detail.TranslatePoint(new Point(0, detail.ActualHeight), pane.Scroll).Y;
+                        double over = bottom - pane.Scroll.ViewportHeight + 8;
+                        if (over > 0 && top > 0)
+                            pane.Scroll.ScrollToVerticalOffset(pane.Scroll.VerticalOffset + Math.Min(top, over));
+                    }));
+                }
                 row.Click += (_, _) =>
                 {
                     if (detail.Visibility != Visibility.Visible) return;
                     if (collapse != expand) collapse?.Invoke(false);
                     collapse = expand;
+                    RevealControls();
                 };
                 if (id == keep) { expand(true); collapse = expand; }
                 void Locate()
@@ -211,6 +234,7 @@ public sealed partial class UnifiedSettingsDialog
                     expand(true);
                     collapse = expand;
                     FocusRow(row);
+                    RevealControls();
                 }
                 pane.Targets["cli:" + id] = Locate;
                 if (id == _requestedCli)
@@ -273,12 +297,13 @@ public sealed partial class UnifiedSettingsDialog
         var add = Target("new", UiTheme.CreatePillButton("新建助手", primary: true));
         add.Click += (_, _) => Leave(cb.OpenQuickCreateBot);
         var file = Target("roles", UiTheme.CreatePillButton("打开 roles.json", quiet:true));
+        file.ToolTip = "查看助手配置文件";
         file.Foreground = UiTheme.InkSecondary;
         file.Click += (_, _) => cb.OpenRolesJson();
         file.HorizontalAlignment = HorizontalAlignment.Left;
         page.Children.Add(Pair(file, add));
         page.Children.Add(Rule());
-        foreach (var r in roles.OfType<JsonObject>())
+        foreach (var r in roles.OfType<JsonObject>().OrderByDescending(role => role["id"]?.ToString() == "lead"))
         {
             string rid = r["id"]?.ToString() ?? "";
             string name = r["name"]?.ToString() ?? rid;

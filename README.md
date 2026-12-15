@@ -10,11 +10,15 @@
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
-[Windows v0.2.5.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [版本记录](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
+[Windows 预览版](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.6-preview.4) · [Windows v0.2.5.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [版本记录](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
 
-![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
+![星穹小伴 Windows 主工作台](docs/screenshots/21-preview-workspace.png)
 
-## Windows 源码预览 · 接着处理没做完的事
+## Windows v0.2.6-preview.4
+
+按 `Ctrl+,` 打开「设置 → 对话与工具」，管理[联网搜索和电脑操控](docs/screenshots/22-chat-permissions.png)。这两项权限默认关闭，只在本次运行期间生效。Windows 版还修复了 DeepSeek Harness 桌面端已登录却仍提示登录的问题。[查看更新说明](docs/releases/v0.2.6-preview.4.md)
+
+## 接着处理没做完的事
 
 按 `Ctrl+J` 打开「任务进度」。在「需处理」里点一条任务，可以回到原来的话题。
 
@@ -144,7 +148,7 @@ cd starbot
 
 ### 3. 自行编译原生客户端
 
-Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.5.1-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
+Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.6-preview.4-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
 python -m pip install pyinstaller cryptography iroh
@@ -173,7 +177,7 @@ Windows 还可以在独立桌面运行两组离线检查。它们使用临时数
 
 ```powershell
 python -B qa/desktop_offline.py
-python -B qa/native_desktop_smoke.py dist/StarBot-v0.2.5.1-win-x64-standalone.exe
+python -B qa/native_desktop_smoke.py dist/StarBot-v0.2.6-preview.4-win-x64-standalone.exe
 ```
 
 本版快照受文件大小限制，回滚可能覆盖后续编辑。请为重要文件另存备份。批处理和知识库导入建议先用纯文本试用。

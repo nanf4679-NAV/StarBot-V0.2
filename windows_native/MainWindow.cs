@@ -87,7 +87,7 @@ public sealed partial class MainWindow : Window
 
     // Stage Header
     private readonly Border _roomHeaderBorder;
-    private readonly StackPanel _headerIdentityGroup;
+    private readonly DockPanel _headerIdentityGroup;
     private readonly Border _headerAvatarHost;
     private readonly StackPanel _stageRightActions;
     private readonly Button _cloudPcTopBtn;
@@ -121,7 +121,6 @@ public sealed partial class MainWindow : Window
     private bool _cloudPcOnline;
     private bool _cloudPcConfigured;
     private readonly HashSet<string> _autoOpenedCloudPcRuns = new();
-    private readonly StarfieldBackdrop _starfield;
     private readonly ScrollViewer _messagesScroll;
     private readonly StackPanel _messagesPanel;
     private readonly Border _toastCard;
@@ -130,7 +129,17 @@ public sealed partial class MainWindow : Window
     private readonly DispatcherTimer _toastTimer;
     private readonly StackPanel _inChatMagicBar;
     private readonly StackPanel _composeOuter;
-    private readonly WrapPanel _heroQuickChipsRow;
+    private readonly Grid _heroQuickChipsRow;
+    private readonly Dictionary<string, HashSet<string>> _quickPrefixes = new();
+    private readonly Border _openingRoom = new()
+    {
+        HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Top,
+        IsHitTestVisible = false, Margin = new Thickness(0, 10, 0, 0),
+        Background = UiTheme.PopupBg, BorderBrush = UiTheme.LineBorder, BorderThickness = new Thickness(1),
+        Padding = new Thickness(12, 5, 12, 5), CornerRadius = new CornerRadius(8),
+        Visibility = Visibility.Collapsed,
+        Child = new TextBlock { Text = "正在打开会话…", FontSize = 12, Foreground = UiTheme.InkSecondary },
+    };
     private readonly TextBlock _heroTipText;
     private readonly Border _heroTipHost;
     private readonly RowDefinition _heroBottomSpacerRow;
@@ -141,7 +150,10 @@ public sealed partial class MainWindow : Window
     private int _heroTipIndex;
     private int _lastPointerMarkerSeq;
     private Border? _composerCard;
-    private DispatcherTimer? _sidebarAnimTimer;
+    private const double SidebarWidth = 232;
+    private readonly Border _sidebarSurface;
+    private readonly TranslateTransform _sidebarSlide = new();
+    private readonly Button _taskShortcut;
 
     // Right Slide-in Drawer (Details / Deliverable / Inbox)
     private readonly Border _rightDrawer;
@@ -174,9 +186,7 @@ public sealed partial class MainWindow : Window
     private readonly Button _contextRefBtn;
     private readonly Button _autoRouterBtn;
     private readonly Button _autoVerifyBtn;
-    private readonly Button _webSearchBtn;
     private bool _webSearchEnabled;
-    private readonly Button _computerUseBtn;
     private bool _computerUseEnabled;
     private readonly Button _stopRunBtn;
     private readonly Button _interruptSendBtn;
@@ -279,8 +289,6 @@ public sealed partial class MainWindow : Window
     private Popup? _starryHubPopup;
     private Border? _starryHubCard;
     private TextBlock? _hubStatusText;
-    private TextBlock? _hubCuSubText;
-    private Border? _hubCuTile;
     private TextBlock? _hubWsSubText;
 
     private readonly DispatcherTimer _pollTimer;
@@ -430,23 +438,11 @@ public sealed partial class MainWindow : Window
         _outerFrame = outerFrame;
 
         var outerHost = new Grid { ClipToBounds = true };
-        _starfield = new StarfieldBackdrop(64);
-        outerHost.Children.Add(_starfield);
-        outerHost.MouseMove += (_, e) =>
-        {
-            if (outerHost.ActualWidth < 2 || outerHost.ActualHeight < 2) return;
-            var pt = e.GetPosition(outerHost);
-            double nx = (pt.X / outerHost.ActualWidth - 0.5) * 2.0;
-            double ny = (pt.Y / outerHost.ActualHeight - 0.5) * 2.0;
-            _starfield.SetParallax(nx, ny);
-        };
-        outerHost.MouseLeave += (_, _) => _starfield.SetParallax(0, 0);
-
         var rootGrid = new Grid();
         _rootGrid = rootGrid;
         // 主页面默认隐藏杂乱的左侧 9 图标工具栏，全部优雅收拢至顶部简体中文菜单栏（工作区 / 视图 / 窗口）与设置中心
         _railCol = new ColumnDefinition { Width = new GridLength(0) };
-        _sidebarCol = new ColumnDefinition { Width = new GridLength(216) };
+        _sidebarCol = new ColumnDefinition { Width = new GridLength(SidebarWidth) };
         var stageCol = new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) };
         _drawerCol = new ColumnDefinition { Width = new GridLength(0) };
         rootGrid.ColumnDefinitions.Add(_railCol);
@@ -616,8 +612,10 @@ public sealed partial class MainWindow : Window
         // =====================================================================
         // COLUMN 1: 极致减法纯中性灰侧栏（克制窄栏 · 底部磨砂羽化 · 无硬边界）
         // =====================================================================
-        var sidebarBorder = new Border
+        var sidebarBorder = _sidebarSurface = new Border
         {
+            Width = SidebarWidth, HorizontalAlignment = HorizontalAlignment.Left,
+            ClipToBounds = true, RenderTransform = _sidebarSlide,
             Background = UiTheme.LinenSidebar,
             BorderBrush = UiTheme.LineBorder,
             BorderThickness = new Thickness(0, 0, 1, 0),
@@ -626,18 +624,12 @@ public sealed partial class MainWindow : Window
         sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Title + Search Icon + Add
         sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Optional Groups Tabs (only when groups exist)
         sideGrid.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1, GridUnitType.Star) }); // Contacts
-        sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Recent
         sideGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto }); // Minimal Footer
 
         var sideHead = new DockPanel { Margin = new Thickness(14, 14, 10, 10) };
         var sideHeadActions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
 
-        var quickSearchIconBtn = UiTheme.CreatePillButton("", quiet: true);
-        quickSearchIconBtn.Content = UiTheme.CreateVectorIcon("search", UiTheme.InkMuted, 12.8);
-        quickSearchIconBtn.Width = 26;
-        quickSearchIconBtn.Height = 26;
-        quickSearchIconBtn.Padding = new Thickness(0);
-        quickSearchIconBtn.Margin = new Thickness(0, 0, 2, 0);
+        var quickSearchIconBtn = SidebarShortcut("search", "搜索", "Ctrl K");
         quickSearchIconBtn.ToolTip = "搜索助手、聊天记录或快捷指令 (Ctrl+K)";
         quickSearchIconBtn.Click += async (_, _) => await OpenCommandPaletteAsync();
         WindowChrome.SetIsHitTestVisibleInChrome(quickSearchIconBtn, true);
@@ -676,26 +668,27 @@ public sealed partial class MainWindow : Window
             cm.IsOpen = true;
         };
         WindowChrome.SetIsHitTestVisibleInChrome(addMenuBtn, true);
-        var progressBtn = UiTheme.CreatePillButton("", quiet: true);
-        progressBtn.Content = UiTheme.CreateVectorIcon("list", UiTheme.InkMuted, 13);
-        progressBtn.Width = progressBtn.Height = 26;
-        progressBtn.Padding = new Thickness(0);
-        progressBtn.Margin = new Thickness(0, 0, 2, 0);
+        var progressBtn = _taskShortcut = SidebarShortcut("list", "任务进度", "Ctrl J");
         progressBtn.ToolTip = "任务进度 (Ctrl+J)";
         System.Windows.Automation.AutomationProperties.SetName(progressBtn, "任务进度");
         progressBtn.Click += (_, _) => SetDrawer(_drawerKind == "inbox" ? "" : "inbox");
         WindowChrome.SetIsHitTestVisibleInChrome(progressBtn, true);
-        sideHeadActions.Children.Add(progressBtn);
-        sideHeadActions.Children.Add(quickSearchIconBtn);
+        System.Windows.Automation.AutomationProperties.SetName(addMenuBtn, "新建话题、助手或群聊");
         sideHeadActions.Children.Add(addMenuBtn);
         DockPanel.SetDock(sideHeadActions, Dock.Right);
         sideHead.Children.Add(sideHeadActions);
 
         var brandRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        brandRow.Children.Add(new Border
+        {
+            Width = 24, Height = 24, Background = UiTheme.PrimaryBtnBg,
+            CornerRadius = new CornerRadius(7), Margin = new Thickness(0, 0, 9, 0),
+            Child = UiTheme.CreateVectorIcon("sparkles", UiTheme.PrimaryBtnFg, 14),
+        });
         brandRow.Children.Add(new TextBlock
         {
             Text = "StarBot",
-            FontSize = 14.4,
+            FontSize = 16,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
@@ -705,7 +698,9 @@ public sealed partial class MainWindow : Window
         sideGrid.Children.Add(sideHead);
 
         // 保留隐藏的搜索框引用兼容历史搜索逻辑；侧栏视觉上不再常驻大块方框，由顶部放大镜 / Ctrl+K 统一承接
-        var filterStack = new StackPanel { Margin = new Thickness(12, 0, 12, 6) };
+        var filterStack = new StackPanel { Margin = new Thickness(10, 0, 10, 8) };
+        filterStack.Children.Add(quickSearchIconBtn);
+        filterStack.Children.Add(progressBtn);
         _searchBox = UiTheme.CreateInputBox("");
         _searchBox.Visibility = Visibility.Collapsed;
         _searchBox.TextChanged += (_, _) =>
@@ -727,7 +722,7 @@ public sealed partial class MainWindow : Window
         filterStack.Children.Add(_searchBox);
 
         // 仅当存在群聊时按需显示轻量「助手 / 群聊」切换条，零群聊时自动隐身保持侧栏纯净
-        var tabsDock = new DockPanel { Margin = new Thickness(0, 0, 0, 4), Visibility = Visibility.Collapsed };
+        var tabsDock = new DockPanel { Margin = new Thickness(0, 10, 0, 0), Visibility = Visibility.Collapsed };
         _sidebarTabsDock = tabsDock;
         var selector = new Grid { HorizontalAlignment = HorizontalAlignment.Left };
         var segRow = new StackPanel { Orientation = Orientation.Horizontal };
@@ -738,24 +733,30 @@ public sealed partial class MainWindow : Window
         selector.Children.Add(new Border
         {
             Width = DirectoryTabWidth,
-            Background = UiTheme.CardHover,
-            CornerRadius = new CornerRadius(9),
+            Background = UiTheme.CardWhite, BorderThickness = new Thickness(1), BorderBrush = UiTheme.LineBorder,
+            CornerRadius = new CornerRadius(7),
             HorizontalAlignment = HorizontalAlignment.Left,
             RenderTransform = _directorySlider,
             IsHitTestVisible = false,
         });
         selector.Children.Add(segRow);
-        tabsDock.Children.Add(selector);
+        tabsDock.Children.Add(new Border
+        {
+            Background = UiTheme.SurfaceChipHover, Padding = new Thickness(3),
+            CornerRadius = new CornerRadius(9), Child = selector,
+        });
         UpdateDirectoryTabs();
         filterStack.Children.Add(tabsDock);
         Grid.SetRow(filterStack, 1);
         sideGrid.Children.Add(filterStack);
 
-        _contactsList = new StackPanel { Margin = new Thickness(8, 0, 8, 28) };
+        _contactsList = new StackPanel { Margin = new Thickness(9, 0, 9, 0) };
+        var railItems = new StackPanel { Margin = new Thickness(0, 0, 0, 22) };
+        railItems.Children.Add(_contactsList);
         var contactsScroll = new ScrollViewer
         {
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
-            Content = _contactsList,
+            Content = railItems,
         };
         UiMotion.AttachSmoothScroll(contactsScroll);
         var contactsLayer = new Grid();
@@ -774,16 +775,16 @@ public sealed partial class MainWindow : Window
 
         var recentBox = new Border
         {
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(10, 10, 10, 4),
+            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = UiTheme.LineBorder,
+            Margin = new Thickness(9, 12, 9, 0), Padding = new Thickness(0, 9, 0, 0),
             Visibility = Visibility.Collapsed,
         };
         _recentBox = recentBox;
         var recentOuter = new StackPanel();
-        var recentHead = new DockPanel { Margin = new Thickness(2, 0, 0, 4) };
+        var recentHead = new DockPanel { Margin = new Thickness(9, 0, 0, 4) };
         var importSessMiniBtn = UiTheme.CreatePillButton("导入", quiet: true);
         importSessMiniBtn.Padding = new Thickness(6, 1.5, 6, 1.5);
-        importSessMiniBtn.FontSize = 10.4;
+        importSessMiniBtn.FontSize = 11.6;
         importSessMiniBtn.Foreground = UiTheme.InkMuted;
         importSessMiniBtn.ToolTip = "从本机 Codex / Claude Code / DeepSeek / Antigravity 导入历史会话";
         importSessMiniBtn.Click += (_, _) => OpenSessionImportDialog();
@@ -792,7 +793,7 @@ public sealed partial class MainWindow : Window
         recentHead.Children.Add(new TextBlock
         {
             Text = "最近会话",
-            FontSize = 11,
+            FontSize = 11.8,
             FontWeight = FontWeights.Medium,
             Foreground = UiTheme.InkMuted,
             VerticalAlignment = VerticalAlignment.Center,
@@ -801,17 +802,16 @@ public sealed partial class MainWindow : Window
         _recentList = new StackPanel();
         recentOuter.Children.Add(_recentList);
         recentBox.Child = recentOuter;
-        Grid.SetRow(recentBox, 3);
-        sideGrid.Children.Add(recentBox);
+        railItems.Children.Add(recentBox);
 
         var sideFooter = new Border
         {
-            BorderThickness = new Thickness(0),
-            Padding = new Thickness(10, 6, 10, 10),
+            BorderThickness = new Thickness(0, 1, 0, 0), BorderBrush = UiTheme.LineBorder,
+            Padding = new Thickness(10, 10, 10, 10),
         };
         var footerDock = new DockPanel();
         var quickGuideBtn = UiTheme.CreatePillButton("", quiet: true);
-        quickGuideBtn.Content = UiTheme.CreateIconText("sparkles", "引导", UiTheme.InkMuted, UiTheme.InkMuted, 11.4, 11.2);
+        quickGuideBtn.Content = UiTheme.CreateIconText("sparkles", "引导", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
         quickGuideBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
         quickGuideBtn.ToolTip = "查看新手引导与模型连接";
         quickGuideBtn.Click += (_, _) => OpenOnboardingWizard(0);
@@ -828,7 +828,7 @@ public sealed partial class MainWindow : Window
         _themeToggleBtn.Click += (_, _) => ApplyThemeMode(!UiTheme.IsLightTheme);
 
         var quickSettingsBtn = UiTheme.CreatePillButton("", quiet: true);
-        quickSettingsBtn.Content = UiTheme.CreateIconText("settings", "设置", UiTheme.InkMuted, UiTheme.InkMuted, 11.8, 11.2);
+        quickSettingsBtn.Content = UiTheme.CreateIconText("settings", "设置", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
         quickSettingsBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
         quickSettingsBtn.ToolTip = "设置    Ctrl+,";
         quickSettingsBtn.Click += (_, _) => OpenUnifiedSettings("general");
@@ -844,11 +844,13 @@ public sealed partial class MainWindow : Window
         envRow.Children.Add(_liveStatusText);
         footerDock.Children.Add(envRow);
         sideFooter.Child = footerDock;
-        Grid.SetRow(sideFooter, 4);
+        Grid.SetRow(sideFooter, 3);
         sideGrid.Children.Add(sideFooter);
 
         sidebarBorder.Child = sideGrid;
         Grid.SetColumn(sidebarBorder, 1);
+        Grid.SetColumnSpan(sidebarBorder, 2);
+        Panel.SetZIndex(sidebarBorder, 1);
         rootGrid.Children.Add(sidebarBorder);
 
         // =====================================================================
@@ -886,14 +888,14 @@ public sealed partial class MainWindow : Window
         _stageRightActions = rightActions;
 
         _cloudPcTopBtn = UiTheme.CreatePillButton("", quiet: true);
-        _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+        _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
         _cloudPcTopBtn.Padding = new Thickness(9, 4, 9, 4);
         _cloudPcTopBtn.Margin = new Thickness(0, 0, 2, 0);
         _cloudPcTopBtn.ToolTip = "展开或收起右侧 Bot 的电脑实时画面";
         _cloudPcTopBtn.Click += (_, _) => ToggleCloudPcView();
 
         var voiceTopBtn = UiTheme.CreatePillButton("", quiet: true);
-        voiceTopBtn.Content = UiTheme.CreateIconText("phone", "语音", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+        voiceTopBtn.Content = UiTheme.CreateIconText("phone", "语音", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
         voiceTopBtn.Padding = new Thickness(9, 4, 9, 4);
         _voiceTopBtn = voiceTopBtn;
         voiceTopBtn.Margin = new Thickness(0, 0, 2, 0);
@@ -904,7 +906,7 @@ public sealed partial class MainWindow : Window
         _teamGroupBtn.Visibility = Visibility.Collapsed;
 
         var detailsTopBtn = UiTheme.CreatePillButton("", quiet: true);
-        detailsTopBtn.Content = UiTheme.CreateIconText("layers", "产物", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+        detailsTopBtn.Content = UiTheme.CreateIconText("layers", "产物", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
         detailsTopBtn.Padding = new Thickness(9, 4, 9, 4);
         detailsTopBtn.ToolTip = "展开右侧面板查看任务执行日志与交付产物";
         detailsTopBtn.Click += (_, _) =>
@@ -913,6 +915,9 @@ public sealed partial class MainWindow : Window
             _drawerShowResult = false;
             SetDrawer(_drawerKind == "details" ? "" : "details");
         };
+        System.Windows.Automation.AutomationProperties.SetName(_cloudPcTopBtn, "Bot 的电脑");
+        System.Windows.Automation.AutomationProperties.SetName(voiceTopBtn, "语音");
+        System.Windows.Automation.AutomationProperties.SetName(detailsTopBtn, "产物");
         rightActions.Children.Add(_cloudPcTopBtn);
         rightActions.Children.Add(voiceTopBtn);
         rightActions.Children.Add(detailsTopBtn);
@@ -1052,14 +1057,7 @@ public sealed partial class MainWindow : Window
         sidebarToggleBtn.Padding = new Thickness(0);
         sidebarToggleBtn.Margin = new Thickness(0, 0, 8, 0);
         sidebarToggleBtn.ToolTip = "展开 / 收起左侧助手栏（专注模式）";
-        sidebarToggleBtn.Click += (_, _) =>
-        {
-            _sidebarVisible = !_sidebarVisible;
-            if (ShellMode == "main")
-            {
-                AnimateSidebarWidth(_sidebarVisible ? 216 : 0);
-            }
-        };
+        sidebarToggleBtn.Click += (_, _) => ToggleSidebar();
         DockPanel.SetDock(sidebarToggleBtn, Dock.Left);
         leftIdentity.Children.Add(sidebarToggleBtn);
 
@@ -1089,7 +1087,7 @@ public sealed partial class MainWindow : Window
         };
         titleStack.Children.Add(titleTopRow);
         titleStack.Children.Add(_stageSubtitle);
-        _headerIdentityGroup = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        _headerIdentityGroup = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         _headerIdentityGroup.Children.Add(_headerAvatarHost);
         _headerIdentityGroup.Children.Add(titleStack);
         leftIdentity.Children.Add(_headerIdentityGroup);
@@ -1190,7 +1188,7 @@ public sealed partial class MainWindow : Window
         stageGrid.Children.Add(latest);
 
         // 极简高定悬浮输入台（Claude Desktop × Linear 质感：空会话时黄金居中，开聊后平滑沉底）
-        var composeOuter = new StackPanel { MaxWidth = 668, Margin = new Thickness(24, 0, 24, 16) };
+        var composeOuter = new StackPanel { MaxWidth = 702, Margin = new Thickness(24, 0, 24, 16) };
         _composeOuter = composeOuter;
 
         // 轻量化无边框跟进建议胶囊（仅在空闲且有对话时柔和出现）
@@ -1497,7 +1495,7 @@ public sealed partial class MainWindow : Window
         _promptInput = new TextBox
         {
             FontFamily = UiTheme.BodyFont,
-            FontSize = 13.8,
+            FontSize = 14.5,
             Foreground = UiTheme.InkPrimary,
             CaretBrush = UiTheme.InkPrimary,
             Background = Brushes.Transparent,
@@ -1511,7 +1509,7 @@ public sealed partial class MainWindow : Window
         _promptPlaceholder = new TextBlock
         {
             Text = "给总管发消息…",
-            FontSize = 13.8,
+            FontSize = 14.5,
             Foreground = UiTheme.InkMuted,
             IsHitTestVisible = false,
             Margin = new Thickness(3, 2, 0, 0),
@@ -1673,7 +1671,7 @@ public sealed partial class MainWindow : Window
         _sendBtn.IsEnabled = false;
         _sendBtn.IsEnabledChanged += (_, _) =>
         {
-            if (SystemParameters.ClientAreaAnimation && _sendBtn.IsLoaded && _sendBtn.IsEnabled && _sendBtn.Content is UIElement icon)
+            if (UiMotion.Enabled && _sendBtn.IsLoaded && _sendBtn.IsEnabled && _sendBtn.Content is UIElement icon)
                 UiMotion.SlideFadeIn(icon, fromY: 4, durationMs: 140);
         };
         _sendBtn.ToolTip = "发送消息（Enter，Shift+Enter 换行）";
@@ -1691,18 +1689,6 @@ public sealed partial class MainWindow : Window
         _attachBtn.Margin = new Thickness(0, 0, 4, 0);
         _attachBtn.ToolTip = "添加图片或文件（支持 Ctrl+V 贴图或拖入文件）";
         _attachBtn.Click += async (_, _) => await PickAndAttachFilesAsync();
-
-        // 保留隐藏状态引用以兼容全部测试与内部状态同步
-        _webSearchBtn = UiTheme.CreatePillButton("", quiet: true);
-        _webSearchBtn.Visibility = Visibility.Collapsed;
-
-        _computerUseBtn = UiTheme.CreatePillButton("", quiet: true);
-        _computerUseBtn.Visibility = Visibility.Collapsed;
-        _computerUseBtn.Click += (_, _) =>
-        {
-            _computerUseEnabled = !_computerUseEnabled;
-            UpdateScopeUi();
-        };
 
         _modeMenuBtn = UiTheme.CreatePillButton("", quiet: true);
         _modeMenuBtn.Visibility = Visibility.Collapsed;
@@ -1725,24 +1711,14 @@ public sealed partial class MainWindow : Window
         _accessMenuBtn = UiTheme.CreatePillButton("", quiet: true);
         _accessMenuBtn.Visibility = Visibility.Collapsed;
         (_accessPopup, _sessionLocalCheck, _localModelCheck, _cloudToolsCheck, _allowEditsCheck) = BuildAccessPopup();
-        _webSearchBtn.Click += (_, _) =>
-        {
-            if (_localModelCheck.IsChecked == true)
-            {
-                ShowNotice("当前为离线本地模式，关闭「仅使用本地模型」后即可开启联网搜索。", "warning");
-                return;
-            }
-            _webSearchEnabled = !_webSearchEnabled;
-            UpdateScopeUi();
-        };
         _accessMenuBtn.Click += (_, _) => _accessPopup.IsOpen = !_accessPopup.IsOpen;
 
-        // 统一「工具与选项」高定弹出收纳按钮（联网 / 电脑操控 / 模式 / 权限全部收拢，主页面干净克制）
+        // Only conversation modes and local workspace options belong in the composer.
         _toolsHubBtn = UiTheme.CreatePillButton("", quiet: true);
         _toolsHubBtn.Content = UiTheme.CreateIconText("sliders", "工具", UiTheme.InkSecondary, UiTheme.InkSecondary, 12.2, 11.6);
         _toolsHubBtn.Padding = new Thickness(9, 4.5, 9, 4.5);
         _toolsHubBtn.Margin = new Thickness(0, 0, 4, 0);
-        _toolsHubBtn.ToolTip = "展开联网搜索、电脑操控、协作模式与目录权限选项";
+        _toolsHubBtn.ToolTip = "协作模式、离线模型和工作目录";
         _toolsHubPopup = BuildToolsHubPopup();
         _toolsHubBtn.Click += (_, _) =>
         {
@@ -1751,7 +1727,6 @@ public sealed partial class MainWindow : Window
                 _toolsHubPopup.Child.MoveFocus(new TraversalRequest(FocusNavigationDirection.First));
         };
 
-        // 仅在启用某项能力（如联网/电脑操控/并行模式）时轻盈展示的可一键关闭状态胶囊
         _activeCapsRow = new WrapPanel
         {
             Orientation = Orientation.Horizontal,
@@ -1782,60 +1757,52 @@ public sealed partial class MainWindow : Window
         composeOuter.Children.Add(composerCard);
 
         // 空对话居中态专属的 4 枚极轻细线快捷胶囊 + 1 枚「···」溢出收口菜单（使用 WrapPanel 窄窗自动优雅折行，绝不左右裁切遮挡）
-        _heroQuickChipsRow = new WrapPanel
+        _heroQuickChipsRow = new Grid
         {
-            HorizontalAlignment = HorizontalAlignment.Center,
-            Margin = new Thickness(6, 15, 6, 0),
+            MaxWidth = 508, Margin = new Thickness(0, 14, 0, 4),
             Visibility = Visibility.Collapsed,
         };
         var heroChips = new (string Icon, string Label, string Tip, Action Act)[]
         {
-            ("code", "审代码", "定位代码问题与边界风险，改前自动留底可回滚", () => FillHeroQuickPrompt("请帮我检查工作区核心代码的问题与潜在风险，并给出清晰的修复建议：")),
+            ("code", "审查代码", "在输入框中补充要检查的文件或代码", () => FillHeroQuickPrompt("请检查以下代码，指出潜在的问题，并给出修复和验证建议：")),
             ("bolt", "批量处理", "一起处理文件、网页或清单", () => OpenBatchMapReduceCenter("files")),
-            ("globe", "深度调研", "派出多路子智能体并发调研并输出横向对比结论", () => FillHeroQuickPrompt("请帮我并发调研并横向对比以下主题的核心方案、优缺点与注意事项：")),
-            ("monitor", "操作网页", "自动打开真实浏览器读取网页信息或协助操作", () => FillHeroQuickPrompt("请帮我打开目标网页，读取页面内容并整理出关键信息：")),
+            ("globe", "深度调研", "填入调研主题，比较不同方案和出处", () => FillHeroQuickPrompt("请并行调研以下主题，对比各方案的优缺点并附上来源：")),
+            ("monitor", "操作网页", "在输入框中补充网址和操作要求", () => FillHeroQuickPrompt("请打开以下网页，按要求操作并整理结果：")),
         };
-        foreach (var (hIco, hLbl, hTip, hAct) in heroChips)
+        var icons = new List<UIElement>();
+        foreach (var (icon, label, tip, act) in heroChips)
         {
-            Action capAct = hAct;
-            var chip = new Border
-            {
-                Background = Brushes.Transparent,
-                BorderBrush = UiTheme.LineBorder,
-                BorderThickness = new Thickness(1),
-                CornerRadius = new CornerRadius(16),
-                Padding = new Thickness(12, 5.5, 13, 5.5),
-                Margin = new Thickness(4, 0, 4, 8),
-                Cursor = Cursors.Hand,
-                ToolTip = hTip,
-                Child = UiTheme.CreateIconText(hIco, hLbl, UiTheme.InkMuted, UiTheme.InkSecondary, 12, 12.0),
-            };
-            UiMotion.AttachSpring(chip, 1.035, 0.955);
-            chip.MouseEnter += (_, _) => { chip.Background = UiTheme.SurfaceChipHover; chip.BorderBrush = UiTheme.LineStrong; };
-            chip.MouseLeave += (_, _) => { chip.Background = Brushes.Transparent; chip.BorderBrush = UiTheme.LineBorder; };
-            chip.MouseLeftButtonUp += (_, _) => capAct();
+            var chip = UiTheme.CreatePillButton("");
+            chip.Height = 35;
+            chip.Padding = new Thickness(2, 0, 2, 0);
+            chip.Margin = new Thickness(3, 0, 3, 0);
+            chip.Background = UiTheme.CardSoft;
+            chip.ToolTip = tip;
+            var content = UiTheme.CreateIconText(icon, label, UiTheme.Spruce, UiTheme.InkSecondary, 13, 12.5);
+            icons.Add(content.Children[0]);
+            chip.Content = content;
+            System.Windows.Automation.AutomationProperties.SetName(chip, label);
+            chip.Click += (_, _) => act();
+            Grid.SetColumn(chip, _heroQuickChipsRow.ColumnDefinitions.Count);
+            _heroQuickChipsRow.ColumnDefinitions.Add(new ColumnDefinition());
             _heroQuickChipsRow.Children.Add(chip);
         }
-
-        // 「···」溢出收口按钮：把其余高阶神技优雅收纳进按需下拉，保持首页绝对干净
-        var moreChipsBtn = new Border
+        _heroQuickChipsRow.SizeChanged += (_, e) =>
         {
-            Width = 30,
-            Height = 30,
-            Background = Brushes.Transparent,
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(15),
-            Margin = new Thickness(4, 0, 4, 8),
-            VerticalAlignment = VerticalAlignment.Top,
-            Cursor = Cursors.Hand,
-            ToolTip = "展开更多快捷能力（导入会话 / 知识库 / 定时值守 / 回滚）",
-            Child = UiTheme.CreateVectorIcon("dots", UiTheme.InkMuted, 13),
+            if (!e.WidthChanged) return;
+            foreach (var icon in icons)
+                icon.Visibility = e.NewSize.Width < 416 ? Visibility.Collapsed : Visibility.Visible;
         };
-        UiMotion.AttachSpring(moreChipsBtn, 1.06, 0.94);
-        moreChipsBtn.MouseEnter += (_, _) => { moreChipsBtn.Background = UiTheme.SurfaceChipHover; moreChipsBtn.BorderBrush = UiTheme.LineStrong; };
-        moreChipsBtn.MouseLeave += (_, _) => { moreChipsBtn.Background = Brushes.Transparent; moreChipsBtn.BorderBrush = UiTheme.LineBorder; };
-        moreChipsBtn.MouseLeftButtonUp += (_, _) =>
+        var moreChipsBtn = UiTheme.CreatePillButton("", quiet: true);
+        moreChipsBtn.Width = moreChipsBtn.Height = 35;
+        moreChipsBtn.Padding = new Thickness(0);
+        moreChipsBtn.Margin = new Thickness(3, 0, 3, 0);
+        moreChipsBtn.Content = UiTheme.CreateVectorIcon("dots", UiTheme.InkSecondary, 14);
+        moreChipsBtn.ToolTip = "更多工具";
+        System.Windows.Automation.AutomationProperties.SetName(moreChipsBtn, "更多工具");
+        Grid.SetColumn(moreChipsBtn, heroChips.Length);
+        _heroQuickChipsRow.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
+        moreChipsBtn.Click += (_, _) =>
         {
             var cm = new ContextMenu();
             MenuItem AddM(string hdr, Action act)
@@ -1844,8 +1811,8 @@ public sealed partial class MainWindow : Window
                 mi.Click += (_, _) => act();
                 return mi;
             }
-            cm.Items.Add(AddM("P2P 加密群聊（零账号直连 + AI 共享）…", OpenP2pChatDialog));
-            cm.Items.Add(AddM("导入其他 AI 会话（Codex / Claude / DSH）…", OpenSessionImportDialog));
+            cm.Items.Add(AddM("P2P 加密群聊…", OpenP2pChatDialog));
+            cm.Items.Add(AddM("导入本地 CLI 会话…", OpenSessionImportDialog));
             cm.Items.Add(AddM("扩展工具、技能与本地知识库…", () => OpenExtensionsCenter("knowledge")));
             cm.Items.Add(AddM("定时自动化与文件夹值守…", OpenAutomationCenter));
             cm.Items.Add(AddM("文件修改 Diff 与一键回滚…", () => OpenSafetyCenter("diff")));
@@ -1899,7 +1866,7 @@ public sealed partial class MainWindow : Window
 
         // 一体化左右分屏主舞台：左侧永远是主页面 Bot 对话，右侧按需展开或自动联动展开 7×24 云电脑画布
         _splitStageGrid = new Grid();
-        _splitStageGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 390 });
+        _splitStageGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star), MinWidth = 0 });
         _splitStageGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
         _cloudPcDockCol = new ColumnDefinition { Width = new GridLength(0), MinWidth = 0 };
         _splitStageGrid.ColumnDefinitions.Add(_cloudPcDockCol);
@@ -1911,11 +1878,7 @@ public sealed partial class MainWindow : Window
             Engine,
             (msg, kind) => ShowNotice(msg, kind),
             () => this,
-            () =>
-            {
-                _sidebarVisible = !_sidebarVisible;
-                if (ShellMode == "main") AnimateSidebarWidth(_sidebarVisible ? 216 : 0);
-            })
+            ToggleSidebar)
         {
             Visibility = Visibility.Collapsed,
         };
@@ -2039,6 +2002,7 @@ public sealed partial class MainWindow : Window
             Child = toastDock,
         };
         Panel.SetZIndex(_toastCard, 90);
+        stageHost.Children.Add(_openingRoom);
         stageHost.Children.Add(_toastCard);
 
         _toastTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(4600) };
@@ -2166,7 +2130,27 @@ public sealed partial class MainWindow : Window
         _rightDrawer.Child = drawerDock;
         Grid.SetColumn(_rightDrawer, 3);
         rootGrid.Children.Add(_rightDrawer);
-        SizeChanged += (_, _) => FitDrawer();
+        SizeChanged += (_, _) =>
+        {
+            if (_cloudPcMode) FitCloudWorkspace();
+            FitDrawer();
+        };
+        stageHost.PreviewMouseDown += (_, _) =>
+        {
+            if (_floatingSidebar && _sidebarSurface.IsHitTestVisible) PositionSidebar(0);
+        };
+        stageGrid.SizeChanged += (_, e) =>
+        {
+            if (!e.WidthChanged || e.NewSize.Width <= 0) return;
+            bool narrow = e.NewSize.Width < 548;
+            if (_shortHeader == narrow) return;
+            _shortHeader = narrow;
+            UpdateCloudPcEntryVisuals();
+            voiceTopBtn.Content = narrow ? UiTheme.CreateVectorIcon("phone", UiTheme.InkSecondary, 14)
+                : UiTheme.CreateIconText("phone", "语音", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
+            detailsTopBtn.Content = narrow ? UiTheme.CreateVectorIcon("layers", UiTheme.InkSecondary, 14)
+                : UiTheme.CreateIconText("layers", "产物", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
+        };
 
         var appShellGrid = new Grid();
         _topBarRowDef = new RowDefinition { Height = new GridLength(30) };
@@ -2281,6 +2265,12 @@ public sealed partial class MainWindow : Window
                 e.Handled = true;
                 CancelVoiceInput();
             }
+            else if (e.Key == Key.Escape && _floatingSidebar && _sidebarSurface.IsHitTestVisible)
+            {
+                e.Handled = true;
+                PositionSidebar(0);
+                _sidebarToggleBtn.Focus();
+            }
             else if (e.Key == Key.Escape && !string.IsNullOrEmpty(_drawerKind))
             {
                 e.Handled = true;
@@ -2312,7 +2302,6 @@ public sealed partial class MainWindow : Window
         Closed += (_, _) =>
         {
             _openRequest?.Cancel();
-            _sidebarAnimTimer?.Stop();
             _typingIdleTimer.Stop();
             _pollTimer.Stop();
             _typewriterTimer.Stop();
@@ -2492,7 +2481,7 @@ public sealed partial class MainWindow : Window
         });
         _hubStatusText = new TextBlock
         {
-            Text = $"{Math.Max(_roles.Count, 8)} 位伙伴在线 · 随时待命",
+            Text = $"{_roles.Count} 位助手",
             FontSize = 10.8,
             Foreground = UiTheme.InkSecondary,
             Margin = new Thickness(0, 1, 0, 0),
@@ -2559,9 +2548,8 @@ public sealed partial class MainWindow : Window
             };
             tile.MouseLeave += (_, _) =>
             {
-                bool activeCu = ReferenceEquals(tile, _hubCuTile) && _computerUseEnabled;
-                tile.Background = activeCu ? UiTheme.CardHover : UiTheme.CardSoft;
-                tile.BorderBrush = activeCu ? UiTheme.LineStrong : UiTheme.LineBorder;
+                tile.Background = UiTheme.CardSoft;
+                tile.BorderBrush = UiTheme.LineBorder;
             };
             tile.MouseLeftButtonUp += (_, e) =>
             {
@@ -2608,19 +2596,13 @@ public sealed partial class MainWindow : Window
                 SetShellMode("pet");
             }, out _));
 
-        _hubCuTile = MakeTile(
-            "monitor",
-            "电脑操控开关", _computerUseEnabled ? "已开启 · 点击关闭" : "未开启 · 点击解锁",
+        grid.Children.Add(MakeTile(
+            "sliders", "对话与工具", "管理对话权限",
             () =>
             {
-                _computerUseEnabled = !_computerUseEnabled;
-                UpdateScopeUi();
-                RefreshStarryHubState();
-                ShowNotice(_computerUseEnabled
-                    ? "已开启「电脑操控」：当前伙伴可看屏幕、操作键鼠、读写文件与执行命令（敏感动作前会弹窗问你）。"
-                    : "已关闭「电脑操控」，恢复轻量对话模式。", "info");
-            }, out _hubCuSubText);
-        grid.Children.Add(_hubCuTile);
+                closeAction();
+                OpenUnifiedSettings("chat");
+            }, out _));
 
         string wsLeaf = string.IsNullOrEmpty(_workspacePath) ? "默认工作目录" : System.IO.Path.GetFileName(_workspacePath.TrimEnd('\\', '/'));
         grid.Children.Add(MakeTile(
@@ -2663,7 +2645,6 @@ public sealed partial class MainWindow : Window
         footGrid.Children.Add(MakeFootBtn("sparkles", "星海跃迁", () =>
         {
             closeAction();
-            _starfield.TriggerWarp(1.0);
             ShowNotice("服务已就绪。", "success");
         }));
 
@@ -2675,20 +2656,7 @@ public sealed partial class MainWindow : Window
     private void RefreshStarryHubState()
     {
         if (_hubStatusText != null)
-        {
-            string cuTag = _computerUseEnabled ? "电脑操控已开启" : "轻量伴侣待命";
-            _hubStatusText.Text = $"{Math.Max(_roles.Count, 8)} 位伙伴在线 · {cuTag}";
-        }
-        if (_hubCuSubText != null)
-        {
-            _hubCuSubText.Text = _computerUseEnabled ? "已开启 · 点击关闭" : "未开启 · 点击解锁";
-            _hubCuSubText.Foreground = _computerUseEnabled ? UiTheme.Emerald : UiTheme.InkMuted;
-        }
-        if (_hubCuTile != null)
-        {
-            _hubCuTile.Background = _computerUseEnabled ? UiTheme.CardHover : UiTheme.CardSoft;
-            _hubCuTile.BorderBrush = _computerUseEnabled ? UiTheme.LineStrong : UiTheme.LineBorder;
-        }
+            _hubStatusText.Text = $"{_roles.Count} 位助手";
         if (_hubWsSubText != null)
         {
             _hubWsSubText.Text = string.IsNullOrEmpty(_workspacePath)
@@ -2724,7 +2692,6 @@ public sealed partial class MainWindow : Window
         }
 
         RefreshStarryHubState();
-        _starfield.TriggerWarp(0.28);
         _starryHubPopup.IsOpen = true;
         if (_starryHubCard != null) UiMotion.PopOpen(_starryHubCard);
     }
@@ -2782,7 +2749,7 @@ public sealed partial class MainWindow : Window
             try { foreach (var sync in syncActions) sync(); }
             finally { refreshing = false; }
         }
-        CheckBox Option(string name, string hint, Func<bool> read, Action<bool> write)
+        void Option(string name, string hint, Func<bool> read, Action<bool> write)
         {
             var item = OptionControls.Toggle(name, hint, read(), value =>
             {
@@ -2796,21 +2763,8 @@ public sealed partial class MainWindow : Window
             });
             syncActions.Add(() => item.IsChecked = read());
             root.Children.Add(item);
-            return item;
         }
 
-        var web = Option("联网搜索", "", () => _webSearchEnabled && _localModelCheck.IsChecked != true, v => _webSearchEnabled = v);
-        syncActions.Add(() =>
-        {
-            bool offline = _localModelCheck.IsChecked == true;
-            web.IsEnabled = !offline;
-            web.Opacity = offline ? .55 : 1;
-            web.ToolTip = offline ? "请先关闭离线模式" : "允许助手查找网页资料";
-            ToolTipService.SetShowOnDisabled(web, true);
-        });
-        Option("操作本机电脑", "允许查看屏幕、操作键鼠和编辑文件。", () => _computerUseEnabled, v => _computerUseEnabled = v);
-        var divider = new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(8,6,8,10) };
-        root.Children.Add(divider);
         var heading = new TextBlock { Text = "协作模式", FontSize = 12, Foreground = UiTheme.InkSecondary, Margin = new Thickness(9,0,0,6) };
         root.Children.Add(heading);
         var ids = new[] { "chat", "fanout", "dispatch", "swarm" };
@@ -2836,7 +2790,7 @@ public sealed partial class MainWindow : Window
             heading.Text = group ? "群聊中可用 @ 点名成员" : "协作模式";
         });
         root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(8,12,8,5) });
-        Option("离线本地模型", "只使用本机模型，暂停联网搜索。", () => _localModelCheck.IsChecked == true, v => _localModelCheck.IsChecked = v);
+        Option("离线本地模型", "仅使用本机模型，暂停在线功能。", () => _localModelCheck.IsChecked == true, v => _localModelCheck.IsChecked = v);
         Option("允许读写工作目录", "可修改文件、执行命令，并把工具结果发给当前模型。", () => _allowEditsCheck.IsChecked == true,
             v => _allowEditsCheck.IsChecked = v);
         // 4. 底部直达完整设置中心与工作目录
@@ -2865,7 +2819,7 @@ public sealed partial class MainWindow : Window
         pop.Opened += (_, _) =>
         {
             RefreshOptions();
-            if (SystemParameters.ClientAreaAnimation)
+            if (UiMotion.Enabled)
                 card.BeginAnimation(OpacityProperty, new DoubleAnimation(0,1,TimeSpan.FromMilliseconds(95)) { FillBehavior = FillBehavior.Stop });
         };
         card.PreviewKeyDown += (_, e) =>
@@ -3218,7 +3172,6 @@ public sealed partial class MainWindow : Window
             _savedMainBounds = new Rect(Left, Top, Width, Height);
         }
 
-        _sidebarAnimTimer?.Stop();
         ShellMode = nextMode;
         if (nextMode == "pet")
         {
@@ -3236,6 +3189,7 @@ public sealed partial class MainWindow : Window
 
         if (nextMode == "compact")
         {
+            ExitCloudPcView();
             WindowState = WindowState.Normal;
             Topmost = true;
             MinWidth = 380;
@@ -3247,7 +3201,7 @@ public sealed partial class MainWindow : Window
             Top = Math.Max(20, area.Bottom - Height - 30);
 
             _railCol.Width = new GridLength(0);
-            _sidebarCol.Width = new GridLength(0);
+            PositionSidebar(0, false);
             SetDrawer("");
             _topBarRowDef.Height = new GridLength(42);
             _minWinBtn.Visibility = Visibility.Collapsed;
@@ -3279,7 +3233,7 @@ public sealed partial class MainWindow : Window
             Height = _savedMainBounds.Height;
 
             _railCol.Width = new GridLength(0);
-            _sidebarCol.Width = new GridLength(_sidebarVisible ? 216 : 0);
+            PositionSidebar(_sidebarVisible ? SidebarWidth : 0, false);
             _topBarRowDef.Height = new GridLength(30);
             _minWinBtn.Visibility = Visibility.Visible;
             _maxWinBtn.Visibility = Visibility.Visible;
@@ -3430,16 +3384,9 @@ public sealed partial class MainWindow : Window
         if (ShellMode != "main") SetShellMode("main");
         if (_cloudPcMode) return;
         _cloudPcMode = true;
-        if (WindowState == WindowState.Normal && Width < 1260)
-        {
-            double targetW = Math.Min(1380, SystemParameters.WorkArea.Width - 40);
-            if (targetW > Width)
-            {
-                double delta = targetW - Width;
-                Width = targetW;
-                Left = Math.Max(SystemParameters.WorkArea.Left + 12, Left - delta * 0.45);
-            }
-        }
+        _splitStageGrid.ColumnDefinitions[0].MinWidth = 390;
+        FitCloudWorkspace();
+        FitDrawer();
         _cloudPcDockCol.MinWidth = 420;
         _cloudPcDockCol.Width = new GridLength(0.95, GridUnitType.Star);
         _cloudPcSplitter.Visibility = Visibility.Visible;
@@ -3458,11 +3405,46 @@ public sealed partial class MainWindow : Window
         _cloudPcSplitter.Visibility = Visibility.Collapsed;
         _cloudPcDockCol.MinWidth = 0;
         _cloudPcDockCol.Width = new GridLength(0);
+        _splitStageGrid.ColumnDefinitions[0].MinWidth = 0;
+        _splitStageGrid.ColumnDefinitions[0].Width = new GridLength(1, GridUnitType.Star);
+        FitCloudWorkspace();
+        FitDrawer();
         UpdateCloudPcEntryVisuals();
+    }
+
+    private bool _floatingSidebar, _shortHeader;
+    private const double SplitMinWidth = 390 + 5 + 420;
+
+    private void FitCloudWorkspace()
+    {
+        // Retain the user's sidebar preference across temporary split view layouts.
+        bool overlay = _cloudPcMode && ActualWidth < SidebarWidth + SplitMinWidth + 4;
+        if (overlay == _floatingSidebar) return;
+        _floatingSidebar = overlay;
+        PositionSidebar(!overlay && _sidebarVisible && ShellMode == "main" ? SidebarWidth : 0, false);
+    }
+
+    private void ToggleSidebar()
+    {
+        if (ShellMode != "main") return;
+        if (_floatingSidebar)
+        {
+            PositionSidebar(_sidebarSurface.IsHitTestVisible ? 0 : SidebarWidth);
+            return;
+        }
+        _sidebarVisible = !_sidebarVisible;
+        PositionSidebar(_sidebarVisible ? SidebarWidth : 0);
     }
 
     private void UpdateCloudPcEntryVisuals()
     {
+        if (_shortHeader)
+        {
+            _cloudPcTopBtn.Content = UiTheme.CreateVectorIcon("monitor",
+                _cloudPcOnline ? UiTheme.Emerald : UiTheme.InkSecondary, 14);
+            _cloudPcTopBtn.Background = _cloudPcMode ? UiTheme.SpruceSoft : Brushes.Transparent;
+            return;
+        }
         // 与「语音」「产物」保持完全统一的克制无框风格，在线时仅以 5px 精致状态圆点轻柔示意，彻底告别突兀大绿框
         if (_cloudPcMode)
         {
@@ -3484,7 +3466,7 @@ public sealed partial class MainWindow : Window
         }
         else
         {
-            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+            _cloudPcTopBtn.Content = UiTheme.CreateIconText("monitor", "Bot 的电脑", UiTheme.InkSecondary, UiTheme.InkSecondary, 13, 12.3);
             _cloudPcTopBtn.Background = Brushes.Transparent;
             _cloudPcTopBtn.BorderBrush = Brushes.Transparent;
         }
@@ -3513,18 +3495,35 @@ public sealed partial class MainWindow : Window
 
     private async Task<bool> TryOpenConversationAsync(string roomOrView, string? sessionId = null)
     {
+        if (_floatingSidebar && _sidebarSurface.IsHitTestVisible) PositionSidebar(0);
         if (_p2pViewActive) ExitP2pView(renderSidebar: false);
         int gen = ++_openConversationGen;
         _openRequest?.Cancel();
         using var request = new CancellationTokenSource();
         _openRequest = request;
+        var pending = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(190) };
+        pending.Tick += (_, _) =>
+        {
+            pending.Stop();
+            if (_openRequest != request || request.IsCancellationRequested) return;
+            _openingRoom.Visibility = Visibility.Visible;
+            UiMotion.SlideFadeIn(_openingRoom, fromY: -3, durationMs: 110);
+        };
+        pending.Start();
         try
         {
             ShowNotice("");
             bool machine = roomOrView == "machine";
             string url = machine ? "/api/runs?detail=machine"
                 : $"/api/runs?detail=page&room={Uri.EscapeDataString(roomOrView)}&session={Uri.EscapeDataString(sessionId ?? "latest")}";
-            var page = await Engine.GetAsync(url, request.Token);
+            JsonObject page;
+            try { page = await Engine.GetAsync(url, request.Token); }
+            catch (Exception ex) when (!request.IsCancellationRequested && ex is System.Net.Http.HttpRequestException or IOException)
+            {
+                // Only retry a failed transport read, never a message submission.
+                await Task.Delay(80, request.Token);
+                page = await Engine.GetAsync(url, request.Token);
+            }
             if (gen != _openConversationGen) return false;
             var rows = page["runs"]!.AsArray();
             var loadedRuns = rows.OfType<JsonObject>().Reverse().ToList();
@@ -3533,6 +3532,12 @@ public sealed partial class MainWindow : Window
             _meterModelRenderGen++;
             if (_meterPopup.IsOpen) _meterPopup.IsOpen = false;
             CurrentView = roomOrView;
+            string directory = roomOrView.StartsWith("group:") ? "groups" : "private";
+            if (!machine && _directoryTab != directory)
+            {
+                _directoryTab = directory;
+                UpdateDirectoryTabs(animate: true);
+            }
             ActiveMode = machine ? "machine" : roomOrView.StartsWith("group:") ? "group" : "chat";
             _hasMoreHistory = !machine && rows.Count >= 30;
             if (!machine)
@@ -3570,7 +3575,12 @@ public sealed partial class MainWindow : Window
         }
         finally
         {
-            if (_openRequest == request) _openRequest = null;
+            pending.Stop();
+            if (_openRequest == request)
+            {
+                _openRequest = null;
+                _openingRoom.Visibility = Visibility.Collapsed;
+            }
         }
         return false;
     }
@@ -3623,7 +3633,7 @@ public sealed partial class MainWindow : Window
 
             var rowBorder = new Border
             {
-                Background = selected ? UiTheme.CardHover : Brushes.Transparent,
+                Background = selected ? UiTheme.SpruceSoft : Brushes.Transparent,
                 BorderBrush = Brushes.Transparent,
                 BorderThickness = new Thickness(0),
                 CornerRadius = new CornerRadius(8),
@@ -3812,8 +3822,9 @@ public sealed partial class MainWindow : Window
         {
             var grp = FindGroup(CurrentView[6..]);
             _headerAvatarHost.Child = new AvatarControl("group", 32);
-            _stageTitle.Text = grp?["name"]?.GetValue<string>() ?? "星团群聊";
+            _stageTitle.Text = grp?["name"]?.GetValue<string>() ?? "群聊";
             var memArr = grp?["members"]?.AsArray() ?? new JsonArray();
+            _stageTitle.ToolTip = $"群聊 · {memArr.Count} 位成员";
             _stageSubtitle.Text = $"群聊 · {memArr.Count} 位成员";
             _teamGroupBtn.Visibility = Visibility.Collapsed;
 
@@ -3882,19 +3893,15 @@ public sealed partial class MainWindow : Window
         bool isLeadRoom = CurrentView == "role:lead";
         _dispatchRoleCombo.Visibility = isLeadRoom && ActiveMode == "dispatch" ? Visibility.Visible : Visibility.Collapsed;
 
-        bool sessLoc = _sessionLocalCheck.IsChecked == true;
         bool locMod = _localModelCheck.IsChecked == true;
         bool cloudTool = _cloudToolsCheck.IsChecked == true;
         bool allowEdit = _allowEditsCheck.IsChecked == true;
-        bool webOn = _webSearchEnabled && !locMod;
 
         _attachBtn.Visibility = isMachine ? Visibility.Collapsed : Visibility.Visible;
         _toolsHubBtn.Visibility = isMachine ? Visibility.Collapsed : Visibility.Visible;
         _contextRefBtn.Visibility = Visibility.Collapsed;
         _autoRouterBtn.Visibility = Visibility.Collapsed;
         _autoVerifyBtn.Visibility = Visibility.Collapsed;
-        _webSearchBtn.Visibility = Visibility.Collapsed;
-        _computerUseBtn.Visibility = Visibility.Collapsed;
         _modeMenuBtn.Visibility = Visibility.Collapsed;
         _accessMenuBtn.Visibility = Visibility.Collapsed;
 
@@ -3919,8 +3926,6 @@ public sealed partial class MainWindow : Window
 
         if (!isMachine)
         {
-            if (webOn) AddActiveChip("globe", "联网", UiTheme.CardSoft, UiTheme.InkPrimary, () => _webSearchEnabled = false);
-            if (_computerUseEnabled) AddActiveChip("monitor", "电脑操控", UiTheme.CardSoft, UiTheme.AmberText, () => _computerUseEnabled = false);
             if (isSingleRole && ActiveMode != "chat")
             {
                 string mLbl = ActiveMode == "fanout" ? "并行" : (ActiveMode == "dispatch" ? "指定" : "协同");
@@ -3945,9 +3950,7 @@ public sealed partial class MainWindow : Window
 
         _promptPlaceholder.Text = isMachine
             ? (machOp == "powershell" ? "输入要运行的命令（Ctrl+Enter 执行）…" : machOp == "write" ? "输入要写入文件的内容（Ctrl+Enter 执行）…" : "点右侧直接查看文件夹…")
-            : _computerUseEnabled
-                ? $"告诉{_stageTitle.Text}要在电脑上做什么…"
-                : $"给{_stageTitle.Text}发消息…";
+            : $"给{_stageTitle.Text}发消息…";
 
         _scopeFootText.Text = "";
         UpdateSendEnabled();
@@ -4019,15 +4022,40 @@ public sealed partial class MainWindow : Window
     // =====================================================================
     // Rendering Contacts, Recent List & Conversation Stream
     // =====================================================================
-    private const double DirectoryTabWidth = 49;
+    private const double DirectoryTabWidth = (SidebarWidth - 1 - 20 - 6) / 2;
+
+    private static Button SidebarShortcut(string icon, string name, string key)
+    {
+        var button = UiTheme.RowButton(name);
+        button.MinHeight = 35;
+        button.Padding = new Thickness(9, 4, 9, 4);
+        var content = new DockPanel();
+        var hint = new TextBlock
+        {
+            Text = key, FontSize = 11.3, Foreground = UiTheme.InkMuted,
+            VerticalAlignment = VerticalAlignment.Center,
+        };
+        DockPanel.SetDock(hint, Dock.Right);
+        content.Children.Add(hint);
+        var glyph = UiTheme.CreateVectorIcon(icon, UiTheme.InkSecondary, 14);
+        glyph.Margin = new Thickness(0, 0, 10, 0);
+        content.Children.Add(glyph);
+        content.Children.Add(new TextBlock
+        {
+            Text = name, Foreground = UiTheme.InkPrimary, FontSize = 13,
+            VerticalAlignment = VerticalAlignment.Center,
+        });
+        button.Content = content;
+        return button;
+    }
 
     private Button DirectoryButton(string label, string tab)
     {
         var button = UiTheme.CreatePillButton(label, quiet: true);
-        button.FontSize = 11.6;
-        button.Padding = new Thickness(6, 4, 6, 4);
+        button.FontSize = 12.6;
+        button.Height = 30;
+        button.Padding = new Thickness(6, 2, 6, 2);
         button.Width = DirectoryTabWidth;
-        button.BorderThickness = new Thickness(0);
         button.Click += (_, _) => SelectDirectory(tab);
         return button;
     }
@@ -4046,17 +4074,15 @@ public sealed partial class MainWindow : Window
         bool groups = _directoryTab == "groups";
         _tabPrivateBtn.Foreground = groups ? UiTheme.InkMuted : UiTheme.InkPrimary;
         _tabGroupsBtn.Foreground = groups ? UiTheme.InkPrimary : UiTheme.InkMuted;
-        double from = _directorySlider.X;
+        _tabGroupsBtn.FontWeight = groups ? FontWeights.SemiBold : FontWeights.Normal;
+        _tabPrivateBtn.FontWeight = groups ? FontWeights.Normal : FontWeights.SemiBold;
         double to = groups ? DirectoryTabWidth : 0;
-        _directorySlider.BeginAnimation(TranslateTransform.XProperty, null);
-        _directorySlider.X = to;
-        if (animate && SystemParameters.ClientAreaAnimation)
-            _directorySlider.BeginAnimation(TranslateTransform.XProperty,
-                new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(210))
-                {
-                    EasingFunction = new CubicEase { EasingMode = EasingMode.EaseOut },
-                    FillBehavior = FillBehavior.Stop,
-                });
+        if (animate) UiMotion.AnimateX(_directorySlider, to, 180);
+        else
+        {
+            _directorySlider.BeginAnimation(TranslateTransform.XProperty, null);
+            _directorySlider.X = to;
+        }
     }
 
     internal double DirectorySliderX => _directorySlider.X;
@@ -4243,16 +4269,32 @@ public sealed partial class MainWindow : Window
                 dhDock.Children.Add(new TextBlock
                 {
                     Text = "专业团队",
-                    FontSize = 11.4,
+                    FontSize = 12.3,
                     FontWeight = FontWeights.Medium,
                     Foreground = showAllSpecs ? UiTheme.InkSecondary : UiTheme.InkMuted,
                     VerticalAlignment = VerticalAlignment.Center,
                 });
                 drawerHead.Child = dhDock;
-                drawerHead.MouseLeftButtonUp += (_, _) =>
+                drawerHead.Focusable = true;
+                drawerHead.BorderThickness = new Thickness(1);
+                System.Windows.Automation.AutomationProperties.SetName(drawerHead, showAllSpecs ? "收起专业团队" : "展开专业团队");
+                drawerHead.IsKeyboardFocusedChanged += (_, _) =>
+                    drawerHead.BorderBrush = drawerHead.IsKeyboardFocused ? UiTheme.Spruce : Brushes.Transparent;
+                void ToggleTeam()
                 {
+                    bool keyboard = drawerHead.IsKeyboardFocused;
+                    int index = _contactsList.Children.IndexOf(drawerHead);
                     _teamSectionExpanded = !_teamSectionExpanded;
                     RenderContacts();
+                    if (keyboard && index >= 0 && index < _contactsList.Children.Count)
+                        _contactsList.Children[index].Focus();
+                }
+                drawerHead.MouseLeftButtonUp += (_, _) => ToggleTeam();
+                drawerHead.KeyDown += (_, e) =>
+                {
+                    if (!drawerHead.IsKeyboardFocused || e.Key is not (Key.Enter or Key.Space)) return;
+                    e.Handled = true;
+                    if (!e.IsRepeat) ToggleTeam();
                 };
                 _contactsList.Children.Add(drawerHead);
 
@@ -4441,6 +4483,29 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void WireContact(Border card, string name, Func<Task> select)
+    {
+        card.Focusable = true;
+        card.FocusVisualStyle = null;
+        card.BorderThickness = new Thickness(1);
+        System.Windows.Automation.AutomationProperties.SetName(card, name);
+        card.IsKeyboardFocusedChanged += (_, _) =>
+            card.BorderBrush = card.IsKeyboardFocused ? UiTheme.Spruce : Brushes.Transparent;
+        card.MouseLeftButtonUp += async (_, _) => await select();
+        card.KeyDown += async (_, e) =>
+        {
+            if (!card.IsKeyboardFocused || e.Key is not (Key.Enter or Key.Space)) return;
+            e.Handled = true;
+            if (e.IsRepeat) return;
+            var opened = select();
+            int generation = _openConversationGen;
+            await opened;
+            if (generation == _openConversationGen && _openRequest == null && _promptInput.IsVisible &&
+                (card.IsKeyboardFocused || IsKeyboardFocused || Keyboard.FocusedElement == null))
+                _promptInput.Focus();
+        };
+    }
+
     private Border CreateContactCard(
         string avatarKey,
         string name,
@@ -4453,7 +4518,7 @@ public sealed partial class MainWindow : Window
     {
         var card = new Border
         {
-            Background = selected ? UiTheme.CardHover : Brushes.Transparent,
+            Background = selected ? UiTheme.SpruceSoft : Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(8),
@@ -4564,7 +4629,7 @@ public sealed partial class MainWindow : Window
         card.Child = dock;
         card.UseLayoutRounding = true;
         card.SnapsToDevicePixels = true;
-        card.MouseLeftButtonUp += async (_, _) => await onSelect();
+        WireContact(card, name, onSelect);
         return card;
     }
 
@@ -4579,8 +4644,8 @@ public sealed partial class MainWindow : Window
         bool running,
         Func<Task> onSelect)
     {
-        Brush normalBg = selected ? UiTheme.CardHover : Brushes.Transparent;
-        Brush hoverBg = UiTheme.CardHover;
+        Brush normalBg = selected ? UiTheme.SpruceSoft : Brushes.Transparent;
+        Brush hoverBg = selected ? UiTheme.SpruceSoft : UiTheme.CardHover;
 
         var card = new Border
         {
@@ -4682,7 +4747,7 @@ public sealed partial class MainWindow : Window
         card.Child = dock;
         card.UseLayoutRounding = true;
         card.SnapsToDevicePixels = true;
-        card.MouseLeftButtonUp += async (_, _) => await onSelect();
+        WireContact(card, name, onSelect);
         return card;
     }
 
@@ -4709,32 +4774,22 @@ public sealed partial class MainWindow : Window
             var titleTb = new TextBlock
             {
                 Text = prompt,
-                FontSize = 12.0,
+                FontSize = 12.4,
                 Foreground = UiTheme.InkSecondary,
                 TextTrimming = TextTrimming.CharacterEllipsis,
                 VerticalAlignment = VerticalAlignment.Center,
             };
-            var row = new Border
-            {
-                Background = Brushes.Transparent,
-                CornerRadius = new CornerRadius(7),
-                Padding = new Thickness(8, 5.5, 8, 5.5),
-                Margin = new Thickness(0, 0, 0, 1.5),
-                Cursor = Cursors.Hand,
-                ToolTip = $"{badgeName} · {prompt}",
-                Child = titleTb,
-            };
-            row.MouseEnter += (_, _) =>
-            {
-                row.Background = UiTheme.CardHover;
-                titleTb.Foreground = UiTheme.InkPrimary;
-            };
-            row.MouseLeave += (_, _) =>
-            {
-                row.Background = Brushes.Transparent;
-                titleTb.Foreground = UiTheme.InkSecondary;
-            };
-            row.MouseLeftButtonUp += async (_, _) => await OpenConversationAsync(room, sess);
+            var row = UiTheme.RowButton($"{badgeName} · {prompt}");
+            row.ToolTip = $"{badgeName} · {prompt}";
+            row.MinHeight = 33;
+            row.Padding = new Thickness(8, 4, 7, 4);
+            var line = new DockPanel();
+            var icon = UiTheme.CreateVectorIcon(room.StartsWith("group:") ? "users" : "message", UiTheme.InkMuted, 13);
+            icon.Margin = new Thickness(0, 0, 9, 0);
+            line.Children.Add(icon);
+            line.Children.Add(titleTb);
+            row.Content = line;
+            row.Click += async (_, _) => await OpenConversationAsync(room, sess);
             _recentList.Children.Add(row);
         }
         _recentBox.Visibility = shown > 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -5421,7 +5476,7 @@ public sealed partial class MainWindow : Window
         if (!answerStarted && !finished)
         {
             if (_streamThoughtDot != null) _streamThoughtDot.Fill = UiTheme.Spruce;
-            UiMotion.AttachShimmerText(_streamThoughtLabel);
+            UiMotion.SetShimmer(_streamThoughtLabel, true);
             _streamThoughtLabel.Text = open
                 ? (chars > 0 ? $"▾ 正在深度思考… · {meta}" : "▾ 正在深度思考…")
                 : $"▸ 深度思考中 · {meta}";
@@ -5429,7 +5484,7 @@ public sealed partial class MainWindow : Window
         else
         {
             if (_streamThoughtDot != null) _streamThoughtDot.Fill = UiTheme.InkMuted;
-            _streamThoughtLabel.Foreground = UiTheme.InkMuted;
+            UiMotion.SetShimmer(_streamThoughtLabel, false);
             _streamThoughtLabel.Text = open
                 ? $"▾ 收起思考 · {meta}"
                 : $"▸ 思考过程 · {meta}";
@@ -6100,7 +6155,7 @@ public sealed partial class MainWindow : Window
             {
                 "直接贴报错或源码，咱们按根因修，不靠猜。",
                 "需要写脚本、改代码或做技术选型，给目标就行。",
-                "要操作本地文件或终端时，打开左下角「电脑操控」即可。",
+                "可在「设置 → 对话与工具」中管理电脑操控权限。",
             },
             "data_hawk" => new[]
             {
@@ -6184,7 +6239,7 @@ public sealed partial class MainWindow : Window
         UpdateDirectoryTabs();
         UpdateCloudPcEntryVisuals();
         SyncMeterTabVisuals();
-        _rightDrawer.Background = SpatialGlass.IslandSurface(216, 190);
+        _rightDrawer.Background = UiTheme.PopupBg;
         _rightDrawer.BorderBrush = SpatialGlass.GlassRimBrush(62, 16);
         RenderContacts();
         RenderRecentSessions();
@@ -6201,9 +6256,9 @@ public sealed partial class MainWindow : Window
             _messagesScroll.VerticalScrollBarVisibility = ScrollBarVisibility.Hidden;
             _messagesPanel.VerticalAlignment = VerticalAlignment.Bottom;
             _messagesPanel.Margin = new Thickness(isCompact ? 14 : 20, 0, isCompact ? 14 : 20, isCompact ? 18 : 22);
-            _composeOuter.MaxWidth = 668;
+            _composeOuter.MaxWidth = 702;
             _composeOuter.Margin = new Thickness(isCompact ? 16 : 24, 0, isCompact ? 16 : 24, 0);
-            _promptInput.MinHeight = isCompact ? 42 : 46;
+            _promptInput.MinHeight = isCompact ? 42 : 54;
             _heroQuickChipsRow.Visibility = Visibility.Visible;
             _heroTipHost.Visibility = Visibility.Collapsed;
             _roomHeaderBorder.Background = Brushes.Transparent;
@@ -6255,9 +6310,20 @@ public sealed partial class MainWindow : Window
 
     private void FillHeroQuickPrompt(string fillText)
     {
-        _promptInput.Text = fillText;
+        // Only replace a prefix we inserted in this conversation. One Undo restores the draft.
+        string key = CurrentConvKey();
+        string draft = _promptInput.Text;
+        if (!_quickPrefixes.TryGetValue(key, out var prefixes))
+            _quickPrefixes[key] = prefixes = new(StringComparer.Ordinal);
+        int previous = 0;
+        foreach (var prefix in prefixes)
+            if (prefix.Length > previous && draft.StartsWith(prefix, StringComparison.Ordinal))
+                previous = prefix.Length;
         _promptInput.Focus();
+        _promptInput.Select(0, previous);
+        _promptInput.SelectedText = fillText;
         _promptInput.CaretIndex = _promptInput.Text.Length;
+        prefixes.Add(fillText);
         if (_composerCard != null)
         {
             UiMotion.PulseBorder(_composerCard, UiTheme.Spruce.Color, UiTheme.SurfaceComposerBorder.Color, 480);
@@ -6266,7 +6332,7 @@ public sealed partial class MainWindow : Window
 
     private void FollowCaret()
     {
-        if (_caretUpdatePending || _heroMascotAvatar == null || !SystemParameters.ClientAreaAnimation) return;
+        if (_caretUpdatePending || _heroMascotAvatar == null || !UiMotion.Enabled) return;
         _caretUpdatePending = true;
         // Allow text layout and IME composition to finish before reading the insertion point.
         Dispatcher.BeginInvoke(DispatcherPriority.Loaded, new Action(() =>
@@ -6345,30 +6411,22 @@ public sealed partial class MainWindow : Window
         _messagesPanel.Children.Add(wrapper);
     }
 
-    private void AnimateSidebarWidth(double targetWidth)
+    // Commit geometry once. Sliding the rail never reflows the message stream on each frame.
+    private void PositionSidebar(double width, bool animate = true)
     {
-        _sidebarAnimTimer?.Stop();
-        double startWidth = _sidebarCol.Width.IsAbsolute ? _sidebarCol.Width.Value : (_sidebarVisible ? 0 : 216);
-        if (!SystemParameters.ClientAreaAnimation || Math.Abs(targetWidth - startWidth) < 1)
+        bool visible = width > 0;
+        _sidebarSurface.IsHitTestVisible = visible;
+        _sidebarSurface.IsEnabled = visible;
+        _sidebarToggleBtn.ToolTip = visible ? "收起侧栏" : "展开侧栏";
+        _sidebarCol.Width = new GridLength(_floatingSidebar ? 0 : width);
+        if (_cloudPcMode && !string.IsNullOrEmpty(_drawerKind)) FitDrawer();
+        double position = visible ? 0 : -SidebarWidth;
+        if (animate) UiMotion.AnimateX(_sidebarSlide, position, 190);
+        else
         {
-            _sidebarCol.Width = new GridLength(targetWidth);
-            return;
+            _sidebarSlide.BeginAnimation(TranslateTransform.XProperty, null);
+            _sidebarSlide.X = position;
         }
-        var sw = System.Diagnostics.Stopwatch.StartNew();
-        const double durMs = 190.0;
-        _sidebarAnimTimer = new DispatcherTimer(DispatcherPriority.Render) { Interval = TimeSpan.FromMilliseconds(16) };
-        _sidebarAnimTimer.Tick += (_, _) =>
-        {
-            double t = Math.Clamp(sw.Elapsed.TotalMilliseconds / durMs, 0.0, 1.0);
-            double ease = 1.0 - Math.Pow(1.0 - t, 4.0);
-            _sidebarCol.Width = new GridLength(startWidth + (targetWidth - startWidth) * ease);
-            if (t >= 1.0)
-            {
-                _sidebarCol.Width = new GridLength(targetWidth);
-                _sidebarAnimTimer?.Stop();
-            }
-        };
-        _sidebarAnimTimer.Start();
     }
 
     private static (string Icon, string Title, string Sub, string Fill, string Accent, bool AutoSend)[] GetKidFriendlyMissions(string kind)
@@ -6503,6 +6561,19 @@ public sealed partial class MainWindow : Window
             HorizontalAlignment = HorizontalAlignment.Center,
             Child = new TextBlock { Text = label, FontSize = 11.5, Foreground = UiTheme.Lagoon },
         };
+    }
+
+    // Keep the recorded failure intact. Older clients conflated CLI discovery and account state.
+    private static string? HarnessHistoryHint(string error)
+    {
+        if (error.Contains("DeepSeek Harness 需要登录，请先在官方客户端登录", StringComparison.OrdinalIgnoreCase))
+            return "旧版可能误判了登录状态。若桌面端已登录，可直接重试本轮。";
+        if (error.Contains("当前 DeepSeek Harness 入口不支持指定工作区", StringComparison.OrdinalIgnoreCase))
+            return "旧版未识别到支持工作区的入口。新版会查找桌面端自带的 CLI，可重试本轮。";
+        if (error.Contains("DeepSeek Harness 本地服务返回 HTTP 401", StringComparison.OrdinalIgnoreCase)
+            || error.Contains("DeepSeek Harness 本地服务返回 HTTP 403", StringComparison.OrdinalIgnoreCase))
+            return "本机服务拒绝了连接。请检查服务授权，账号可能仍处于登录状态。";
+        return null;
     }
 
     private FrameworkElement BuildRunTurnElement(JsonObject run, bool bindLiveStream = false)
@@ -6819,6 +6890,12 @@ public sealed partial class MainWindow : Window
                 var memberStack = new StackPanel();
 
                 var memberMeta = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 7) };
+                if (gb.IsError)
+                {
+                    var statusIcon = UiTheme.CreateVectorIcon("alert", UiTheme.AmberText, 13);
+                    statusIcon.Margin = new Thickness(0, 0, 6, 0);
+                    memberMeta.Children.Add(statusIcon);
+                }
                 var roleBadge = WasInterrupted(run) && run["usage"]?["roles"] == null ? null : CreateRoleProvenanceBadge(run, gb.RoleId);
                 if (roleBadge != null)
                 {
@@ -7182,7 +7259,12 @@ public sealed partial class MainWindow : Window
                         || error.Contains("429", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("502", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("503", StringComparison.OrdinalIgnoreCase));
-                    bool isMissingEngineErr = isErrCard && !isRuntimeAbortOrTimeout && (
+                    bool isHarnessError = isErrCard && (
+                        error.Contains("DeepSeek Harness", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("DSH_HEADLESS_CLI", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("DSH_CLI", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("DSH_AGENT_", StringComparison.OrdinalIgnoreCase));
+                    bool isMissingEngineErr = isErrCard && !isHarnessError && !isRuntimeAbortOrTimeout && (
                         error.Contains("找不到", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("未安装", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("无法启动", StringComparison.OrdinalIgnoreCase)
@@ -7192,16 +7274,21 @@ public sealed partial class MainWindow : Window
                         || error.Contains("未配置", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("401", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("Unauthorized", StringComparison.OrdinalIgnoreCase));
-                    if (isMissingEngineErr)
+                    string? connectionHint = isHarnessError ? HarnessHistoryHint(error)
+                        : isMissingEngineErr ? "请检查这位助手的模型和登录状态。保存后可选择重新发送。" : null;
+                    if (connectionHint != null)
                     {
                         cardStack.Children.Add(new TextBlock
                         {
-                            Text = "请检查这位助手的模型和登录状态。保存后可选择重新发送。",
+                            Text = connectionHint,
                             FontSize = 11.8,
                             Foreground = UiTheme.InkSecondary,
                             TextWrapping = TextWrapping.Wrap,
                             Margin = new Thickness(0, 8, 0, 2),
                         });
+                    }
+                    if (isMissingEngineErr)
+                    {
                         var setupBrainBtn = UiTheme.CreatePillButton("检查模型连接", primary: true);
                         setupBrainBtn.Padding = new Thickness(13, 5.5, 13, 5.5);
                         setupBrainBtn.FontSize = 12;
@@ -7210,7 +7297,7 @@ public sealed partial class MainWindow : Window
                         setupBrainBtn.Click += (_, _) => OpenOnboardingWizard(initialStep: 1, retryRun: capErrRun);
                         ctaRow.Children.Add(setupBrainBtn);
                     }
-                    else if (isErrCard && error.Contains("超时", StringComparison.OrdinalIgnoreCase))
+                    else if (isErrCard && !isHarnessError && error.Contains("超时", StringComparison.OrdinalIgnoreCase))
                     {
                         cardStack.Children.Add(new TextBlock
                         {
@@ -7229,20 +7316,12 @@ public sealed partial class MainWindow : Window
                     }
                     if (status != "running" && CurrentView != "machine" && !string.IsNullOrWhiteSpace(prompt))
                     {
-                        if (!string.IsNullOrEmpty(error) && error.Contains("电脑操控") && !_computerUseEnabled)
+                        if (isErrCard && !isHarnessError && error.Contains("电脑操控") && !_computerUseEnabled)
                         {
-                            var enableCuRetry = UiTheme.CreatePillButton("", primary: true);
-                            var darkInk = UiTheme.BrushHex("#09090B");
-                            enableCuRetry.Content = UiTheme.CreateIconText("monitor", "开启电脑操控并重试", darkInk, darkInk, 12, 11.6, FontWeights.SemiBold);
-                            enableCuRetry.Padding = new Thickness(11, 4.5, 11, 4.5);
-                            enableCuRetry.Margin = new Thickness(0, 0, 6, 0);
-                            enableCuRetry.Click += async (_, _) =>
-                            {
-                                _computerUseEnabled = true;
-                                UpdateScopeUi();
-                                await RegenerateRunAsync(run);
-                            };
-                            ctaRow.Children.Add(enableCuRetry);
+                            var permissions = UiTheme.CreatePillButton("打开对话与工具设置");
+                            permissions.Margin = new Thickness(0, 0, 6, 0);
+                            permissions.Click += (_, _) => OpenUnifiedSettings("chat");
+                            ctaRow.Children.Add(permissions);
                         }
                         string execLbl = run["execution_label"]?.GetValue<string>() ?? "";
                         if (string.IsNullOrEmpty(error) && execLbl.Contains("极速直出"))
@@ -7880,7 +7959,10 @@ public sealed partial class MainWindow : Window
     // =====================================================================
     private void SetDrawer(string kind)
     {
+        if (!string.IsNullOrEmpty(kind) && _floatingSidebar && _sidebarSurface.IsHitTestVisible)
+            PositionSidebar(0);
         _drawerKind = kind;
+        _taskShortcut.Background = kind == "inbox" ? UiTheme.SpruceSoft : Brushes.Transparent;
         if (string.IsNullOrEmpty(kind))
         {
             ResetInbox();
@@ -8940,6 +9022,11 @@ public sealed partial class MainWindow : Window
     // =====================================================================
     public async Task SendCurrentAsync(bool interrupt = false)
     {
+        if (_openRequest != null)
+        {
+            ShowNotice("正在切换会话，请确认发送对象后再发送。");
+            return;
+        }
         ShowNotice("");
         string convKey = CurrentConvKey();
         string original = _promptInput.Text;
@@ -8965,6 +9052,7 @@ public sealed partial class MainWindow : Window
                 if ((_drafts.GetValueOrDefault(convKey) ?? "") == original)
                 {
                     _drafts.Remove(convKey);
+                    _quickPrefixes.Remove(convKey);
                     if (_mentionDrafts.TryGetValue(convKey, out var saved) && submittedMentions.ToHashSet().SetEquals(saved))
                         _mentionDrafts.Remove(convKey);
                 }
@@ -9007,7 +9095,6 @@ public sealed partial class MainWindow : Window
                     ["tool"] = toolObj,
                 };
                 _sendBtn.IsEnabled = false;
-                _starfield.TriggerWarp(1.1);
                 var res = await Engine.PostAsync("/api/runs", payload);
                 string runId = res["id"]?.GetValue<string>() ?? "";
                 ClearSubmittedDraft();
@@ -9074,7 +9161,6 @@ public sealed partial class MainWindow : Window
             }
 
             _sendBtn.IsEnabled = false;
-            _starfield.TriggerWarp(1.1);
             string? started = await SubmitDirectMessageAsync(item);
             if (started == null) return;
             ClearSubmittedDraft(attSnapshot);
@@ -9610,7 +9696,6 @@ public sealed partial class MainWindow : Window
                 payload["previous"] = prevId;
             }
 
-            _starfield.TriggerWarp(1.0);
             var res = await Engine.PostAsync("/api/runs", payload);
             string runId = res["id"]?.GetValue<string>() ?? "";
             await AttachNewlyStartedRunAsync(runId);
@@ -9822,6 +9907,7 @@ public sealed partial class MainWindow : Window
             });
             if (Equals(_mentionsBar.Tag, deletedKey)) _selectedMentions.Clear();
             _drafts.Remove(deletedKey);
+            _quickPrefixes.Remove(deletedKey);
             _mentionDrafts.Remove(deletedKey);
             _attachmentsByConversation.Remove(deletedKey);
             _queuedByConv.Remove(deletedKey);
@@ -9927,7 +10013,7 @@ public sealed partial class MainWindow : Window
 
     private void ShowModalWithDepth(Window dlg)
     {
-        if (dlg is UnifiedSettingsDialog or CommandPaletteDialog || !SystemParameters.ClientAreaAnimation)
+        if (dlg is UnifiedSettingsDialog or CommandPaletteDialog || !UiMotion.Enabled)
         {
             dlg.ShowDialog();
             return;
@@ -10243,7 +10329,7 @@ public sealed partial class MainWindow : Window
         if (!node.IsDescendantOf(_messagesScroll)) return;
         var point = node.TranslatePoint(new Point(), _messagesScroll);
         _messagesScroll.ScrollToVerticalOffset(Math.Max(0, _messagesScroll.VerticalOffset + point.Y - 18));
-        if (SystemParameters.ClientAreaAnimation)
+        if (UiMotion.Enabled)
             node.BeginAnimation(OpacityProperty, new DoubleAnimation(.5, 1, TimeSpan.FromMilliseconds(280)) { FillBehavior = FillBehavior.Stop });
     }
 
@@ -10305,7 +10391,6 @@ public sealed partial class MainWindow : Window
                 ["computer_use"] = _computerUseEnabled,
                 ["prompt"] = launchDlg.GoalText,
             };
-            _starfield.TriggerWarp(1.0);
             var res = await Engine.PostAsync("/api/runs", payload);
             string runId = res["id"]?.GetValue<string>() ?? "";
             if (!string.IsNullOrEmpty(runId))
@@ -10515,7 +10600,6 @@ public sealed partial class MainWindow : Window
             payload["previous"] = prevId;
         }
 
-        _starfield.TriggerWarp(0.85);
         JsonObject res;
         try
         {
@@ -10801,7 +10885,7 @@ public sealed partial class MainWindow : Window
         {
             var cm = NewDarkMenu();
             cm.Items.Add(Item("打开 Bot 的电脑", ToggleCloudPcView, null, UiTheme.Emerald));
-            cm.Items.Add(Item("P2P 加密群聊（零账号直连 + AI 共享）…", OpenP2pChatDialog, null, UiTheme.InkPrimary));
+            cm.Items.Add(Item("P2P 加密群聊…", OpenP2pChatDialog, null, UiTheme.InkPrimary));
             cm.Items.Add(new Separator());
             cm.Items.Add(Item("选择工作目录…", () => _ = ChooseWorkspaceFolderAsync()));
             cm.Items.Add(Item("文件修改与回滚记录", () => OpenSafetyCenter("diff")));
@@ -10826,17 +10910,10 @@ public sealed partial class MainWindow : Window
             {
                 Header = "显示左侧 Bot 列表",
                 IsCheckable = true,
-                IsChecked = _sidebarVisible,
+                IsChecked = _sidebarSurface.IsHitTestVisible,
                 Foreground = UiTheme.InkPrimary,
             };
-            toggleSide.Click += (_, _) =>
-            {
-                _sidebarVisible = toggleSide.IsChecked;
-                if (ShellMode == "main")
-                {
-                    AnimateSidebarWidth(_sidebarVisible ? 216 : 0);
-                }
-            };
+            toggleSide.Click += (_, _) => ToggleSidebar();
             cm.Items.Add(toggleSide);
             cm.Items.Add(Item(UiTheme.IsLightTheme ? "切换到深色模式" : "切换到浅色模式", () => ApplyThemeMode(!UiTheme.IsLightTheme)));
             cm.Items.Add(Item("任务进度    Ctrl+J", () => SetDrawer(_drawerKind == "inbox" ? "" : "inbox")));
@@ -10982,7 +11059,7 @@ public sealed partial class MainWindow : Window
         bool selected = _p2pViewActive;
         var card = new Border
         {
-            Background = selected ? UiTheme.CardHover : Brushes.Transparent,
+            Background = selected ? UiTheme.SpruceSoft : Brushes.Transparent,
             BorderBrush = Brushes.Transparent,
             BorderThickness = new Thickness(0),
             CornerRadius = new CornerRadius(8),
@@ -11058,15 +11135,19 @@ public sealed partial class MainWindow : Window
         dock.Children.Add(textCol);
 
         card.Child = dock;
-        card.MouseLeftButtonUp += (_, _) => EnterP2pView();
+        WireContact(card, "P2P 加密群聊", () => { EnterP2pView(); return Task.CompletedTask; });
         return card;
     }
 
     public void EnterP2pView()
     {
         if (ShellMode != "main") SetShellMode("main");
+        if (_floatingSidebar && _sidebarSurface.IsHitTestVisible) PositionSidebar(0);
         if (!_p2pViewActive)
         {
+            ++_openConversationGen;
+            _openRequest?.Cancel();
+            _openingRoom.Visibility = Visibility.Collapsed;
             _p2pViewActive = true;
             _stageGrid.Visibility = Visibility.Collapsed;
             _p2pView.Visibility = Visibility.Visible;
@@ -11262,7 +11343,11 @@ public sealed partial class MainWindow : Window
     private void RememberDraft()
     {
         string key = CurrentView + "::" + CurrentSession;
-        if (string.IsNullOrEmpty(_promptInput.Text)) _drafts.Remove(key);
+        if (string.IsNullOrEmpty(_promptInput.Text))
+        {
+            _drafts.Remove(key);
+            _quickPrefixes.Remove(key);
+        }
         else _drafts[key] = _promptInput.Text;
     }
 
@@ -11310,7 +11395,7 @@ public sealed partial class MainWindow : Window
             _ => (UiTheme.InkSecondary, "info"),
         };
 
-        _toastCard.Background = UiTheme.IsLightTheme ? UiTheme.BrushHex("#FFFFFF") : UiTheme.BrushHex("#18181B");
+        _toastCard.Background = UiTheme.PopupBg;
         _toastCard.BorderBrush = resolved == "error" ? UiTheme.DangerCardBorder : UiTheme.PopupBorder;
         _toastCard.CornerRadius = new CornerRadius(12);
         _toastCard.Effect = new DropShadowEffect
@@ -11324,8 +11409,11 @@ public sealed partial class MainWindow : Window
         _toastText.Foreground = UiTheme.InkPrimary;
         _toastIconHost.Background = Brushes.Transparent;
         _toastIconHost.Child = UiTheme.CreateVectorIcon(iconKey, iconFg, 13.5);
-        _toastCard.Visibility = Visibility.Visible;
-        UiMotion.SlideFadeIn(_toastCard, fromY: -10, fromX: 0, durationMs: 180);
+        if (_toastCard.Visibility != Visibility.Visible)
+        {
+            _toastCard.Visibility = Visibility.Visible;
+            UiMotion.SlideFadeIn(_toastCard, fromY: -6, fromX: 0, durationMs: 145);
+        }
 
         _toastTimer.Stop();
         _toastTimer.Start();
@@ -11913,7 +12001,6 @@ public sealed partial class MainWindow : Window
             _promptInput.Text = merged;
             _promptInput.Focus();
             _promptInput.CaretIndex = before.Length + sep.Length + text.Length;
-            _starfield.TriggerWarp(0.28);
 
             if (autoSend && CurrentView != "machine")
             {

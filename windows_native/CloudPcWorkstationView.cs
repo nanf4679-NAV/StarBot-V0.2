@@ -176,21 +176,21 @@ public sealed class CloudPcConfigDialog : Window
 
         body.Children.Add(new TextBlock
         {
-            Text = "填写你的 7×24 云电脑工作站地址与访问令牌，保存后即可在桌面端直接查看实时画面、键鼠接管操作并让所有助手直接操控。",
+            Text = "先测试连接。保存后，你可以查看并接管桌面，助手也能使用这台电脑。",
             FontSize = 12,
             Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
             Margin = new Thickness(0, 0, 0, 12),
         });
 
-        body.Children.Add(StarryDialogChrome.Label("云电脑工作站地址（HTTPS，如 https://your-relay.example.com/starbot）"));
-        var urlBox = UiTheme.CreateInputBox();
+        body.Children.Add(StarryDialogChrome.Label("工作站地址（HTTPS）"));
+        var urlBox = UiTheme.CreateInputBox("https://your-relay.example.com/starbot");
         urlBox.Text = string.IsNullOrWhiteSpace(current.RelayUrl) ? "" : current.RelayUrl;
         urlBox.ToolTip = "填写自托管的 StarBot 云端中转 HTTPS 地址";
         urlBox.Margin = new Thickness(0, 0, 0, 10);
         body.Children.Add(urlBox);
 
-        body.Children.Add(StarryDialogChrome.Label("访问令牌（Device Token，Windows DPAPI 本地加密保存）"));
+        body.Children.Add(StarryDialogChrome.Label("访问令牌（Device Token，由 Windows 在本机加密保存）"));
         var tokenBox = new PasswordBox
         {
             Background = UiTheme.InputBg,
@@ -213,10 +213,22 @@ public sealed class CloudPcConfigDialog : Window
             Margin = new Thickness(0, 2, 0, 10),
         };
         body.Children.Add(statusText);
+        // Never send the previously saved token to an edited relay URL.
+        bool savedToken = !string.IsNullOrEmpty(current.Token);
+        tokenBox.PasswordChanged += (_, _) => savedToken = false;
+        urlBox.TextChanged += (_, _) =>
+        {
+            if (!savedToken || urlBox.Text.Trim().TrimEnd('/') == current.NormalizedBaseUrl) return;
+            tokenBox.Clear();
+            statusText.Foreground = UiTheme.InkSecondary;
+            statusText.Text = "地址已更改，请填写对应的访问令牌。";
+        };
+        Loaded += (_, _) => { if (IsActive) urlBox.Focus(); };
 
         var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 8, 0, 0) };
         var clearBtn = UiTheme.CreatePillButton("断开并清除", quiet: true);
         clearBtn.Foreground = UiTheme.DangerText;
+        clearBtn.Visibility = current.IsConfigured ? Visibility.Visible : Visibility.Collapsed;
         clearBtn.Click += (_, _) =>
         {
             SavedConfig = new CloudPcConfig("", "");
@@ -225,24 +237,30 @@ public sealed class CloudPcConfigDialog : Window
         DockPanel.SetDock(clearBtn, Dock.Left);
 
         var saveBtn = UiTheme.CreatePillButton("测试连接并保存", primary: true);
+        saveBtn.IsDefault = true;
         saveBtn.Click += async (_, _) =>
         {
             string url = urlBox.Text.Trim().TrimEnd('/');
             string tok = tokenBox.Password.Trim();
-            if (!url.StartsWith("https://", StringComparison.OrdinalIgnoreCase) &&
-                !url.StartsWith("http://127.0.0.1", StringComparison.OrdinalIgnoreCase))
+            if (!Uri.TryCreate(url, UriKind.Absolute, out var endpoint) ||
+                !(endpoint.Scheme == Uri.UriSchemeHttps ||
+                  (endpoint.Scheme == Uri.UriSchemeHttp && endpoint.Host == "127.0.0.1")) ||
+                endpoint.UserInfo.Length > 0 || endpoint.Query.Length > 0 || endpoint.Fragment.Length > 0)
             {
                 statusText.Foreground = UiTheme.DangerText;
-                statusText.Text = "请输入以 https:// 开头的云电脑工作站地址。";
+                statusText.Text = "请输入完整的 HTTPS 工作站地址，不要附带账号、参数或锚点。";
+                urlBox.Focus();
                 return;
             }
             if (string.IsNullOrEmpty(tok))
             {
                 statusText.Foreground = UiTheme.DangerText;
                 statusText.Text = "请粘贴访问令牌（Device Token）。";
+                tokenBox.Focus();
                 return;
             }
-            saveBtn.IsEnabled = false;
+            saveBtn.IsEnabled = clearBtn.IsEnabled = tokenBox.IsEnabled = urlBox.IsEnabled = false;
+            saveBtn.Content = "正在连接…";
             statusText.Foreground = UiTheme.InkSecondary;
             statusText.Text = "正在验证云电脑中转连接…";
             try
@@ -259,6 +277,7 @@ public sealed class CloudPcConfigDialog : Window
                         : $"连接失败（HTTP {(int)resp.StatusCode}）。";
                     return;
                 }
+                if (!IsVisible) return;
                 SavedConfig = new CloudPcConfig(url, tok);
                 Close();
             }
@@ -269,7 +288,8 @@ public sealed class CloudPcConfigDialog : Window
             }
             finally
             {
-                saveBtn.IsEnabled = true;
+                saveBtn.IsEnabled = clearBtn.IsEnabled = tokenBox.IsEnabled = urlBox.IsEnabled = true;
+                saveBtn.Content = "测试连接并保存";
             }
         };
         DockPanel.SetDock(saveBtn, Dock.Right);
@@ -301,13 +321,27 @@ public sealed class CloudPcWorkstationView : Grid
     private bool _screenInFlight;
     private bool _chatInFlight;
     private bool _sending;
+    private bool _creatingSession;
+    private bool _commandPending;
+    private int _commandEdits;
+    private int _promptEdits;
+    private bool _changingTakeover;
+    private bool _pendingChatRefresh;
+    private int _connectionRevision;
+    private int _takeoverRevision;
+    private int _chatRevision;
+    private readonly Dictionary<string, (string Session, string Draft)> _chatDrafts = new();
+    private readonly Button _newSessionButton;
+    private readonly DispatcherTimer _rippleTimer = new() { Interval = TimeSpan.FromMilliseconds(200) };
+    private Window? _hostWindow;
     private string _cloudRoom = "role:lead";
     private string _cloudSession = "main";
-    private string _lastChatSig = "";
+    private int? _cloudEpoch;
+    private readonly Dictionary<string, (string Prompt, string Result, string Error)> _expandedRuns = new();
     private JsonArray _cloudRoles = new();
     private JsonArray _cloudRuns = new();
     private bool _isUrlCommandMode = true;
-    private bool _hotkeyStripPinned;
+    private bool? _showHotkeys;
     private bool _testPreviewMode;
 
     private readonly DispatcherTimer _screenTimer;
@@ -406,9 +440,13 @@ public sealed class CloudPcWorkstationView : Grid
         _refreshBtn.Margin = new Thickness(0, 0, 2, 0);
         _refreshBtn.Click += async (_, _) =>
         {
-            await SendInputAsync(new JsonObject { ["action"] = "capture" });
-            _lastFrameSeq = 0;
-            await PollScreenOnceAsync();
+            _refreshBtn.IsEnabled = false;
+            try
+            {
+                _lastFrameSeq = 0;
+                await SendInputAsync(new JsonObject { ["action"] = "capture" });
+            }
+            finally { _refreshBtn.IsEnabled = true; }
         };
 
         _moreBtn = CreateGhostIconButton("dots", "更多选项（云端助手 / 连接设置）");
@@ -425,7 +463,7 @@ public sealed class CloudPcWorkstationView : Grid
         DockPanel.SetDock(rightBtns, Dock.Right);
         headDock.Children.Add(rightBtns);
 
-        var leftIdent = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var leftIdent = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         _statusDot = new Ellipse
         {
             Width = 6.5,
@@ -488,7 +526,7 @@ public sealed class CloudPcWorkstationView : Grid
         DockPanel.SetDock(tkBtns, Dock.Right);
         tkDock.Children.Add(tkBtns);
 
-        var tkLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var tkLeft = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         tkLeft.Children.Add(new Ellipse
         {
             Width = 6,
@@ -499,7 +537,9 @@ public sealed class CloudPcWorkstationView : Grid
         });
         _takeoverBannerText = new TextBlock
         {
-            Text = "需要你手动完成登录或验证，完成后点「交还给助手」。",
+            Text = "助手请求你接管",
+            MaxHeight = 54,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             FontSize = 11.8,
             Foreground = UiTheme.InkPrimary,
             VerticalAlignment = VerticalAlignment.Center,
@@ -521,12 +561,8 @@ public sealed class CloudPcWorkstationView : Grid
         // 3a. 未配置引导卡
         _unconfiguredCard = new Border
         {
-            Background = UiTheme.CardWhite,
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(16),
-            Padding = new Thickness(28, 26, 28, 26),
-            MaxWidth = 420,
+            Padding = new Thickness(12),
+            MaxWidth = 354,
             Margin = new Thickness(20),
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
@@ -536,7 +572,7 @@ public sealed class CloudPcWorkstationView : Grid
         emptyStack.Children.Add(new AvatarControl("code_forge", 56) { HorizontalAlignment = HorizontalAlignment.Center, Margin = new Thickness(0, 0, 0, 14) });
         emptyStack.Children.Add(new TextBlock
         {
-            Text = "尚未连接 Bot 的电脑",
+            Text = "连接云电脑",
             FontSize = 16.5,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -544,7 +580,7 @@ public sealed class CloudPcWorkstationView : Grid
         });
         emptyStack.Children.Add(new TextBlock
         {
-            Text = "填入远程工作站地址与访问令牌后，即可实时观看桌面、随时接管键鼠，并让主页所有助手直接操控它干活。",
+            Text = "填入工作站地址和访问令牌，查看远程桌面，或把任务交给云端助手。",
             FontSize = 12.2,
             Foreground = UiTheme.InkSecondary,
             TextWrapping = TextWrapping.Wrap,
@@ -557,7 +593,7 @@ public sealed class CloudPcWorkstationView : Grid
         setupBtn.Click += (_, _) => OpenConfigDialog();
         emptyStack.Children.Add(setupBtn);
 
-        var rentBtn = UiTheme.CreatePillButton("还没有云电脑？查看自建云主机推荐（雨云等） ↗", quiet: true);
+        var rentBtn = UiTheme.CreatePillButton("还没有云电脑？查看雨云主机 ↗", quiet: true);
         rentBtn.HorizontalAlignment = HorizontalAlignment.Center;
         rentBtn.FontSize = 11.4;
         rentBtn.Foreground = UiTheme.InkSecondary;
@@ -570,13 +606,19 @@ public sealed class CloudPcWorkstationView : Grid
         emptyStack.Children.Add(rentBtn);
         emptyStack.Children.Add(new TextBlock
         {
-            Text = "任意 Windows 云主机均可接入；以上链接含作者邀请码，完全自愿选用。",
+            Text = "链接含作者邀请码，也可使用自己的 Windows 主机。",
+            TextWrapping = TextWrapping.Wrap,
+            TextAlignment = TextAlignment.Center,
             FontSize = 10.6,
             Foreground = UiTheme.InkMuted,
             HorizontalAlignment = HorizontalAlignment.Center,
             Margin = new Thickness(0, 4, 0, 0),
         });
-        _unconfiguredCard.Child = emptyStack;
+        _unconfiguredCard.Child = new ScrollViewer
+        {
+            Content = emptyStack, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+        };
         bodyHost.Children.Add(_unconfiguredCard);
 
         // 3b. 主工作区：居中圆角显示器画框 + 底部极简悬浮指令胶囊 + 按需折展云端助手
@@ -597,13 +639,6 @@ public sealed class CloudPcWorkstationView : Grid
             CornerRadius = new CornerRadius(14),
             VerticalAlignment = VerticalAlignment.Center,
             ClipToBounds = true,
-            Effect = new DropShadowEffect
-            {
-                BlurRadius = 22,
-                ShadowDepth = 4,
-                Opacity = UiTheme.IsLightTheme ? 0.08 : 0.36,
-                Color = Colors.Black,
-            },
         };
 
         var monitorStack = new Grid();
@@ -658,11 +693,12 @@ public sealed class CloudPcWorkstationView : Grid
             Margin = new Thickness(8, 0, 0, 0),
             Visibility = Visibility.Collapsed,
         };
+        _monitorHeaderBar.SizeChanged += (_, _) => FitWindowShortcuts();
         DockPanel.SetDock(_windowStrip, Dock.Right);
         monHeadDock.Children.Add(_windowStrip);
 
         // 左侧：显示器小图标 + 当前活跃窗口名
-        var monLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var monLeft = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         var monIco = UiTheme.CreateVectorIcon("monitor", UiTheme.InkMuted, 12);
         monIco.Margin = new Thickness(0, 0, 6, 0);
         monLeft.Children.Add(monIco);
@@ -686,7 +722,7 @@ public sealed class CloudPcWorkstationView : Grid
         _screenSurface = new Border
         {
             Background = UiTheme.CardSoft,
-            MinHeight = 220,
+            MinHeight = 0,
             ClipToBounds = true,
         };
         var vpGrid = new Grid();
@@ -704,7 +740,7 @@ public sealed class CloudPcWorkstationView : Grid
             var pt = ComputeImageCoords(e.GetPosition(_screenImage));
             if (pt == null) return;
             FlashRipple(e.GetPosition(vpGrid));
-            if (!_takeoverActive) await SetTakeoverAsync("take");
+            if (!await EnsureTakeoverAsync()) return;
             string act = e.ClickCount >= 2 ? "double_click" : "click";
             await SendInputAsync(new JsonObject { ["action"] = act, ["x"] = pt.Value.x, ["y"] = pt.Value.y });
         };
@@ -714,7 +750,7 @@ public sealed class CloudPcWorkstationView : Grid
             if (pt == null) return;
             e.Handled = true;
             FlashRipple(e.GetPosition(vpGrid));
-            if (!_takeoverActive) await SetTakeoverAsync("take");
+            if (!await EnsureTakeoverAsync()) return;
             await SendInputAsync(new JsonObject { ["action"] = "right_click", ["x"] = pt.Value.x, ["y"] = pt.Value.y });
         };
         _screenImage.MouseWheel += async (_, e) =>
@@ -736,15 +772,18 @@ public sealed class CloudPcWorkstationView : Grid
         {
             HorizontalAlignment = HorizontalAlignment.Center,
             VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(20, 48, 20, 48),
+            Margin = new Thickness(10, 3, 10, 3),
         };
-        _viewportPlaceholder.Children.Add(UiTheme.CreateVectorIcon("monitor", UiTheme.InkMuted, 28));
+        var monitorGlyph = UiTheme.CreateVectorIcon("monitor", UiTheme.InkMuted, 24);
+        _viewportPlaceholder.Children.Add(monitorGlyph);
+        stageArea.SizeChanged += (_, _) =>
+            monitorGlyph.Visibility = stageArea.ActualHeight >= 98 ? Visibility.Visible : Visibility.Collapsed;
         _viewportHintText = new TextBlock
         {
-            Text = "正在拉取 Bot 的电脑实时画面…",
+            Text = "正在连接远程桌面…",
             FontSize = 12.2,
             Foreground = UiTheme.InkSecondary,
-            Margin = new Thickness(0, 10, 0, 0),
+            Margin = new Thickness(0, 4, 0, 0),
             HorizontalAlignment = HorizontalAlignment.Center,
         };
         _viewportPlaceholder.Children.Add(_viewportHintText);
@@ -765,7 +804,7 @@ public sealed class CloudPcWorkstationView : Grid
             IsHitTestVisible = false,
             Child = new TextBlock
             {
-                Text = "点击画面直接操控键鼠",
+                Text = "点击画面即可接管",
                 FontSize = 11,
                 Foreground = UiTheme.InkPrimary,
             },
@@ -778,6 +817,11 @@ public sealed class CloudPcWorkstationView : Grid
         };
         _screenSurface.MouseLeave += (_, _) => _hoverHintPill.Visibility = Visibility.Collapsed;
 
+        _rippleTimer.Tick += (_, _) =>
+        {
+            _rippleTimer.Stop();
+            _clickRipple!.Visibility = Visibility.Collapsed;
+        };
         _clickRipple = new Ellipse
         {
             Width = 18,
@@ -811,7 +855,7 @@ public sealed class CloudPcWorkstationView : Grid
             var b = UiTheme.CreatePillButton(label);
             b.FontSize = 11;
             b.Padding = new Thickness(9, 3, 9, 3);
-            b.Margin = new Thickness(0, 0, 5, 0);
+            b.Margin = new Thickness(0, 1, 5, 1);
             b.Click += async (_, _) => await SendInputAsync(new JsonObject { ["action"] = "hotkey", ["keys"] = keysCmd });
             return b;
         }
@@ -847,9 +891,9 @@ public sealed class CloudPcWorkstationView : Grid
         var capDock = new DockPanel { LastChildFill = true };
 
         _cmdModeBtn = UiTheme.CreatePillButton("", quiet: true);
-        _cmdModeBtn.Width = 30;
+        _cmdModeBtn.MinWidth = 54;
         _cmdModeBtn.Height = 30;
-        _cmdModeBtn.Padding = new Thickness(0);
+        _cmdModeBtn.Padding = new Thickness(5, 0, 5, 0);
         _cmdModeBtn.Margin = new Thickness(0, 0, 6, 0);
         DockPanel.SetDock(_cmdModeBtn, Dock.Left);
         capDock.Children.Add(_cmdModeBtn);
@@ -859,7 +903,7 @@ public sealed class CloudPcWorkstationView : Grid
         _hotkeyToggleBtn.Margin = new Thickness(4, 0, 6, 0);
         _hotkeyToggleBtn.Click += (_, _) =>
         {
-            _hotkeyStripPinned = !_hotkeyStripPinned;
+            _showHotkeys = _hotkeyStrip.Visibility != Visibility.Visible;
             SyncHotkeyStripVisibility();
         };
 
@@ -905,13 +949,19 @@ public sealed class CloudPcWorkstationView : Grid
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
         _commandInput.TextChanged += (_, _) =>
+        {
+            _commandEdits++;
             _commandPlaceholder.Visibility = string.IsNullOrEmpty(_commandInput.Text) ? Visibility.Visible : Visibility.Collapsed;
+            UpdateCommandButton();
+        };
+        _commandInput.GotKeyboardFocus += (_, _) => _commandCapsule.BorderBrush = UiTheme.LineStrong;
+        _commandInput.LostKeyboardFocus += (_, _) => _commandCapsule.BorderBrush = UiTheme.SurfaceComposerBorder;
         _commandInput.KeyDown += async (_, e) =>
         {
             if (e.Key == Key.Enter)
             {
                 e.Handled = true;
-                await SubmitCommandInputAsync();
+                if (!e.IsRepeat) await SubmitCommandInputAsync();
             }
         };
 
@@ -945,7 +995,7 @@ public sealed class CloudPcWorkstationView : Grid
 
         var chatHead = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
         var chatRightBtns = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-        var newSessBtn = UiTheme.CreatePillButton("新对话", quiet: true);
+        var newSessBtn = _newSessionButton = UiTheme.CreatePillButton("新对话", quiet: true);
         newSessBtn.FontSize = 11.2;
         newSessBtn.Padding = new Thickness(8, 3, 8, 3);
         newSessBtn.Click += async (_, _) => await NewCloudSessionAsync();
@@ -966,21 +1016,10 @@ public sealed class CloudPcWorkstationView : Grid
         };
         _roleCombo.Items.Add(new ComboBoxItem { Content = "总管", Tag = "role:lead" });
         _roleCombo.SelectedIndex = 0;
-        _roleCombo.SelectionChanged += async (_, _) =>
-        {
-            if (_roleCombo.SelectedItem is ComboBoxItem { Tag: string rk } && rk != _cloudRoom)
-            {
-                _cloudRoom = rk;
-                _cloudSession = "main";
-                _lastChatSig = "";
-                await PollChatOnceAsync(forceScroll: true);
-            }
-        };
-
         var chatHeadLeft = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
         chatHeadLeft.Children.Add(new TextBlock
         {
-            Text = "云端直连助手",
+            Text = "云端助手",
             FontSize = 12.8,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -1013,8 +1052,8 @@ public sealed class CloudPcWorkstationView : Grid
             Margin = new Thickness(0, 6, 0, 0),
         };
         var compGrid = new Grid();
-        compGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
-        compGrid.RowDefinitions.Add(new RowDefinition { Height = GridLength.Auto });
+        compGrid.ColumnDefinitions.Add(new ColumnDefinition());
+        compGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = GridLength.Auto });
 
         _chatInput = new TextBox
         {
@@ -1026,50 +1065,68 @@ public sealed class CloudPcWorkstationView : Grid
             FontSize = 12.4,
             AcceptsReturn = true,
             TextWrapping = TextWrapping.Wrap,
-            MinHeight = 34,
-            MaxHeight = 88,
+            MinHeight = 25,
+            MaxHeight = 54,
+            VerticalContentAlignment = VerticalAlignment.Center,
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
         };
+        _roleCombo.SelectionChanged += async (_, _) =>
+        {
+            if (_roleCombo.SelectedItem is ComboBoxItem { Tag: string rk } && rk != _cloudRoom)
+            {
+                _chatDrafts[_cloudRoom] = (_cloudSession, _chatInput.Text);
+                _cloudRoom = rk;
+                var (session, draft) = _chatDrafts.GetValueOrDefault(rk, ("main", ""));
+                _cloudSession = session;
+                _chatInput.IsUndoEnabled = false;
+                _chatInput.Text = draft;
+                _chatInput.CaretIndex = _chatInput.Text.Length;
+                _chatInput.IsUndoEnabled = true;
+                ResetCloudChat();
+                await PollChatOnceAsync(forceScroll: true);
+            }
+        };
+
         var chatPlaceholder = new TextBlock
         {
-            Text = "给云电脑上的助手发任务（Enter 发送）…",
+            Text = "交给云端助手的任务…",
+            TextTrimming = TextTrimming.CharacterEllipsis,
+            VerticalAlignment = VerticalAlignment.Center,
             FontSize = 12,
             Foreground = UiTheme.InkMuted,
             IsHitTestVisible = false,
             Margin = new Thickness(3, 2, 0, 0),
         };
-        _chatInput.TextChanged += (_, _) => chatPlaceholder.Visibility = string.IsNullOrEmpty(_chatInput.Text) ? Visibility.Visible : Visibility.Collapsed;
+        _chatInput.TextChanged += (_, _) =>
+        {
+            _promptEdits++;
+            chatPlaceholder.Visibility = string.IsNullOrEmpty(_chatInput.Text) ? Visibility.Visible : Visibility.Collapsed;
+            UpdateChatButtons();
+        };
+        _chatInput.GotKeyboardFocus += (_, _) => compBox.BorderBrush = UiTheme.LineStrong;
+        _chatInput.LostKeyboardFocus += (_, _) => compBox.BorderBrush = UiTheme.LineBorder;
         _chatInput.PreviewKeyDown += async (_, e) =>
         {
             if (e.Key == Key.Enter && Keyboard.Modifiers == ModifierKeys.None)
             {
                 e.Handled = true;
-                await SendCloudPromptAsync(_chatInput.Text);
+                if (!e.IsRepeat) await SendCloudPromptAsync(_chatInput.Text);
             }
         };
         var chatInHost = new Grid();
         chatInHost.Children.Add(_chatInput);
         chatInHost.Children.Add(chatPlaceholder);
-        Grid.SetRow(chatInHost, 0);
         compGrid.Children.Add(chatInHost);
 
-        var sendDock = new DockPanel { Margin = new Thickness(0, 5, 0, 0) };
         _chatSendBtn = UiTheme.CreatePillButton("发送", primary: true);
         _chatSendBtn.FontSize = 11.4;
         _chatSendBtn.Padding = new Thickness(12, 3.5, 12, 3.5);
         _chatSendBtn.Click += async (_, _) => await SendCloudPromptAsync(_chatInput.Text);
-        DockPanel.SetDock(_chatSendBtn, Dock.Right);
-
-        sendDock.Children.Add(_chatSendBtn);
-        sendDock.Children.Add(new TextBlock
-        {
-            Text = "云电脑 7×24 执行",
-            FontSize = 10.6,
-            Foreground = UiTheme.InkMuted,
-            VerticalAlignment = VerticalAlignment.Center,
-        });
-        Grid.SetRow(sendDock, 1);
-        compGrid.Children.Add(sendDock);
+        _chatSendBtn.ToolTip = "Enter 发送，Shift+Enter 换行";
+        _chatSendBtn.Margin = new Thickness(8, 0, 0, 0);
+        _chatSendBtn.VerticalAlignment = VerticalAlignment.Bottom;
+        Grid.SetColumn(_chatSendBtn, 1);
+        compGrid.Children.Add(_chatSendBtn);
 
         compBox.Child = compGrid;
         Grid.SetRow(compBox, 2);
@@ -1090,10 +1147,25 @@ public sealed class CloudPcWorkstationView : Grid
 
         SyncCommandModeUi();
         SyncConfiguredVisibility();
+        UpdateCommandButton();
+        UpdateChatButtons();
         RenderEmptyChatGuide();
 
-        UiTheme.ThemeChanged += OnThemeChanged;
-        Unloaded += (_, _) => UiTheme.ThemeChanged -= OnThemeChanged;
+        Loaded += (_, _) =>
+        {
+            UiTheme.ThemeChanged += OnThemeChanged;
+            _hostWindow = Window.GetWindow(this);
+            if (_hostWindow != null) _hostWindow.StateChanged += OnHostStateChanged;
+            SyncPolling();
+        };
+        IsVisibleChanged += (_, _) => SyncPolling();
+        Unloaded += (_, _) =>
+        {
+            UiTheme.ThemeChanged -= OnThemeChanged;
+            if (_hostWindow != null) _hostWindow.StateChanged -= OnHostStateChanged;
+            _hostWindow = null;
+            SyncPolling();
+        };
     }
 
     private void OnThemeChanged(bool _)
@@ -1106,23 +1178,17 @@ public sealed class CloudPcWorkstationView : Grid
         Background = UiTheme.WarmPaper;
         _monitorCard.Background = UiTheme.CardWhite;
         _monitorCard.BorderBrush = _takeoverActive ? UiTheme.AmberText : UiTheme.LineBorder;
-        _monitorCard.Effect = new DropShadowEffect
-        {
-            BlurRadius = 22,
-            ShadowDepth = 4,
-            Opacity = UiTheme.IsLightTheme ? 0.08 : 0.36,
-            Color = Colors.Black,
-        };
         _monitorHeaderBar.Background = UiTheme.CardSoft;
         _monitorHeaderBar.BorderBrush = UiTheme.LineBorder;
         _screenSurface.Background = UiTheme.CardSoft;
         _commandCapsule.Background = UiTheme.SurfaceComposer;
         _commandCapsule.BorderBrush = UiTheme.SurfaceComposerBorder;
-        _commandSendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 13.5);
+        _commandSendBtn.Content = _commandPending ? "…" : UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 13.5);
+        _hotkeyToggleBtn.Tag = null;
         _refreshBtn.Content = UiTheme.CreateVectorIcon("refresh", UiTheme.InkSecondary, 13.5);
         _moreBtn.Content = UiTheme.CreateVectorIcon("dots", UiTheme.InkSecondary, 14);
         _closeBtn.Content = CreateCustomStrokeIcon("M4,4 L12,12 M12,4 L4,12", UiTheme.InkSecondary, 12.5);
-        _hotkeyToggleBtn.Content = UiTheme.CreateVectorIcon("command", _hotkeyStripPinned ? UiTheme.InkPrimary : UiTheme.InkSecondary, 13.5);
+        SyncHotkeyStripVisibility();
         SyncCommandModeUi();
     }
 
@@ -1173,17 +1239,29 @@ public sealed class CloudPcWorkstationView : Grid
     {
         var cm = new ContextMenu { PlacementTarget = _moreBtn };
 
-        var miChat = new MenuItem { Header = _cloudChatExpanded ? "收起云端直连助手" : "展开云端直连助手" };
+        var miChat = new MenuItem { IsEnabled = _config.IsConfigured || _testPreviewMode, Header = _cloudChatExpanded ? "收起云端直连助手" : "展开云端直连助手" };
         miChat.Click += (_, _) => ToggleCloudChatDrawer(!_cloudChatExpanded);
         cm.Items.Add(miChat);
 
-        var miKeys = new MenuItem { Header = (_hotkeyStripPinned || _takeoverActive) ? "收起常用快捷键条" : "显示常用快捷键条" };
+        var miKeys = new MenuItem { IsEnabled = _config.IsConfigured || _testPreviewMode, Header = _hotkeyStrip.Visibility == Visibility.Visible ? "收起常用快捷键条" : "显示常用快捷键条" };
         miKeys.Click += (_, _) =>
         {
-            _hotkeyStripPinned = !_hotkeyStripPinned;
+            _showHotkeys = _hotkeyStrip.Visibility != Visibility.Visible;
             SyncHotkeyStripVisibility();
         };
         cm.Items.Add(miKeys);
+        // Narrow panes still expose every window action through the overflow menu.
+        foreach (var item in _windowStrip.Children.OfType<Button>())
+        {
+            if (item.Visibility == Visibility.Visible || item.Content is not TextBlock title) continue;
+            var window = new MenuItem
+            {
+                Header = new TextBlock { Text = "切换到 " + title.Text, MaxWidth = 245, TextTrimming = TextTrimming.CharacterEllipsis },
+                ToolTip = title.Text,
+            };
+            window.Click += async (_, _) => await SendInputAsync(new JsonObject { ["action"] = "focus_window", ["title"] = title.Text });
+            cm.Items.Add(window);
+        }
 
         cm.Items.Add(new Separator());
 
@@ -1199,48 +1277,69 @@ public sealed class CloudPcWorkstationView : Grid
         if (_cmdModeBtn == null || _commandPlaceholder == null) return;
         if (_isUrlCommandMode)
         {
-            _cmdModeBtn.Content = UiTheme.CreateVectorIcon("globe", UiTheme.InkSecondary, 14);
+            _cmdModeBtn.Content = UiTheme.CreateIconText("globe", "网页", UiTheme.InkSecondary, UiTheme.InkSecondary, 12, 11.4);
             _cmdModeBtn.ToolTip = "当前：打开网页模式（点击切换为向光标输入文字）";
-            _commandPlaceholder.Text = "输入网址打开网页，或点击左侧切换文字输入…";
+            _commandPlaceholder.Text = "输入网址，回车打开";
         }
         else
         {
-            _cmdModeBtn.Content = UiTheme.CreateVectorIcon("terminal", UiTheme.InkPrimary, 14);
+            _cmdModeBtn.Content = UiTheme.CreateIconText("terminal", "输入", UiTheme.InkPrimary, UiTheme.InkPrimary, 12, 11.4);
             _cmdModeBtn.ToolTip = "当前：文字输入模式（点击切换为打开网页）";
-            _commandPlaceholder.Text = "输入文字发送到 Bot 的电脑当前光标处（Enter 发送）…";
+            _commandPlaceholder.Text = "输入到远程光标并回车";
         }
     }
 
     private void SyncHotkeyStripVisibility()
     {
-        bool show = _takeoverActive || _hotkeyStripPinned;
+        bool show = _showHotkeys ?? _takeoverActive;
+        bool didChange = show != (_hotkeyStrip.Visibility == Visibility.Visible);
+        if (!didChange && _hotkeyToggleBtn.Tag is bool old && old == show) return;
+        _hotkeyToggleBtn.Tag = show;
         _hotkeyStrip.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
+        if (show && didChange && UiMotion.Enabled) UiMotion.SlideFadeIn(_hotkeyStrip, 4, 0, 110);
         _hotkeyToggleBtn.Content = UiTheme.CreateVectorIcon("command", show ? UiTheme.InkPrimary : UiTheme.InkSecondary, 13.5);
+    }
+
+    private void UpdateCommandButton()
+    {
+        _commandSendBtn.IsEnabled = !_commandPending && !string.IsNullOrWhiteSpace(_commandInput.Text);
+        _cmdModeBtn.IsEnabled = !_commandPending;
     }
 
     private async Task SubmitCommandInputAsync()
     {
-        string raw = _commandInput.Text.Trim();
-        if (string.IsNullOrEmpty(raw)) return;
-
-        bool looksLikeUrl = raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase)
-            || raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase)
-            || (!raw.Contains(' ') && raw.Contains('.') && !raw.StartsWith('.') && raw.Length <= 180 && _isUrlCommandMode);
-
-        if (_isUrlCommandMode || looksLikeUrl)
+        int edit = _commandEdits;
+        string draft = _commandInput.Text;
+        string raw = draft.Trim();
+        if (_commandPending || string.IsNullOrEmpty(raw)) return;
+        int connection = _connectionRevision;
+        _commandPending = true;
+        UpdateCommandButton();
+        _commandSendBtn.Content = "…";
+        try
         {
-            string u = raw;
-            if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
-                u = "https://" + u;
-            _commandInput.Text = "";
-            _notify($"正在云电脑浏览器中打开 {u}…", "info");
-            await SendInputAsync(new JsonObject { ["action"] = "open_url", ["url"] = u });
+            bool accepted;
+            if (_isUrlCommandMode || raw.StartsWith("http://", StringComparison.OrdinalIgnoreCase) ||
+                raw.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            {
+                string u = raw;
+                if (!u.StartsWith("http://", StringComparison.OrdinalIgnoreCase) && !u.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+                    u = "https://" + u;
+                accepted = await SendInputAsync(new JsonObject { ["action"] = "open_url", ["url"] = u });
+            }
+            else
+            {
+                if (!await EnsureTakeoverAsync() || connection != _connectionRevision) return;
+                accepted = await SendInputAsync(new JsonObject { ["action"] = "type", ["text"] = raw, ["press_enter"] = true });
+            }
+            if (accepted && connection == _connectionRevision && _commandEdits == edit)
+                _commandInput.Clear();
         }
-        else
+        finally
         {
-            if (!_takeoverActive) await SetTakeoverAsync("take");
-            _commandInput.Text = "";
-            await SendInputAsync(new JsonObject { ["action"] = "type", ["text"] = raw, ["press_enter"] = true });
+            _commandPending = false;
+            _commandSendBtn.Content = UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 13.5);
+            UpdateCommandButton();
         }
     }
 
@@ -1248,38 +1347,83 @@ public sealed class CloudPcWorkstationView : Grid
     {
         _cloudChatExpanded = expanded;
         _cloudChatDrawer.Visibility = expanded ? Visibility.Visible : Visibility.Collapsed;
-        _cloudChatRow.Height = expanded ? new GridLength(240) : new GridLength(0);
-        if (expanded && _active && _config.IsConfigured)
+        _cloudChatRow.Height = expanded ? new GridLength(1.4, GridUnitType.Star) : new GridLength(0);
+        _cloudChatRow.MaxHeight = 320;
+        SyncPolling();
+        if (expanded)
         {
-            _ = PollChatOnceAsync(forceScroll: true);
-            _chatTimer.Start();
+            if (UiMotion.Enabled) UiMotion.SlideFadeIn(_cloudChatDrawer, 7, 0, 140);
+            if (_active && IsVisible) _chatInput.Focus();
         }
-        else
+        else if (_active && IsVisible) _commandInput.Focus();
+    }
+
+    private void OnHostStateChanged(object? sender, EventArgs e) => SyncPolling();
+
+    private void SyncPolling()
+    {
+        bool show = IsVisible && IsLoaded && _hostWindow?.WindowState != WindowState.Minimized &&
+                    _active && !_testPreviewMode && _config.IsConfigured;
+        bool start = show && !_screenTimer.IsEnabled;
+        bool resumeChat = show && _cloudChatExpanded && !_chatTimer.IsEnabled;
+        _screenTimer.IsEnabled = show;
+        _chatTimer.IsEnabled = show && _cloudChatExpanded;
+        if (!show)
         {
-            _chatTimer.Stop();
+            _rippleTimer.Stop();
+            _clickRipple.Visibility = Visibility.Collapsed;
         }
+        if (start) _ = BootstrapAsync();
+        else if (resumeChat) _ = PollChatOnceAsync(forceScroll: true);
     }
 
     public void SetActive(bool active)
     {
         _active = active;
-        if (_testPreviewMode) return;
-        if (active)
+        if (active && !_testPreviewMode)
         {
-            _config = CloudPcConfigStore.Load(_dataDir);
+            ChangeConnection(CloudPcConfigStore.Load(_dataDir));
             SyncConfiguredVisibility();
-            if (_config.IsConfigured)
-            {
-                _ = BootstrapAsync();
-                _screenTimer.Start();
-                if (_cloudChatExpanded) _chatTimer.Start();
-            }
         }
-        else
+        SyncPolling();
+    }
+
+    private void ChangeConnection(CloudPcConfig config)
+    {
+        if (_config == config) return;
+        _connectionRevision++;
+        _screenTimer.Stop();
+        _chatTimer.Stop();
+        _config = config;
+        _pcOnline = false;
+        _screenImage.Source = null;
+        _screenImage.Visibility = Visibility.Collapsed;
+        _viewportPlaceholder.Visibility = Visibility.Visible;
+        _viewportHintText.Text = "正在连接远程桌面…";
+        _statusMetaText.Text = config.IsConfigured ? "· 连接中" : "· 未连接";
+        _statusDot.Fill = config.IsConfigured ? UiTheme.AmberText : UiTheme.InkMuted;
+        _monitorTitleText.Text = "Windows 实时桌面";
+        _lastFrameSeq = 0;
+        _lastWinSig = "";
+        _windowStrip.Children.Clear();
+        _showHotkeys = null;
+        ApplyTakeoverUi(new JsonObject());
+        _isUrlCommandMode = true;
+        SyncCommandModeUi();
+        _chatDrafts.Clear();
+        _cloudSession = "main";
+        _cloudRoom = "role:lead";
+        _cloudRoles = new JsonArray();
+        _roleCombo.Items.Clear();
+        _roleCombo.Items.Add(new ComboBoxItem { Content = "总管", Tag = _cloudRoom });
+        _roleCombo.SelectedIndex = 0;
+        foreach (var input in new[] { _chatInput, _commandInput })
         {
-            _screenTimer.Stop();
-            _chatTimer.Stop();
+            input.IsUndoEnabled = false;
+            input.Clear();
+            input.IsUndoEnabled = true;
         }
+        ResetCloudChat();
     }
 
     internal void ApplyPreviewForTest(string? imagePath, string activeWindow, string[]? windows, bool takeover)
@@ -1287,8 +1431,7 @@ public sealed class CloudPcWorkstationView : Grid
         _testPreviewMode = true;
         _screenTimer.Stop();
         _chatTimer.Stop();
-        _unconfiguredCard.Visibility = Visibility.Collapsed;
-        _workGrid.Visibility = Visibility.Visible;
+        SyncConfiguredVisibility();
         _pcOnline = true;
         _statusDot.Fill = UiTheme.Emerald;
         _statusMetaText.Text = "· 在线";
@@ -1322,7 +1465,10 @@ public sealed class CloudPcWorkstationView : Grid
     public async Task RefreshStatusBadgeAsync()
     {
         if (_testPreviewMode) return;
-        _config = CloudPcConfigStore.Load(_dataDir);
+        ChangeConnection(CloudPcConfigStore.Load(_dataDir));
+        SyncConfiguredVisibility();
+        SyncPolling();
+        int revision = _connectionRevision;
         if (!_config.IsConfigured)
         {
             _pcOnline = false;
@@ -1332,11 +1478,13 @@ public sealed class CloudPcWorkstationView : Grid
         try
         {
             var st = await ApiGetJsonAsync("/api/cloud-screen/state");
+            if (revision != _connectionRevision) return;
             _pcOnline = st?["pc_online"]?.GetValue<bool>() ?? false;
             StatusChanged?.Invoke(_pcOnline, true);
         }
         catch
         {
+            if (revision != _connectionRevision) return;
             _pcOnline = false;
             StatusChanged?.Invoke(false, true);
         }
@@ -1349,24 +1497,15 @@ public sealed class CloudPcWorkstationView : Grid
         if (dlg.SavedConfig != null)
         {
             _testPreviewMode = false;
-            _config = dlg.SavedConfig;
+            ChangeConnection(dlg.SavedConfig);
             CloudPcConfigStore.Save(_dataDir, _config);
             _lastFrameSeq = 0;
-            _lastChatSig = "";
             SyncConfiguredVisibility();
             if (_config.IsConfigured)
             {
-                _notify("已保存云电脑连接，主页全部 Bot 已自动接入该云电脑。", "success");
-                if (_active)
-                {
-                    _ = BootstrapAsync();
-                    _screenTimer.Start();
-                    if (_cloudChatExpanded) _chatTimer.Start();
-                }
-                else
-                {
-                    _ = RefreshStatusBadgeAsync();
-                }
+                _notify("已保存云电脑连接", "success");
+                SyncPolling();
+                if (!_active) _ = RefreshStatusBadgeAsync();
             }
             else
             {
@@ -1385,6 +1524,7 @@ public sealed class CloudPcWorkstationView : Grid
         bool ok = _config.IsConfigured || _testPreviewMode;
         _unconfiguredCard.Visibility = ok ? Visibility.Collapsed : Visibility.Visible;
         _workGrid.Visibility = ok ? Visibility.Visible : Visibility.Collapsed;
+        _takeoverBtn.Visibility = _refreshBtn.Visibility = _workGrid.Visibility;
         if (!ok)
         {
             _statusDot.Fill = UiTheme.InkMuted;
@@ -1398,7 +1538,9 @@ public sealed class CloudPcWorkstationView : Grid
         if (!_config.IsConfigured) return;
         try
         {
+            int revision = _connectionRevision;
             var settings = await ApiGetJsonAsync("/api/settings");
+            if (revision != _connectionRevision || !_screenTimer.IsEnabled) return;
             if (settings?["roles"] is JsonArray roles && roles.Count > 0)
             {
                 _cloudRoles = roles;
@@ -1418,9 +1560,9 @@ public sealed class CloudPcWorkstationView : Grid
         }
         catch { }
 
+        if (!_screenTimer.IsEnabled) return;
         await PollScreenOnceAsync();
-        if (_cloudChatExpanded)
-            await PollChatOnceAsync(forceScroll: true);
+        if (_chatTimer.IsEnabled) await PollChatOnceAsync(forceScroll: true);
     }
 
     private async Task<JsonObject?> ApiGetJsonAsync(string path)
@@ -1453,10 +1595,13 @@ public sealed class CloudPcWorkstationView : Grid
     {
         if (_testPreviewMode || !_active || !_config.IsConfigured || _screenInFlight) return;
         _screenInFlight = true;
+        int revision = _connectionRevision;
+        int request = _takeoverRevision;
         try
         {
             var st = await ApiGetJsonAsync("/api/cloud-screen/state");
-            if (st == null) return;
+            if (revision != _connectionRevision || !_screenTimer.IsEnabled) return;
+            if (st == null) { ShowScreenUnavailable(); return; }
             _pcOnline = st["pc_online"]?.GetValue<bool>() ?? false;
             string activeWin = st["active_window"]?.GetValue<string>() ?? "";
             long seq = st["seq"]?.GetValue<long>() ?? 0;
@@ -1468,49 +1613,73 @@ public sealed class CloudPcWorkstationView : Grid
                 : (_pcOnline ? "Windows 实时桌面" : "暂时离线");
             StatusChanged?.Invoke(_pcOnline, true);
 
-            if (st["takeover"] is JsonObject tk) ApplyTakeoverUi(tk);
+            if (!_changingTakeover && request == _takeoverRevision && st["takeover"] is JsonObject tk)
+                ApplyTakeoverUi(tk);
             if (st["windows"] is JsonArray wins) RenderWindowStrip(wins);
 
+            if (!_pcOnline)
+            {
+                _viewportHintText.Text = "云电脑暂时离线，上线后自动恢复";
+                _viewportPlaceholder.Visibility = Visibility.Visible;
+                _screenImage.Visibility = Visibility.Collapsed;
+                _lastFrameSeq = 0;
+                return;
+            }
             if (seq > 0 && seq != _lastFrameSeq)
             {
                 using var req = new HttpRequestMessage(HttpMethod.Get, $"{_config.NormalizedBaseUrl}/api/cloud-screen/frame?t={DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()}");
                 req.Headers.Add("X-Device-Token", _config.Token);
                 using var resp = await _http.SendAsync(req);
-                if (resp.IsSuccessStatusCode)
+                if (revision != _connectionRevision || !_screenTimer.IsEnabled) return;
+                if (!resp.IsSuccessStatusCode) { ShowScreenUnavailable(); return; }
+                byte[] bytes = await resp.Content.ReadAsByteArrayAsync();
+                if (revision != _connectionRevision || !_screenTimer.IsEnabled) return;
+                if (bytes.Length <= 200) { ShowScreenUnavailable(); return; }
+                var bmp = new BitmapImage();
+                using (var ms = new MemoryStream(bytes))
                 {
-                    byte[] bytes = await resp.Content.ReadAsByteArrayAsync();
-                    if (bytes.Length > 200)
-                    {
-                        var bmp = new BitmapImage();
-                        using (var ms = new MemoryStream(bytes))
-                        {
-                            bmp.BeginInit();
-                            bmp.CacheOption = BitmapCacheOption.OnLoad;
-                            bmp.StreamSource = ms;
-                            bmp.EndInit();
-                            bmp.Freeze();
-                        }
-                        _screenImage.Source = bmp;
-                        _screenImage.Visibility = Visibility.Visible;
-                        _viewportPlaceholder.Visibility = Visibility.Collapsed;
-                        _lastFrameSeq = seq;
-                    }
+                    bmp.BeginInit();
+                    bmp.CacheOption = BitmapCacheOption.OnLoad;
+                    bmp.StreamSource = ms;
+                    bmp.EndInit();
+                    bmp.Freeze();
                 }
+                _screenImage.Source = bmp;
+                _screenImage.Visibility = Visibility.Visible;
+                _viewportPlaceholder.Visibility = Visibility.Collapsed;
+                _lastFrameSeq = seq;
             }
-            else if (!_pcOnline && _screenImage.Source == null)
-            {
-                _viewportHintText.Text = "Bot 的电脑暂时离线，上线后画面自动恢复…";
-            }
+            else if (_screenImage.Visibility != Visibility.Visible)
+                _viewportHintText.Text = "等待第一帧画面…";
         }
-        catch { }
-        finally
+        catch
         {
-            _screenInFlight = false;
+            if (revision == _connectionRevision && _screenTimer.IsEnabled) ShowScreenUnavailable();
         }
+        finally { _screenInFlight = false; }
+    }
+
+    private void ShowScreenUnavailable()
+    {
+        if (_pcOnline)
+        {
+            _pcOnline = false;
+            StatusChanged?.Invoke(false, true);
+        }
+        _statusMetaText.Text = "· 重连中";
+        _statusDot.Fill = UiTheme.AmberText;
+        _monitorModeText.Text = "画面已暂停";
+        _hoverHintPill.Visibility = Visibility.Collapsed;
+        _monitorModeDot.Fill = UiTheme.AmberText;
+        _viewportPlaceholder.Visibility = Visibility.Visible;
+        _viewportHintText.Text = "暂时无法获取画面，正在重试…";
+        _screenImage.Visibility = Visibility.Collapsed;
+        _lastFrameSeq = 0;
     }
 
     private void ApplyTakeoverUi(JsonObject tk)
     {
+        bool prior = _takeoverActive;
         _takeoverActive = tk["active"]?.GetValue<bool>() ?? false;
         _takeoverRequestedByBot = tk["requested_by_bot"]?.GetValue<bool>() ?? false;
         _takeoverReason = tk["reason"]?.GetValue<string>() ?? "";
@@ -1522,20 +1691,27 @@ public sealed class CloudPcWorkstationView : Grid
 
         _monitorCard.BorderBrush = _takeoverActive ? UiTheme.AmberText : UiTheme.LineBorder;
         _monitorModeDot.Fill = _takeoverActive ? UiTheme.AmberText : (_pcOnline ? UiTheme.Emerald : UiTheme.InkMuted);
-        _monitorModeText.Text = _takeoverActive ? "人工接管中" : "实时观看";
-        if (_takeoverActive)
+        _monitorModeText.Text = !_pcOnline ? "等待上线" : _takeoverActive ? "人工接管中" : "实时观看";
+        if (prior != _takeoverActive)
         {
+            _showHotkeys = null;
             _hoverHintPill.Visibility = Visibility.Collapsed;
-            _isUrlCommandMode = false;
+            if (_commandInput.Text.Length == 0) _isUrlCommandMode = !_takeoverActive;
             SyncCommandModeUi();
         }
         SyncHotkeyStripVisibility();
 
         _takeoverBanner.Visibility = _takeoverRequestedByBot ? Visibility.Visible : Visibility.Collapsed;
-        if (_takeoverRequestedByBot && !string.IsNullOrWhiteSpace(_takeoverReason))
-        {
-            _takeoverBannerText.Text = "助手请求人工接管：" + _takeoverReason;
-        }
+        _takeoverBannerText.Text = string.IsNullOrWhiteSpace(_takeoverReason)
+            ? "助手请求你接管" : _takeoverReason;
+        _takeoverBannerText.ToolTip = _takeoverBannerText.Text;
+    }
+
+    private void FitWindowShortcuts()
+    {
+        int count = Math.Clamp((int)((_monitorHeaderBar.ActualWidth - 198) / 98), 0, 3);
+        for (int i = 0; i < _windowStrip.Children.Count; i++)
+            _windowStrip.Children[i].Visibility = i < count ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private string _lastWinSig = "";
@@ -1550,7 +1726,8 @@ public sealed class CloudPcWorkstationView : Grid
         foreach (string title in list)
         {
             string cap = title;
-            var btn = UiTheme.CreatePillButton(title.Length > 12 ? title[..12] + "…" : title, quiet: true);
+            var btn = UiTheme.CreatePillButton("", quiet: true);
+            btn.Content = new TextBlock { Text = title, MaxWidth = 72, TextTrimming = TextTrimming.CharacterEllipsis };
             btn.FontSize = 10.4;
             btn.Padding = new Thickness(7, 2, 7, 2);
             btn.Margin = new Thickness(0, 0, 4, 0);
@@ -1559,6 +1736,7 @@ public sealed class CloudPcWorkstationView : Grid
             btn.Click += async (_, _) => await SendInputAsync(new JsonObject { ["action"] = "focus_window", ["title"] = cap });
             _windowStrip.Children.Add(btn);
         }
+        FitWindowShortcuts();
     }
 
     private (int x, int y)? ComputeImageCoords(Point posOnImage)
@@ -1574,27 +1752,40 @@ public sealed class CloudPcWorkstationView : Grid
 
     private void FlashRipple(Point posInVp)
     {
+        if (!UiMotion.Enabled) return;
         Canvas.SetLeft(_clickRipple, posInVp.X - 9);
         Canvas.SetTop(_clickRipple, posInVp.Y - 9);
         _clickRipple.Visibility = Visibility.Visible;
-        var t = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(260) };
-        t.Tick += (_, _) => { t.Stop(); _clickRipple.Visibility = Visibility.Collapsed; };
-        t.Start();
+        _rippleTimer.Stop();
+        _rippleTimer.Start();
     }
 
-    private async Task SendInputAsync(JsonObject cmd)
+    private async Task<bool> SendInputAsync(JsonObject cmd)
     {
-        if (!_config.IsConfigured) return;
+        if (_testPreviewMode || !_config.IsConfigured || !_active) return false;
+        int revision = _connectionRevision;
         try
         {
-            await ApiPostJsonAsync("/api/cloud-screen/input", cmd);
+            var result = await ApiPostJsonAsync("/api/cloud-screen/input", cmd);
+            if (revision != _connectionRevision) return false;
+            if (result?["ok"]?.GetValue<bool>() != true)
+                throw new InvalidOperationException("未收到操作确认，请先核对画面。");
             await Task.Delay(220);
-            await PollScreenOnceAsync();
+            if (revision == _connectionRevision && _screenTimer.IsEnabled) await PollScreenOnceAsync();
+            return true;
         }
         catch (Exception ex)
         {
-            _notify("云电脑操作失败：" + ex.Message, "warning");
+            if (revision == _connectionRevision) _notify("云电脑操作失败：" + ex.Message, "warning");
+            return false;
         }
+    }
+
+    private async Task<bool> EnsureTakeoverAsync()
+    {
+        if (_changingTakeover) return false;
+        if (!_takeoverActive) await SetTakeoverAsync("take");
+        return _takeoverActive && _active && !_changingTakeover;
     }
 
     private async Task SetTakeoverAsync(string action)
@@ -1605,35 +1796,78 @@ public sealed class CloudPcWorkstationView : Grid
             return;
         }
         if (!_config.IsConfigured) { OpenConfigDialog(); return; }
+        if (_changingTakeover || !_active) return;
+        int revision = _connectionRevision;
+        _changingTakeover = true;
+        _takeoverRevision++;
+        _takeoverBtn.IsEnabled = _takeoverBanner.IsEnabled = false;
+        _takeoverBtn.Content = action == "take" ? "接管中…" : "交还中…";
         try
         {
             var res = await ApiPostJsonAsync("/api/cloud-screen/takeover", new JsonObject { ["action"] = action, ["note"] = "" });
-            if (res?["takeover"] is JsonObject tk) ApplyTakeoverUi(tk);
-            _notify(action == "take"
-                ? "已进入接管模式：可直接点击画面或发送按键。"
-                : "已交还控制权给助手。", "info");
-            await PollScreenOnceAsync();
+            if (revision != _connectionRevision) return;
+            if (res?["takeover"] is not JsonObject tk || tk["active"]?.GetValue<bool>() != (action == "take"))
+                throw new InvalidOperationException("未确认控制权变更，请刷新后重试。");
+            ApplyTakeoverUi(tk);
+            _notify(action == "take" ? "已接管云电脑" : "已交还控制权给助手", "info");
         }
         catch (Exception ex)
         {
-            _notify(ex.Message, "warning");
+            if (revision == _connectionRevision) _notify(ex.Message, "warning");
         }
+        finally
+        {
+            _changingTakeover = false;
+            _takeoverRevision++;
+            _takeoverBtn.IsEnabled = _takeoverBanner.IsEnabled = true;
+            _takeoverBtn.Content = _takeoverActive ? "交还给助手" : "接管控制";
+        }
+    }
+
+    private void ResetCloudChat()
+    {
+        _chatRevision++;
+        _cloudRuns = new JsonArray();
+        _cloudEpoch = null;
+        _expandedRuns.Clear();
+        RenderEmptyChatGuide();
+    }
+
+    private void UpdateChatButtons()
+    {
+        bool ready = !_sending && !_creatingSession;
+        _roleCombo.IsEnabled = _newSessionButton.IsEnabled = ready;
+        _chatSendBtn.IsEnabled = ready && !string.IsNullOrWhiteSpace(_chatInput.Text);
+        _chatSendBtn.Content = _sending ? "发送中…" : "发送";
+        _newSessionButton.Content = _creatingSession ? "新建中…" : "新对话";
     }
 
     private async Task PollChatOnceAsync(bool forceScroll)
     {
-        if (!_active || !_config.IsConfigured || _chatInFlight) return;
+        if (!_active || !_config.IsConfigured || !_chatTimer.IsEnabled || _testPreviewMode) return;
+        if (_chatInFlight)
+        {
+            _pendingChatRefresh |= forceScroll;
+            return;
+        }
         _chatInFlight = true;
+        int revision = _chatRevision;
         try
         {
             string url = $"/api/runs?room={Uri.EscapeDataString(_cloudRoom)}&session={Uri.EscapeDataString(_cloudSession)}";
             var data = await ApiGetJsonAsync(url);
-            if (data == null) return;
-            var runs = data["runs"] as JsonArray ?? new JsonArray();
-            string sig = string.Join(";", runs.OfType<JsonObject>().Select(r =>
-                $"{r["id"]}|{r["status"]}|{(r["result"]?.GetValue<string>() ?? "").Length}|{(r["error"]?.GetValue<string>() ?? "").Length}|{(r["live"] as JsonArray)?.Count ?? 0}"));
-            if (sig == _lastChatSig && !forceScroll) return;
-            _lastChatSig = sig;
+            if (data == null || revision != _chatRevision || !_chatTimer.IsEnabled) return;
+            if (data["runs"] is not JsonArray runs || !MatchesCloudSession(data) ||
+                runs.OfType<JsonObject>().Any(r => !MatchesCloudSession(r))) return;
+            int epoch = data["epoch"]?.GetValue<int>() ?? 0;
+            if (!forceScroll && _cloudEpoch == epoch && JsonNode.DeepEquals(_cloudRuns, runs)) return;
+            _cloudEpoch = epoch;
+            foreach (string id in _expandedRuns.Keys.ToArray())
+            {
+                var current = runs.OfType<JsonObject>().FirstOrDefault(r => r["id"]?.ToString() == id);
+                var prior = _cloudRuns.OfType<JsonObject>().FirstOrDefault(r => r["id"]?.ToString() == id);
+                if (current == null || !JsonNode.DeepEquals(current, prior)) _expandedRuns.Remove(id);
+            }
             _cloudRuns = runs;
             RenderCloudChat(forceScroll);
         }
@@ -1641,34 +1875,59 @@ public sealed class CloudPcWorkstationView : Grid
         finally
         {
             _chatInFlight = false;
+            if (_pendingChatRefresh)
+            {
+                _pendingChatRefresh = false;
+                _ = PollChatOnceAsync(forceScroll: true);
+            }
+        }
+    }
+
+    private bool MatchesCloudSession(JsonObject item) =>
+        (item["room"] == null || item["room"]?.ToString() == _cloudRoom) &&
+        (item["session"] == null || item["session"]?.ToString() == _cloudSession);
+
+    private async Task ExpandCloudReplyAsync(JsonObject summary, Button button)
+    {
+        if (!button.IsEnabled || !_chatTimer.IsEnabled || _testPreviewMode || !_active) return;
+        int revision = _chatRevision;
+        string id = summary["id"]!.ToString();
+        button.IsEnabled = false;
+        button.Content = "读取中…";
+        try
+        {
+            // The relay lists 110-character previews. Only an explicit expansion needs a detail request.
+            var detail = await ApiGetJsonAsync("/api/run?id=" + Uri.EscapeDataString(id));
+            if (revision != _chatRevision || !_chatTimer.IsEnabled) return;
+            if (detail == null || detail["id"]?.ToString() != id || !MatchesCloudSession(detail) ||
+                (!detail.ContainsKey("result") && !detail.ContainsKey("error")) ||
+                (detail["epoch"] is { } actual && summary["epoch"] is { } expected && !JsonNode.DeepEquals(actual, expected)))
+                throw new InvalidOperationException();
+            if (!_cloudRuns.OfType<JsonObject>().Any(r => r["id"]?.ToString() == id && JsonNode.DeepEquals(r, summary))) return;
+            _expandedRuns[id] = (detail["prompt"]?.ToString() ?? summary["prompt"]?.ToString() ?? "",
+                detail["result"]?.ToString() ?? summary["snippet"]?.ToString() ?? "", detail["error"]?.ToString() ?? "");
+            RenderCloudChat(false);
+        }
+        catch
+        {
+            if (revision == _chatRevision && _chatTimer.IsEnabled) _notify("未能读取全文，已保留摘要。", "warning");
+        }
+        finally
+        {
+            button.Content = "查看全文";
+            button.IsEnabled = true;
         }
     }
 
     private void RenderEmptyChatGuide()
     {
         _chatList.Children.Clear();
-        var box = new StackPanel { Margin = new Thickness(4, 14, 4, 10) };
-        box.Children.Add(new TextBlock
-        {
-            Text = "直接向云端原生助手下达任务",
-            FontSize = 13,
-            FontWeight = FontWeights.SemiBold,
-            Foreground = UiTheme.InkPrimary,
-            Margin = new Thickness(0, 0, 0, 5),
-        });
-        box.Children.Add(new TextBlock
-        {
-            Text = "平时直接在左侧指挥主页任意助手即可操控本机；如需直接调度云端本地代理，可在这里发送。",
-            FontSize = 11.4,
-            Foreground = UiTheme.InkMuted,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 0, 0, 10),
-        });
+        var box = new WrapPanel { Margin = new Thickness(0, 2, 0, 0) };
         var presets = new[]
         {
-            ("打开云电脑浏览器", "请帮我打开云电脑上的 Chrome 浏览器，准备处理网页任务。"),
-            ("查看云桌面当前画面", "请截取当前云电脑屏幕并告诉我屏幕上正在显示什么。"),
-            ("检查云端服务器状态", "请简单汇报一下云电脑当前是否正常运行、可用内存和磁盘空间情况。"),
+            ("打开浏览器", "请帮我打开云电脑上的 Chrome 浏览器，准备处理网页任务。"),
+            ("查看桌面", "请截取当前云电脑屏幕并告诉我屏幕上正在显示什么。"),
+            ("检查状态", "请简单汇报一下云电脑当前是否正常运行、可用内存和磁盘空间情况。"),
         };
         foreach (var (lbl, prompt) in presets)
         {
@@ -1678,8 +1937,9 @@ public sealed class CloudPcWorkstationView : Grid
             b.HorizontalContentAlignment = HorizontalAlignment.Left;
             b.FontSize = 11.4;
             b.Padding = new Thickness(10, 6, 10, 6);
-            b.Margin = new Thickness(0, 0, 0, 6);
-            b.Click += async (_, _) => await SendCloudPromptAsync(cap);
+            b.Margin = new Thickness(0, 0, 6, 6);
+            b.ToolTip = cap;
+            b.Click += async (_, _) => await SendCloudPromptAsync(cap, fromInput: false);
             box.Children.Add(b);
         }
         _chatList.Children.Add(box);
@@ -1697,12 +1957,19 @@ public sealed class CloudPcWorkstationView : Grid
 
         string botName = (_roleCombo.SelectedItem as ComboBoxItem)?.Content?.ToString() ?? "云端助手";
 
-        foreach (var r in _cloudRuns.OfType<JsonObject>())
+        // /api/runs is newest first. Read from the bottom of the list to display the oldest turn first.
+        foreach (var r in _cloudRuns.OfType<JsonObject>().Reverse())
         {
+            string id = r["id"]?.ToString() ?? "";
             string prompt = r["prompt"]?.GetValue<string>() ?? "";
             string status = r["status"]?.GetValue<string>() ?? "done";
-            string result = r["result"]?.GetValue<string>() ?? "";
+            string result = r["result"]?.GetValue<string>() ?? r["snippet"]?.GetValue<string>() ?? "";
             string error = r["error"]?.GetValue<string>() ?? "";
+            bool expanded = _expandedRuns.TryGetValue(id, out var full);
+            if (expanded) (prompt, result, error) = full;
+            bool canExpand = !expanded && id.Length > 0 && r["result"] == null &&
+                status is not ("running" or "waiting_pc" or "queued") &&
+                (prompt.Length >= 110 || result.Length >= 110 || (result.Length == 0 && error.Length == 0));
 
             string liveReply = "";
             if (r["live"] is JsonArray liveArr)
@@ -1740,9 +2007,12 @@ public sealed class CloudPcWorkstationView : Grid
                 "running" => "执行中…",
                 "waiting_pc" => "等待云电脑",
                 "failed" => "执行中断",
-                _ => "已完成",
+                "cancelled" or "canceled" or "stopped" => "已停止",
+                "partial" => "部分完成",
+                "done" => "已完成",
+                _ => "等待中",
             };
-            Brush stFg = status == "running" ? UiTheme.InkSecondary : status == "failed" ? UiTheme.DangerText : UiTheme.Emerald;
+            Brush stFg = status == "done" ? UiTheme.Emerald : status == "failed" ? UiTheme.DangerText : UiTheme.InkSecondary;
             var stBadge = UiTheme.CreateBadge(stLabel, UiTheme.CardSoft, stFg);
             stBadge.Margin = new Thickness(6, 0, 0, 0);
             head.Children.Add(stBadge);
@@ -1753,24 +2023,36 @@ public sealed class CloudPcWorkstationView : Grid
                 : (!string.IsNullOrWhiteSpace(result) ? result : error);
 
             bStack.Children.Add(UiTheme.CreateSelectableTextBox(
-                string.IsNullOrWhiteSpace(bodyText) ? "（无文本输出）" : bodyText,
+                string.IsNullOrWhiteSpace(bodyText) ? (canExpand ? "暂无摘要" : "（无文本输出）") : bodyText,
                 !string.IsNullOrEmpty(error) && string.IsNullOrEmpty(result) ? UiTheme.DangerText : UiTheme.InkPrimary,
                 12.2,
                 19));
+            if (canExpand)
+            {
+                var more = UiTheme.CreatePillButton("查看全文", quiet: true);
+                more.HorizontalAlignment = HorizontalAlignment.Left;
+                more.Click += async (_, _) => await ExpandCloudReplyAsync(r, more);
+                bStack.Children.Add(more);
+            }
             _chatList.Children.Add(bStack);
         }
 
         if (nearBottom) _chatScroll.ScrollToEnd();
     }
 
-    private async Task SendCloudPromptAsync(string rawPrompt)
+    private async Task SendCloudPromptAsync(string rawPrompt, bool fromInput = true)
     {
         string prompt = (rawPrompt ?? "").Trim();
-        if (string.IsNullOrEmpty(prompt) || _sending || !_config.IsConfigured) return;
+        if (string.IsNullOrEmpty(prompt) || _creatingSession || _sending || !_config.IsConfigured || _testPreviewMode) return;
+        int revision = _chatRevision;
+        int edit = _promptEdits;
         _sending = true;
-        _chatSendBtn.IsEnabled = false;
+        UpdateChatButtons();
         try
         {
+            if (_cloudEpoch == null) await PollChatOnceAsync(forceScroll: true);
+            if (revision != _chatRevision) return;
+            if (_cloudEpoch == null) throw new InvalidOperationException("尚未读取到当前会话，请稍后重试。");
             string roleId = _cloudRoom.StartsWith("role:") ? _cloudRoom[5..] : "lead";
             var payload = new JsonObject
             {
@@ -1778,7 +2060,7 @@ public sealed class CloudPcWorkstationView : Grid
                 ["room"] = _cloudRoom,
                 ["role"] = roleId,
                 ["session"] = _cloudSession,
-                ["epoch"] = 0,
+                ["epoch"] = _cloudEpoch.Value,
                 ["runtime"] = "configured",
                 ["local"] = false,
                 ["allow_cloud_tools"] = true,
@@ -1787,38 +2069,56 @@ public sealed class CloudPcWorkstationView : Grid
                 ["lead_routing"] = false,
                 ["prompt"] = prompt,
             };
-            var lastDone = _cloudRuns.OfType<JsonObject>().LastOrDefault(r => r["status"]?.GetValue<string>() == "done");
+            var lastDone = _cloudRuns.OfType<JsonObject>().FirstOrDefault(r =>
+                r["status"]?.ToString() == "done" && (r["epoch"]?.GetValue<int>() ?? 0) == _cloudEpoch &&
+                r["runtime"]?.ToString() is null or "configured" && r["local"]?.GetValue<bool>() != true &&
+                (r["mode"]?.ToString() is null or "chat" or "fanout" ||
+                    (_cloudRoom == "role:lead" && r["mode"]?.ToString() is "dispatch" or "swarm")));
             if (lastDone?["id"]?.GetValue<string>() is string prevId && !string.IsNullOrEmpty(prevId))
                 payload["previous"] = prevId;
 
-            await ApiPostJsonAsync("/api/runs", payload);
-            _chatInput.Text = "";
+            var reply = await ApiPostJsonAsync("/api/runs", payload);
+            if (revision != _chatRevision) return;
+            if (string.IsNullOrWhiteSpace(reply?["id"]?.ToString()))
+                throw new InvalidOperationException("未收到任务编号，请先核对对话记录。");
+            if (fromInput && edit == _promptEdits && _chatInput.Text == rawPrompt) _chatInput.Clear();
             await PollChatOnceAsync(forceScroll: true);
         }
         catch (Exception ex)
         {
-            _notify("发送云端任务失败：" + ex.Message, "warning");
+            if (revision == _chatRevision) _notify("发送云端任务失败：" + ex.Message, "warning");
         }
         finally
         {
             _sending = false;
-            _chatSendBtn.IsEnabled = true;
+            UpdateChatButtons();
         }
     }
 
     private async Task NewCloudSessionAsync()
     {
-        if (!_config.IsConfigured) return;
+        if (!_config.IsConfigured || _testPreviewMode || _creatingSession || _sending) return;
+        int revision = _chatRevision;
+        _creatingSession = true;
+        UpdateChatButtons();
         try
         {
             var res = await ApiPostJsonAsync("/api/sessions", new JsonObject { ["action"] = "new", ["room"] = _cloudRoom });
-            _cloudSession = res?["session"]?.GetValue<string>() ?? res?["id"]?.GetValue<string>() ?? "main";
-            _lastChatSig = "";
+            if (revision != _chatRevision) return;
+            string? session = res?["session"]?.GetValue<string>() ?? res?["id"]?.GetValue<string>();
+            if (string.IsNullOrWhiteSpace(session)) throw new InvalidOperationException("未收到新对话编号，请重试。");
+            _cloudSession = session;
+            ResetCloudChat();
             await PollChatOnceAsync(forceScroll: true);
         }
         catch (Exception ex)
         {
-            _notify(ex.Message, "warning");
+            if (revision == _chatRevision) _notify(ex.Message, "warning");
+        }
+        finally
+        {
+            _creatingSession = false;
+            UpdateChatButtons();
         }
     }
 }

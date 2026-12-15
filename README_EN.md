@@ -10,11 +10,15 @@
 
 Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
 
-[Windows v0.2.5.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [All tags](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
+[Windows preview](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.6-preview.4) · [Windows v0.2.5.1](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.5.1) · [Android v0.2.0](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/tag/v0.2.0) · [All tags](https://github.com/nanf4679-NAV/StarBot-V0.2/tags)
 
-![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
+![StarBot desktop workspace](docs/screenshots/21-preview-workspace.png)
 
-## Windows source preview · Resume an interrupted task
+## Windows v0.2.6-preview.4
+
+Press `Ctrl+,` to open Settings and manage [web search and computer control](docs/screenshots/22-chat-permissions.png) under Chat and Tools. Both permissions start off and last only for the current session. This update also fixes a sign-in prompt that could appear after signing in to the DeepSeek Harness desktop app. [Release notes in Chinese](docs/releases/v0.2.6-preview.4.md)
+
+## Resume an interrupted task
 
 Press `Ctrl+J` to see recent tasks. Open a task that needs attention to return to its conversation.
 
@@ -114,7 +118,7 @@ cd starbot
 
 ### 3. Build the native clients
 
-For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.5.1-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
+For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.6-preview.4-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
 
 ```powershell
 python -m pip install pyinstaller cryptography iroh
@@ -143,7 +147,7 @@ Two Windows checks run on a private desktop with temporary data and require `pyw
 
 ```powershell
 python -B qa/desktop_offline.py
-python -B qa/native_desktop_smoke.py dist/StarBot-v0.2.5.1-win-x64-standalone.exe
+python -B qa/native_desktop_smoke.py dist/StarBot-v0.2.6-preview.4-win-x64-standalone.exe
 ```
 
 Checkpoint rollback has size limits and may overwrite newer edits. Back up important files separately. Batch processing and knowledge indexing are most reliable with plain text in this version.

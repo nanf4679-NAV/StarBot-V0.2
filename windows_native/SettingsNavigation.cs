@@ -6,7 +6,6 @@ using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Threading;
 
 namespace AgyWorkbench;
@@ -50,7 +49,8 @@ public sealed partial class UnifiedSettingsDialog
     private readonly DockPanel _layout = new();
     private readonly Border _host = new() { Margin = new Thickness(24, 0, 12, 12) };
     private readonly TextBlock _heading = Label("", 20, true);
-    private readonly TextBox _find = UiTheme.CreateInput("搜索设置");
+    private readonly TextBox _find = UiTheme.CreateInput("");
+    private readonly TextBlock _searchHint = Muted("↑ ↓ 选择     Enter 打开");
     private readonly List<Button> _results = new();
     private int _index;
     private string _current = "";
@@ -71,10 +71,14 @@ public sealed partial class UnifiedSettingsDialog
         StarryDialogChrome.WrapSurface(this, "设置", Math.Min(890, area.Width), _layout, subtle: true);
         SizeToContent = SizeToContent.Manual;
         Height = Math.Min(636, area.Height);
-        var side = new DockPanel { Margin = new Thickness(14, 18, 14, 14) };
+        bool compact = Height < 565;
+        bool narrow = Width < 780;
+        bool slim = Width < 600;
+        var side = new DockPanel { Margin = slim ? new Thickness(6, 10, 6, 6) :
+            compact ? new Thickness(10, 11, 10, 8) : new Thickness(12, 18, 12, 14) };
         var rail = new Border
         {
-            Width = Width < 780 ? 178 : 202, Background = UiTheme.LinenSidebar,
+            Width = slim ? 146 : narrow ? 172 : 206, Background = UiTheme.LinenSidebar,
             BorderBrush = UiTheme.LineBorder, BorderThickness = new Thickness(0, 0, 1, 0), Child = side,
         };
         DockPanel.SetDock(rail, Dock.Left);
@@ -82,17 +86,32 @@ public sealed partial class UnifiedSettingsDialog
         var top = new StackPanel();
         DockPanel.SetDock(top, Dock.Top);
         side.Children.Add(top);
-        var title = Label("设置", 17, true);
-        title.Margin = new Thickness(9, 0, 0, 16);
+        var title = Label("设置", 18, true);
+        title.Margin = new Thickness(11, 0, 0, compact ? 10 : 16);
         title.MouseLeftButtonDown += (_, _) => DragMove();
         top.Children.Add(title);
 
-        var field = new Grid { Margin = new Thickness(0, 0, 0, 17) };
-        _find.MinHeight = 34;
-        _find.Padding = new Thickness(9, 6, 29, 6);
+        var field = new Grid { Margin = new Thickness(0, 0, 0, compact ? 8 : 14) };
+        _find.MinHeight = compact ? 32 : 35;
+        _find.Padding = new Thickness(29, 5, 29, 5);
         _find.ToolTip = "搜索设置    Ctrl+F";
         AutomationProperties.SetName(_find, "搜索设置");
+        AutomationProperties.SetAcceleratorKey(_find, "Ctrl+F");
         field.Children.Add(_find);
+        var iconSearch = UiTheme.CreateVectorIcon("search", UiTheme.InkSecondary, 13);
+        iconSearch.HorizontalAlignment = HorizontalAlignment.Left;
+        iconSearch.Margin = new Thickness(10, 0, 0, 0);
+        iconSearch.IsHitTestVisible = false;
+        field.Children.Add(iconSearch);
+        var hint = Muted("搜索设置");
+        var shortcut = Muted("Ctrl+F");
+        shortcut.FontSize = 11;
+        shortcut.Margin = new Thickness(5,0,0,0);
+        if (slim) shortcut.Visibility = Visibility.Collapsed;
+        var empty = Pair(hint, shortcut);
+        empty.Margin = new Thickness(33,0,10,0);
+        empty.IsHitTestVisible = false;
+        field.Children.Add(empty);
         var clear = UiTheme.CreatePillButton("×", quiet: true);
         clear.Padding = new Thickness(0);
         clear.Width = clear.Height = 24;
@@ -101,6 +120,7 @@ public sealed partial class UnifiedSettingsDialog
         clear.Margin = new Thickness(0, 0, 4, 0);
         clear.Visibility = Visibility.Collapsed;
         clear.ToolTip = "清除搜索";
+        AutomationProperties.SetName(clear, "清除搜索");
         clear.Click += (_, _) => { _find.Clear(); _find.Focus(); };
         field.Children.Add(clear);
         top.Children.Add(field);
@@ -109,24 +129,30 @@ public sealed partial class UnifiedSettingsDialog
         var navScroll = new ScrollViewer { Content = links, Focusable = false,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
         side.Children.Add(navScroll);
-        foreach (var (key, icon, titleText) in Tabs)
+        foreach (var (key, _, titleText) in Tabs)
         {
-            if (key is "subscriptions" or "workspace")
+            if (key is "general" or "subscriptions" or "workspace")
             {
-                var section = Muted(key == "workspace" ? "环境" : "助手与模型");
-                section.Margin = new Thickness(10, 20, 0, 7);
+                var section = Muted(key switch { "general" => "偏好", "workspace" => "工作区与设备", _ => "助手与模型" });
+                section.FontSize = 11.5;
+                section.Margin = new Thickness(12, key == "general" ? 0 : compact ? 7 : 18, 0, compact ? 3 : 6);
                 links.Children.Add(section);
             }
             var button = UiTheme.RowButton(titleText);
-            button.Padding = new Thickness(11, 0, 6, 0);
-            button.MinHeight = 38;
+            button.Padding = new Thickness(3, 0, 6, 0);
+            button.MinHeight = Height < 467 ? 29 : compact ? 32 : 39;
             button.Margin = new Thickness(0, 1, 0, 1);
             button.Click += (_, _) => SelectPage(key);
             button.PreviewKeyDown += (_, e) =>
             {
-                if (e.Key is not (Key.Up or Key.Down)) return;
+                if (e.Key is not (Key.Up or Key.Down or Key.Home or Key.End)) return;
                 int i = Array.FindIndex(Tabs, t => t.Key == key);
-                string next = Tabs[(i + (e.Key == Key.Down ? 1 : -1) + Tabs.Length) % Tabs.Length].Key;
+                string next = e.Key switch
+                {
+                    Key.Home => Tabs[0].Key,
+                    Key.End => Tabs[^1].Key,
+                    _ => Tabs[(i + (e.Key == Key.Down ? 1 : -1) + Tabs.Length) % Tabs.Length].Key
+                };
                 _nav[next].Focus();
                 SelectPage(next);
                 e.Handled = true;
@@ -136,7 +162,9 @@ public sealed partial class UnifiedSettingsDialog
         }
 
         var main = new DockPanel();
-        var head = new DockPanel { Background = Brushes.Transparent, Margin = new Thickness(24, 14, 15, 12), MinHeight = 38 };
+        double inset = narrow ? 13 : 22;
+        _host.Margin = new Thickness(inset, 0, narrow ? 3 : 12, compact ? 6 : 12);
+        var head = new DockPanel { Background = Brushes.Transparent, Margin = new Thickness(inset + 10, compact ? 6 : 13, 14, compact ? 7 : 13), MinHeight = 35 };
         head.MouseLeftButtonDown += (_, e) => { if (e.LeftButton == MouseButtonState.Pressed) DragMove(); };
         var close = UiTheme.CreatePillButton("✕", quiet: true);
         close.Padding = new Thickness(0);
@@ -147,6 +175,10 @@ public sealed partial class UnifiedSettingsDialog
         close.Click += (_, _) => Close();
         DockPanel.SetDock(close, Dock.Right);
         head.Children.Add(close);
+        _searchHint.Margin = new Thickness(8, 0, 12, 0);
+        _searchHint.Visibility = Visibility.Collapsed;
+        DockPanel.SetDock(_searchHint, Dock.Right);
+        head.Children.Add(_searchHint);
         _heading.VerticalAlignment = VerticalAlignment.Center;
         head.Children.Add(_heading);
         DockPanel.SetDock(head, Dock.Top);
@@ -157,6 +189,7 @@ public sealed partial class UnifiedSettingsDialog
         _find.TextChanged += (_, _) =>
         {
             clear.Visibility = _find.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+            empty.Visibility = _find.Text.Length > 0 ? Visibility.Collapsed : Visibility.Visible;
             if (_find.Text.Trim().Length == 0) Display(_current);
             else Search(_find.Text.Trim());
         };
@@ -183,27 +216,8 @@ public sealed partial class UnifiedSettingsDialog
     private void Display(string key)
     {
         _results.Clear();
-        foreach (var (id, icon, name) in Tabs)
-        {
-            var b = _nav[id];
-            bool selected = key == id;
-            if (b.Content == null || !Equals(b.Tag, selected))
-            {
-                b.Tag = selected;
-                b.Background = selected ? UiTheme.CardHover : Brushes.Transparent;
-                var caption = UiTheme.CreateIconText(icon, name, selected ? UiTheme.InkPrimary : UiTheme.InkSecondary,
-                    selected ? UiTheme.InkPrimary : UiTheme.InkSecondary, 14, 13, selected ? FontWeights.SemiBold : FontWeights.Normal);
-                ((FrameworkElement)caption.Children[0]).Margin = new Thickness(0,0,10,0);
-                var dot = _pending[id] = Muted("●");
-                dot.FontSize = 8;
-                dot.Margin = new Thickness(0,0,3,0);
-                dot.ToolTip = "有未保存的修改";
-                dot.Visibility = _panes.TryGetValue(id, out var state) && state.Dirty ? Visibility.Visible : Visibility.Collapsed;
-                b.Content = Pair(caption, dot);
-                AutomationProperties.SetItemStatus(b, selected ? "当前页" : "");
-            }
-            if (selected) _heading.Text = name;
-        }
+        _searchHint.Visibility = Visibility.Collapsed;
+        HighlightNavigation(key);
         if (!_panes.TryGetValue(key, out var pane))
         {
             pane = new Pane();
@@ -223,9 +237,45 @@ public sealed partial class UnifiedSettingsDialog
         }
         if (_host.Child == pane.View) return;
         _host.Child = pane.View;
-        if (IsLoaded && SystemParameters.ClientAreaAnimation)
-            pane.View.BeginAnimation(OpacityProperty, new DoubleAnimation(.65, 1, TimeSpan.FromMilliseconds(105))
-                { FillBehavior = FillBehavior.Stop });
+        if (IsLoaded && UiMotion.Enabled)
+            UiMotion.SlideFadeIn(pane.View, fromY: 3, durationMs: 125);
+    }
+
+    private void HighlightNavigation(string? key)
+    {
+        foreach (var (id, icon, name) in Tabs)
+        {
+            var b = _nav[id];
+            bool selected = key == id;
+            if (b.Content == null || !Equals(b.Tag, selected))
+            {
+                b.Tag = selected;
+                b.Background = selected ? UiTheme.CardHover : Brushes.Transparent;
+                var caption = UiTheme.CreateIconText(icon, name, selected ? UiTheme.InkPrimary : UiTheme.InkSecondary,
+                    selected ? UiTheme.InkPrimary : UiTheme.InkSecondary, 14, 13, selected ? FontWeights.SemiBold : FontWeights.Normal);
+                ((FrameworkElement)caption.Children[0]).Margin = new Thickness(0,0,10,0);
+                var dot = _pending[id] = Muted("●");
+                dot.FontSize = 8;
+                dot.Margin = new Thickness(0,0,3,0);
+                dot.ToolTip = "有未保存的修改";
+                dot.Visibility = _panes.TryGetValue(id, out var state) && state.Dirty ? Visibility.Visible : Visibility.Collapsed;
+                var line = Pair(caption, dot);
+                var marker = new Border
+                {
+                    Background = selected ? UiTheme.InkPrimary : Brushes.Transparent,
+                    Width = 3, Height = 15, CornerRadius = new CornerRadius(2), Margin = new Thickness(0,0,7,0)
+                };
+                DockPanel.SetDock(marker, Dock.Left);
+                line.Children.Insert(0, marker);
+                b.Content = line;
+                AutomationProperties.SetItemStatus(b, selected ? "当前页" : "");
+            }
+            if (selected)
+            {
+                _heading.Text = name;
+                b.BringIntoView();
+            }
+        }
     }
 
     private void HandleKeys(object sender, KeyEventArgs e)
@@ -241,17 +291,25 @@ public sealed partial class UnifiedSettingsDialog
         }
         else if (e.Key == Key.Escape)
         {
+            // A selector owns the first Esc while its choices are open.
+            if (e.OriginalSource is ComboBox { IsDropDownOpen: true }) return;
+            if (e.IsRepeat) { e.Handled = true; return; }
             if (_find.Text.Length > 0) { _find.Clear(); _find.Focus(); }
             else Close();
         }
         else if (_find.IsKeyboardFocused && _results.Count > 0 && e.Key is Key.Down or Key.Up or Key.Enter)
         {
-            if (e.Key == Key.Enter) _results[_index].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            if (e.Key == Key.Enter)
+            {
+                if (!e.IsRepeat) _results[_index].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            }
             else
             {
                 _results[_index].Background = Brushes.Transparent;
+                AutomationProperties.SetItemStatus(_results[_index], "");
                 _index = (_index + (e.Key == Key.Down ? 1 : -1) + _results.Count) % _results.Count;
                 _results[_index].Background = UiTheme.CardHover;
+                AutomationProperties.SetItemStatus(_results[_index], "已选");
                 _results[_index].BringIntoView();
             }
         }
@@ -305,21 +363,21 @@ public sealed partial class UnifiedSettingsDialog
     private static readonly Result[] Index =
     {
         new("general","theme","外观主题","浅色 深色 白色 黑色 夜间 亮色 模式"),
-        new("general","intro","显示助手简介","侧边栏 说明 描述"),
+        new("general","intro","显示助手简介","侧边栏 侧栏 说明 描述"),
         new("general","follow","显示追问建议","快捷按钮 回复"),
         new("general","tray","关闭窗口时最小化到托盘","后台 常驻"),
-        new("general","wake","全局快捷键","唤起 alt space 热键 隐藏"),
-        new("general","boot","开机自启","自动启动 登录 windows"),
+        new("general","wake","全局快捷键","唤起 唤醒 alt space alt+space ctrl+shift+space 热键 隐藏"),
+        new("general","boot","开机自启","开机启动 自动启动 登录 windows"),
         new("chat","web","联网搜索","上网 网页 实时查找"),
-        new("chat","computer","操作本机电脑","操控 权限 键鼠 屏幕 文件 编辑"),
+        new("chat","computer","电脑操控","操作本机电脑 电脑控制 权限 键鼠 屏幕 文件 编辑"),
         new("chat","keys","键盘快捷键","ctrl ctrl+k ctrl+j ctrl+n ctrl+m ctrl+, 语音 输入 搜索 换行 新建话题 任务进度"),
         new("subscriptions","cli","本机 CLI","原生 官方 订阅 总管 同步规则 安装"),
         new("subscriptions","cli:codex","OpenAI Codex","本机 cli"),
         new("subscriptions","cli:claude_code","Claude Code","本机 cli"),
         new("subscriptions","cli:deepseek_harness","DeepSeek Harness","本机 cli dsh"),
         new("subscriptions","cli:acp","Antigravity","本机 cli agy acp"),
-        new("subscriptions","api","API 平台","模型 密钥 key 导入 服务商 接口"),
-        new("subscriptions","custom","添加自定义接口","订阅 api 扩展"),
+        new("subscriptions","api","API 平台","模型 密钥 API Key 导入 服务商 接口 平台"),
+        new("subscriptions","custom","添加自定义接口","订阅 自定义api 自定义 api 扩展 兼容接口"),
         new("bots","new","新建助手","新建 bot 角色"),
         new("bots","roles","助手配置文件","roles.json"),
         new("subagents","mode","调用方式","子智能体 策略 自动 关闭"),
@@ -335,7 +393,8 @@ public sealed partial class UnifiedSettingsDialog
         new("workspace","plugins","导入插件","迁移 MCP 技能"),
         new("workspace","automation","定时任务","监听 自动化 巡检 文件夹 routines"),
         new("cloud","remote","Bot 的电脑","远程 云电脑 桌面 连接 自动使用"),
-        new("cloud","p2p","P2P 加密群聊与 CLI 共享","p2p iroh 匹配码 端到端 加密 白名单 沙箱 gemini 朋友 群聊"),
+        new("cloud","p2p-open","打开群聊","P2P 加密群聊 朋友 好友 匹配码 配对码 PIN 加入房间 邀请"),
+        new("cloud","p2p","P2P 加密群聊与 CLI 共享","iroh 端到端 白名单 共享权限 共享本机 CLI 工具共享 沙箱 gemini 朋友"),
         new("cloud","mobile","手机与平板","接力 中转 配对 安卓 连接"),
     };
 
@@ -344,7 +403,10 @@ public sealed partial class UnifiedSettingsDialog
         foreach (var item in Index)
         {
             if (item.Id == "history" && _cb.OpenSessionImporter == null ||
-                item.Id == "plugins" && _cb.OpenPluginImporter == null) continue;
+                item.Id == "plugins" && _cb.OpenPluginImporter == null ||
+                item.Id == "p2p-open" && _cb.OpenP2pChat == null ||
+                item.Id == "web" && (_cb.GetWebSearchEnabled == null || _cb.SetWebSearchEnabled == null) ||
+                item.Id == "computer" && (_cb.GetComputerUseEnabled == null || _cb.SetComputerUseEnabled == null)) continue;
             yield return item;
         }
         foreach (var r in _roles.OfType<JsonObject>())
@@ -359,14 +421,9 @@ public sealed partial class UnifiedSettingsDialog
         _index = 0;
         _results.Clear();
         _requestedCli = null;
-        _heading.Text = "搜索结果";
-        if (_nav.TryGetValue(_current, out var selected))
-        {
-            selected.Background = Brushes.Transparent;
-            selected.Tag = null;
-        }
+        HighlightNavigation(null);
         var list = new StackPanel();
-        var terms = q.Split(' ', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        var terms = q.Split((char[]?)null, StringSplitOptions.RemoveEmptyEntries);
         foreach (var item in Entries()
             .Where(s => terms.All(t => (s.Title + " " + s.Keywords).Contains(t, StringComparison.OrdinalIgnoreCase)))
             .OrderByDescending(s => s.Title.Equals(q, StringComparison.OrdinalIgnoreCase))
@@ -374,25 +431,52 @@ public sealed partial class UnifiedSettingsDialog
             .ThenByDescending(s => s.Title.StartsWith(q, StringComparison.OrdinalIgnoreCase))
             .ThenByDescending(s => s.Title.Contains(q, StringComparison.OrdinalIgnoreCase)))
         {
-            var name = Tabs.First(t => t.Key == item.Page).Name;
+            var (_, icon, name) = Tabs.First(t => t.Key == item.Page);
             var result = UiTheme.RowButton(item.Title + " " + name);
+            result.MinHeight = 44;
+            result.Margin = new Thickness(0,1,0,1);
             var trail = Muted(name == item.Title ? "打开" : name);
-            result.Content = Pair(Label(item.Title), trail);
+            trail.Margin = new Thickness(10,0,0,0);
+            var row = Pair(Label(item.Title), trail);
+            var glyph = UiTheme.CreateVectorIcon(icon, UiTheme.InkSecondary, 14);
+            glyph.VerticalAlignment = VerticalAlignment.Center;
+            glyph.Margin = new Thickness(0,0,11,0);
+            DockPanel.SetDock(glyph, Dock.Left);
+            row.Children.Insert(0, glyph);
+            result.Content = row;
             result.Click += (_, _) =>
             {
                 _nav[item.Page].Focus();
                 SelectPage(item.Page, item.Id);
             };
-            if (_results.Count == 0) result.Background = UiTheme.CardHover;
+            if (_results.Count == 0)
+            {
+                result.Background = UiTheme.CardHover;
+                AutomationProperties.SetItemStatus(result, "已选");
+            }
             list.Children.Add(result);
             _results.Add(result);
         }
+        _heading.Text = _results.Count > 0 ? $"搜索结果 · {_results.Count}" : "搜索结果";
+        _searchHint.Visibility = _results.Count > 0 && Width >= 620 ? Visibility.Visible : Visibility.Collapsed;
         if (_results.Count == 0)
         {
-            list.Children.Add(Label("没找到相关设置", 14, true));
-            list.Children.Add(Muted("试试「托盘」「模型」或「快捷键」。"));
+            list.Margin = new Thickness(10,18,10,0);
+            list.Children.Add(Label("没找到相关设置", 15, true));
+            var tip = Muted("换个关键词试试，或从下面选择。");
+            tip.Margin = new Thickness(0,6,0,14);
+            list.Children.Add(tip);
+            var suggestions = new WrapPanel();
+            foreach (var term in new[] { "外观主题", "本机 CLI", "快捷键", "共享权限" })
+            {
+                var button = UiTheme.CreatePillButton(term);
+                button.Margin = new Thickness(0,0,8,8);
+                button.Click += (_, _) => { _find.Text = term; _find.Focus(); _find.SelectAll(); };
+                suggestions.Children.Add(button);
+            }
+            list.Children.Add(suggestions);
         }
-        _host.Child = new ScrollViewer { Content = list, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+        _host.Child = new ScrollViewer { Content = list, Focusable = false, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, Padding = new Thickness(0, 0, 12, 0) };
     }
 

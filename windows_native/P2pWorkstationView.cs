@@ -97,6 +97,11 @@ public sealed class P2pWorkstationView : Grid
     private readonly Grid _centerStage;
     private readonly Border _heroEmptyPane;
     private readonly TextBlock _heroSandboxHint;
+    private readonly TextBlock _emptyTitle;
+    private readonly TextBlock _emptyHint;
+    private readonly Button _inviteButton;
+    private readonly Button _jumpToLast;
+    private bool _compactHeader;
     private readonly ScrollViewer _messagesScroll;
     private readonly StackPanel _messagesStack;
     private readonly Border _dropOverlay;
@@ -124,6 +129,7 @@ public sealed class P2pWorkstationView : Grid
     private RoomDraft? _sending;
     private bool _sendingText;
     private bool _changingRoom;
+    private Control[] _roomActions = Array.Empty<Control>();
     private bool _roomUnconfirmed;
     private bool _awaitingFirstRoom = true;
     private string _roomId = "";
@@ -148,6 +154,8 @@ public sealed class P2pWorkstationView : Grid
         public Border Container { get; init; } = null!;
         public StackPanel BodyStack { get; init; } = null!;
         public TextBlock? StatusLabel { get; set; }
+        public string Content { get; set; } = "";
+        public string Status { get; set; } = "";
         public string Role { get; init; } = "";
     }
 
@@ -235,7 +243,7 @@ public sealed class P2pWorkstationView : Grid
         DockPanel.SetDock(rightPills, Dock.Right);
         topDock.Children.Add(rightPills);
 
-        var leftIdentity = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+        var leftIdentity = new DockPanel { VerticalAlignment = VerticalAlignment.Center };
         var sideToggleBtn = UiTheme.CreatePillButton("", quiet: true);
         sideToggleBtn.Content = UiTheme.CreateVectorIcon("panel", UiTheme.InkMuted, 14);
         sideToggleBtn.Width = 28;
@@ -270,7 +278,7 @@ public sealed class P2pWorkstationView : Grid
             Foreground = UiTheme.InkPrimary,
             TextTrimming = TextTrimming.CharacterEllipsis,
         };
-        var subRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 0, 0) };
+        var subRow = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 1, 0, 0) };
         _statusDot = new Ellipse
         {
             Width = 5.5,
@@ -281,7 +289,7 @@ public sealed class P2pWorkstationView : Grid
         };
         _statusSubText = new TextBlock
         {
-            Text = "端到端加密 · 零账号直连",
+            Text = "端到端加密",
             FontFamily = UiTheme.BodyFont,
             FontSize = 11.2,
             Foreground = UiTheme.InkMuted,
@@ -294,17 +302,35 @@ public sealed class P2pWorkstationView : Grid
         leftIdentity.Children.Add(titleCol);
         topDock.Children.Add(leftIdentity);
         _headerBorder.Child = topDock;
+        _headerBorder.SizeChanged += (_, _) =>
+        {
+            bool compact = _headerBorder.ActualWidth < 526;
+            if (compact == _compactHeader) return;
+            _compactHeader = compact;
+            roomAvatar.Visibility = compact ? Visibility.Collapsed : Visibility.Visible;
+            _sandboxBtn.Content = compact
+                ? UiTheme.CreateVectorIcon("shield", UiTheme.InkSecondary, 14)
+                : UiTheme.CreateIconText("shield", "沙箱与共享", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
+            _sandboxBtn.ToolTip = "沙箱与共享 · 管理好友可用的本机 AI";
+        };
         Grid.SetRow(_headerBorder, 0);
         leftGrid.Children.Add(_headerBorder);
 
         // ==================== 2. 人工放行条 + 百兆文件传输进度条 ====================
         var bannersStack = new StackPanel { MaxWidth = 780, HorizontalAlignment = HorizontalAlignment.Stretch, Margin = new Thickness(20, 0, 20, 0) };
         _approvalHost = new StackPanel();
-        bannersStack.Children.Add(_approvalHost);
+        bannersStack.Children.Add(new ScrollViewer
+        {
+            Content = _approvalHost,
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+            VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            MaxHeight = 118,
+        });
 
         _progressLabel = new TextBlock
         {
             Text = "",
+            TextTrimming = TextTrimming.CharacterEllipsis,
             FontSize = 11.4,
             Foreground = UiTheme.InkSecondary,
             Margin = new Thickness(0, 0, 0, 5),
@@ -366,18 +392,18 @@ public sealed class P2pWorkstationView : Grid
             Child = UiTheme.CreateVectorIcon("lock", UiTheme.InkPrimary, 24),
         };
         heroStack.Children.Add(heroEmblem);
-        heroStack.Children.Add(new TextBlock
+        heroStack.Children.Add(_emptyTitle = new TextBlock
         {
-            Text = "P2P 加密群聊",
+            Text = "和好友开个群聊",
             FontFamily = UiTheme.BodyFont,
-            FontSize = 24,
+            FontSize = 21,
             FontWeight = FontWeights.Bold,
             Foreground = UiTheme.InkPrimary,
             HorizontalAlignment = HorizontalAlignment.Center,
         });
-        heroStack.Children.Add(new TextBlock
+        heroStack.Children.Add(_emptyHint = new TextBlock
         {
-            Text = "零账号直连 · 端到端加密 · 双向互传原图、视频与共享本地 AI",
+            Text = "创建房间邀请好友，或用对方发来的匹配码加入。",
             FontFamily = UiTheme.BodyFont,
             FontSize = 13,
             Foreground = UiTheme.InkMuted,
@@ -388,7 +414,9 @@ public sealed class P2pWorkstationView : Grid
         });
         _heroSandboxHint = new TextBlock
         {
-            Text = "正在检测本机沙箱与 Iroh 节点…",
+            Text = "正在连接…",
+            TextAlignment = TextAlignment.Center,
+            TextWrapping = TextWrapping.Wrap,
             FontSize = 11.4,
             Foreground = UiTheme.InkSecondary,
             HorizontalAlignment = HorizontalAlignment.Center,
@@ -397,17 +425,18 @@ public sealed class P2pWorkstationView : Grid
         heroStack.Children.Add(_heroSandboxHint);
 
         var heroBtns = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Center };
-        var heroCreateBtn = UiTheme.CreatePillButton("", primary: true);
-        heroCreateBtn.Content = UiTheme.CreateIconText("link", "创建房间并生成匹配码", UiTheme.PrimaryBtnFg, UiTheme.PrimaryBtnFg, 12.5, 12.2, FontWeights.SemiBold);
+        var heroCreateBtn = _inviteButton = UiTheme.CreatePillButton("", primary: true);
+        heroCreateBtn.Content = UiTheme.CreateIconText("link", "创建房间", UiTheme.PrimaryBtnFg, UiTheme.PrimaryBtnFg, 12.5, 12.2, FontWeights.SemiBold);
         heroCreateBtn.Padding = new Thickness(15, 7.5, 15, 7.5);
         heroCreateBtn.Margin = new Thickness(4);
         heroCreateBtn.Click += async (_, _) =>
         {
-            await CreateTicketAsync(resetRoom: false, openPopover: true);
+            if (!string.IsNullOrEmpty(_currentTicket)) OpenPairingPopover();
+            else await CreateTicketAsync(resetRoom: false, openPopover: true);
         };
 
         var heroJoinBtn = UiTheme.CreatePillButton("");
-        heroJoinBtn.Content = UiTheme.CreateIconText("key", "输入匹配码与 PIN 加入", UiTheme.InkPrimary, UiTheme.InkPrimary, 12.5, 12.2);
+        heroJoinBtn.Content = UiTheme.CreateIconText("key", "加入房间", UiTheme.InkPrimary, UiTheme.InkPrimary, 12.5, 12.2);
         heroJoinBtn.Padding = new Thickness(14, 7.5, 14, 7.5);
         heroJoinBtn.Margin = new Thickness(4);
         heroJoinBtn.Click += (_, _) => OpenPairingPopover(focusJoin: true);
@@ -423,7 +452,16 @@ public sealed class P2pWorkstationView : Grid
         heroBtns.Children.Add(heroMediaBtn);
         heroStack.Children.Add(heroBtns);
 
-        _heroEmptyPane = new Border { Child = heroStack };
+        _heroEmptyPane = new Border
+        {
+            Child = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                VerticalContentAlignment = VerticalAlignment.Center,
+                Content = heroStack,
+            },
+        };
         _centerStage.Children.Add(_heroEmptyPane);
 
         // 3b. 无框居中消息流（MaxWidth 760，零外边框）
@@ -442,13 +480,25 @@ public sealed class P2pWorkstationView : Grid
         };
         UiMotion.AttachSmoothScroll(_messagesScroll);
         _centerStage.Children.Add(_messagesScroll);
+        _jumpToLast = UiTheme.CreatePillButton("回到最新 ↓");
+        _jumpToLast.HorizontalAlignment = HorizontalAlignment.Center;
+        _jumpToLast.VerticalAlignment = VerticalAlignment.Bottom;
+        _jumpToLast.Margin = new Thickness(0, 0, 0, 8);
+        _jumpToLast.Visibility = Visibility.Collapsed;
+        _jumpToLast.Click += (_, _) => _messagesScroll.ScrollToEnd();
+        _messagesScroll.ScrollChanged += (_, e) =>
+        {
+            if (e.OriginalSource == _messagesScroll)
+                _jumpToLast.Visibility = _messagesScroll.IsVisible && !AtLatestMessage ? Visibility.Visible : Visibility.Collapsed;
+        };
+        _centerStage.Children.Add(_jumpToLast);
 
         // 3c. 拖放文件悬浮提示层
         var dropInner = new StackPanel { HorizontalAlignment = HorizontalAlignment.Center, VerticalAlignment = VerticalAlignment.Center };
         dropInner.Children.Add(UiTheme.CreateVectorIcon("image", UiTheme.InkPrimary, 28));
         dropInner.Children.Add(new TextBlock
         {
-            Text = "松开即可发送图片、视频或文件（端到端加密 · 单文件最高 100 MB）",
+            Text = "松开添加到草稿，确认后再发送",
             FontSize = 13.4,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -523,9 +573,10 @@ public sealed class P2pWorkstationView : Grid
         };
         _msgPlaceholder = new TextBlock
         {
-            Text = "发消息、拖入图片/视频，或输入 @ 呼唤群内 AI…",
+            Text = "发消息，拖入文件或 @ AI",
             FontFamily = UiTheme.BodyFont,
             FontSize = 13.8,
+            TextTrimming = TextTrimming.CharacterEllipsis,
             Foreground = UiTheme.InkMuted,
             IsHitTestVisible = false,
             Margin = new Thickness(3, 2, 0, 0),
@@ -594,7 +645,7 @@ public sealed class P2pWorkstationView : Grid
         _attachBtn.Height = 30;
         _attachBtn.Padding = new Thickness(0);
         _attachBtn.Margin = new Thickness(0, 0, 4, 0);
-        _attachBtn.ToolTip = "发送图片、视频或文件（支持 Ctrl+V 贴图或直接拖入，最高 100 MB）";
+        _attachBtn.ToolTip = "添加图片、视频或文件（可拖入或按 Ctrl+V 粘贴）";
         _attachBtn.Click += (_, _) => PickMediaFiles();
 
         _mentionBtn = UiTheme.CreatePillButton("", quiet: true);
@@ -605,7 +656,7 @@ public sealed class P2pWorkstationView : Grid
 
         _humanOnlyBtn = UiTheme.CreatePillButton("", quiet: true);
         _humanOnlyBtn.Padding = new Thickness(9, 4.5, 9, 4.5);
-        _humanOnlyBtn.ToolTip = "开启后本条消息与媒体仅在人类成员之间同步，绝不发给 AI 上下文";
+        _humanOnlyBtn.ToolTip = "开启后，消息和附件只发给群成员，不加入 AI 上下文";
         _humanOnlyBtn.Click += (_, _) =>
         {
             _draft.HumanOnly = !_draft.HumanOnly;
@@ -741,8 +792,30 @@ public sealed class P2pWorkstationView : Grid
         Drop += OnStageDrop;
 
         _pinTimer = new DispatcherTimer { Interval = TimeSpan.FromSeconds(1) };
-        _pinTimer.Tick += (_, _) => UpdatePinCountdown();
-        _pinTimer.Start();
+        _pinTimer.Tick += (_, _) => SyncPinCountdown();
+        _pairPopup.Opened += (_, _) => SyncPinCountdown();
+        _pairPopup.Closed += (_, _) => _pinTimer.Stop();
+        foreach (var popup in new[] { _pairPopup, _sandboxPopup, _mentionPopup })
+        {
+            popup.Child.PreviewKeyDown += (_, e) =>
+            {
+                if (e.Key != Key.Escape || Keyboard.FocusedElement is ComboBox { IsDropDownOpen: true }) return;
+                e.Handled = true;
+                popup.IsOpen = false;
+                if (_isActive) _msgInput.Focus();
+            };
+        }
+        PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape) return;
+            if (_mentionPopup.IsOpen) _mentionPopup.IsOpen = false;
+            else if (_sandboxPopup.IsOpen) _sandboxPopup.IsOpen = false;
+            else if (_pairPopup.IsOpen) _pairPopup.IsOpen = false;
+            else if (_rightDrawerOpen) ToggleRightDrawer(false);
+            else return;
+            e.Handled = true;
+            if (_isActive) _msgInput.Focus();
+        };
 
         UiTheme.ThemeChanged += OnThemeChanged;
         Unloaded += (_, _) =>
@@ -765,7 +838,8 @@ public sealed class P2pWorkstationView : Grid
         {
             await RefreshStatusAsync(refreshDocker: false);
         }
-        _msgInput.Focus();
+        if (_isActive && IsVisible && !_pairPopup.IsOpen && !_sandboxPopup.IsOpen && !IsKeyboardFocusWithin)
+            _msgInput.Focus();
     }
 
     public void Deactivate()
@@ -821,7 +895,13 @@ public sealed class P2pWorkstationView : Grid
                 Opacity = UiTheme.IsLightTheme ? 0.12 : 0.42,
                 Color = Colors.Black,
             },
-            Child = child,
+            Child = new ScrollViewer
+            {
+                VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+                HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled,
+                MaxHeight = Math.Clamp(SystemParameters.WorkArea.Height - 135, 220, 580),
+                Content = child,
+            },
         };
     }
 
@@ -831,7 +911,7 @@ public sealed class P2pWorkstationView : Grid
         var stack = new StackPanel();
         stack.Children.Add(new TextBlock
         {
-            Text = "双因子配对与加密房间",
+            Text = "邀请好友",
             FontSize = 13.6,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -839,7 +919,7 @@ public sealed class P2pWorkstationView : Grid
         });
         stack.Children.Add(new TextBlock
         {
-            Text = "将「匹配码」与「6 位一次性 PIN」分开发给好友，握手后需您手动放行。",
+            Text = "请分开发送匹配码和 6 位 PIN。好友加入前，需要你确认。",
             FontSize = 11.2,
             Foreground = UiTheme.InkMuted,
             TextWrapping = TextWrapping.Wrap,
@@ -930,6 +1010,18 @@ public sealed class P2pWorkstationView : Grid
         joinRow.Children.Add(joinBtn);
 
         var joinPin = UiTheme.CreateInputBox("6 位 PIN（已信任设备可留空）");
+        joinTicket.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
+            e.Handled = true;
+            if (!e.IsRepeat) joinPin.Focus();
+        };
+        joinPin.PreviewKeyDown += async (_, e) =>
+        {
+            if (e.Key != Key.Enter || Keyboard.Modifiers != ModifierKeys.None) return;
+            e.Handled = true;
+            if (!e.IsRepeat) await JoinRoomAsync();
+        };
         joinRow.Children.Add(joinPin);
         stack.Children.Add(joinRow);
 
@@ -964,9 +1056,18 @@ public sealed class P2pWorkstationView : Grid
         clearBtn.FontSize = 11.2;
         clearBtn.Click += async (_, _) =>
         {
-            await _engine.PostAsync("/api/p2p/clear", new JsonObject());
-            ClearMessagesUi();
-            _pairPopup.IsOpen = false;
+            if (_changingRoom || _sending != null) return;
+            long room = _roomRevision;
+            clearBtn.IsEnabled = false;
+            try
+            {
+                await _engine.PostAsync("/api/p2p/clear", new JsonObject());
+                if (room != _roomRevision) return;
+                ClearMessagesUi();
+                _pairPopup.IsOpen = false;
+            }
+            catch (Exception ex) { ShowPairFeedback(ex.Message, isError: true); }
+            finally { clearBtn.IsEnabled = true; }
         };
         var leaveBtn = UiTheme.CreatePillButton("离开房间", danger: true);
         leaveBtn.Padding = new Thickness(9, 4, 9, 4);
@@ -1000,6 +1101,7 @@ public sealed class P2pWorkstationView : Grid
             StaysOpen = false,
             Child = card,
         };
+        _roomActions = new Control[] { createCopyBtn, newRoomBtn, refreshPinBtn, leaveBtn, joinBtn, clearBtn, joinTicket, joinPin };
         return (pop, card, pinDigits, pinCountdown, ticketPreview, joinTicket, joinPin, nickInput, feedback);
     }
 
@@ -1009,7 +1111,7 @@ public sealed class P2pWorkstationView : Grid
         var stack = new StackPanel();
         stack.Children.Add(new TextBlock
         {
-            Text = "远端沙箱与 AI 共享白名单",
+            Text = "沙箱与共享",
             FontSize = 13.6,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkPrimary,
@@ -1066,7 +1168,13 @@ public sealed class P2pWorkstationView : Grid
             Child = sbxInner,
         });
 
-        stack.Children.Add(BuildSectionLabel("允许好友远端调用的本机 CLI（默认全关）"));
+        stack.Children.Add(BuildSectionLabel("允许好友调用的本机 AI（默认关闭）"));
+        stack.Children.Add(new TextBlock
+        {
+            Text = "只向可信成员开放。Docker 模式可能读写该工具的登录目录，建议使用独立账号。",
+            FontSize = 11.4, Foreground = UiTheme.InkSecondary,
+            TextWrapping = TextWrapping.Wrap, Margin = new Thickness(0, 4, 0, 2),
+        });
         var cliStack = new StackPanel { Margin = new Thickness(0, 6, 0, 10) };
         stack.Children.Add(cliStack);
 
@@ -1141,9 +1249,13 @@ public sealed class P2pWorkstationView : Grid
 
     private void ToggleRightDrawer(bool? force = null)
     {
-        _rightDrawerOpen = force ?? !_rightDrawerOpen;
+        bool next = force ?? !_rightDrawerOpen;
+        if (_rightDrawerOpen == next) return;
+        _rightDrawerOpen = next;
         _rightDrawerBorder.Visibility = _rightDrawerOpen ? Visibility.Visible : Visibility.Collapsed;
         ArrangeDrawer();
+        _membersBtn.Background = next ? UiTheme.CardHover : Brushes.Transparent;
+        if (next && UiMotion.Enabled) UiMotion.SlideFadeIn(_rightDrawerBorder, 0, 9, 145);
     }
 
     private void ArrangeDrawer()
@@ -1277,7 +1389,10 @@ public sealed class P2pWorkstationView : Grid
         }
         catch (Exception ex)
         {
-            _statusSubText.Text = "P2P 引擎未就绪：" + ex.Message;
+            _statusSubText.Text = "连接暂不可用";
+            _statusSubText.ToolTip = ex.Message;
+            _heroSandboxHint.Text = "连接暂不可用，请稍后重试";
+            _heroSandboxHint.Visibility = Visibility.Visible;
         }
     }
 
@@ -1287,6 +1402,7 @@ public sealed class P2pWorkstationView : Grid
         _selfNodeId = st["node_id"]?.GetValue<string>() ?? "";
         string roomName = st["room_name"]?.GetValue<string>() ?? "P2P 加密群聊";
         _roomTitleText.Text = string.IsNullOrWhiteSpace(roomName) ? "P2P 加密群聊" : roomName;
+        _roomTitleText.ToolTip = _roomTitleText.Text;
         _selfFingerprintText.Text = st["fingerprint"]?.GetValue<string>() ?? "尚未启动";
 
         _currentTicket = st["current_ticket"]?.GetValue<string>() ?? "";
@@ -1300,7 +1416,7 @@ public sealed class P2pWorkstationView : Grid
         _pinDigitsText.Text = pin.Length == 6
             ? $"{pin[0]} {pin[1]} {pin[2]}   {pin[3]} {pin[4]} {pin[5]}"
             : "— — —  — — —";
-        UpdatePinCountdown();
+        SyncPinCountdown();
 
         if (st["config"] is JsonObject cfg)
         {
@@ -1327,14 +1443,11 @@ public sealed class P2pWorkstationView : Grid
             string dockerVer = sbx["docker_version"]?.GetValue<string>() ?? "";
             _sbxDot.Fill = isDocker ? UiTheme.Emerald : UiTheme.AmberText;
             _sbxModeTitle.Text = isDocker
-                ? $"模式 A · Docker 完整沙箱已启用 ({dockerVer})"
-                : "模式 B · 轻量只读沙箱（自动降级）";
+                ? $"Docker 沙箱已启用 ({dockerVer})"
+                : "轻量沙箱";
             _sbxModeDesc.Text = isDocker
-                ? "远端 AI 在一次性隔离容器运行，产出文件将自动分块回传至群聊。"
-                : (string.IsNullOrWhiteSpace(reason) ? "未检测到运行中的 Docker 或沙箱镜像，远端 AI 已强制锁定只读目录与极简环境变量。" : reason);
-            _heroSandboxHint.Text = isDocker
-                ? "● 模式 A：Docker 完整容器沙箱已就绪 · 支持最高 100 MB 原图与视频直传"
-                : "● 模式 B：轻量只读沙箱保护中 · 支持最高 100 MB 原图与视频直传";
+                ? "远端任务在临时容器中运行，生成的文件会发到群里。"
+                : (string.IsNullOrWhiteSpace(reason) ? "未检测到可用的 Docker 镜像，使用轻量模式。" : reason);
         }
 
         if (st["clis"] is JsonArray clis) RenderCliWhitelist(clis);
@@ -1364,18 +1477,27 @@ public sealed class P2pWorkstationView : Grid
 
     private void UpdateHeaderSummary()
     {
-        bool hasRoom = !string.IsNullOrEmpty(_currentTicket) || _onlinePeerCount > 1;
+        bool hasRoom = _roomId.Length > 0 || !string.IsNullOrEmpty(_currentTicket) || _onlinePeerCount > 1;
         string sbxTag = _activeSandboxMode == "docker" ? "Docker 沙箱" : "轻量沙箱";
         _statusDot.Fill = _onlinePeerCount > 1 ? UiTheme.Emerald : (hasRoom ? UiTheme.InkPrimary : UiTheme.InkMuted);
         _statusSubText.Text = _onlinePeerCount > 1
-            ? $"{_onlinePeerCount} 人在线 · E2EE 直连 · {sbxTag}"
-            : (hasRoom ? $"房间已就绪 · 等待好友加入 · {sbxTag}" : $"零账号端到端加密 · {sbxTag}");
+            ? $"{_onlinePeerCount} 人在线 · 端到端加密"
+            : (hasRoom ? "等待好友加入" : "端到端加密");
+        _statusSubText.ToolTip = $"{_statusSubText.Text} · {sbxTag}";
+        _emptyTitle.Text = !hasRoom ? "和好友开个群聊" : _onlinePeerCount > 1 ? "发条消息吧" : "邀请好友加入";
+        _emptyHint.Text = !hasRoom ? "创建房间邀请好友，或用对方发来的匹配码加入。"
+            : _onlinePeerCount > 1 ? PromptHint() : "把匹配码和一次性 PIN 分开发给好友，再确认加入请求。";
+        _heroSandboxHint.Visibility = Visibility.Collapsed;
+        _inviteButton.Content = UiTheme.CreateIconText("link", hasRoom ? "邀请好友" : "创建房间",
+            UiTheme.PrimaryBtnFg, UiTheme.PrimaryBtnFg, 12.5, 12.2, FontWeights.SemiBold);
         _membersBtn.Content = UiTheme.CreateIconText("users", _onlinePeerCount > 1 ? $"成员 ({_onlinePeerCount})" : "成员", UiTheme.InkMuted, UiTheme.InkMuted, 12.2, 11.6);
         ConnectionSummaryChanged?.Invoke(hasRoom, _onlinePeerCount, sbxTag);
     }
 
-    private void UpdatePinCountdown()
+    private void SyncPinCountdown()
     {
+        _pinTimer.IsEnabled = _pairPopup.IsOpen && !_pinUsed &&
+            _pinExpiresAtMs > DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
         if (_pinExpiresAtMs <= 0)
         {
             _pinCountdownText.Text = "未签发";
@@ -1387,7 +1509,7 @@ public sealed class P2pWorkstationView : Grid
             _pinCountdownText.Foreground = UiTheme.InkMuted;
             return;
         }
-        long remSec = (_pinExpiresAtMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds()) / 1000;
+        long remSec = (_pinExpiresAtMs - DateTimeOffset.UtcNow.ToUnixTimeMilliseconds() + 999) / 1000;
         if (remSec <= 0)
         {
             _pinCountdownText.Text = "已过期";
@@ -1612,37 +1734,47 @@ public sealed class P2pWorkstationView : Grid
             var allowBtn = UiTheme.CreatePillButton("允许并信任", primary: true);
             allowBtn.Padding = new Thickness(11, 4.5, 11, 4.5);
             allowBtn.FontSize = 11.4;
-            allowBtn.Click += async (_, _) => await DecideApprovalAsync(aid, true);
+            allowBtn.Click += async (_, _) => await RespondAsync(true);
 
             var denyBtn = UiTheme.CreatePillButton("拒绝", danger: true);
             denyBtn.Padding = new Thickness(9, 4.5, 9, 4.5);
             denyBtn.FontSize = 11.4;
             denyBtn.Margin = new Thickness(6, 0, 0, 0);
-            denyBtn.Click += async (_, _) => await DecideApprovalAsync(aid, false);
+            denyBtn.Click += async (_, _) => await RespondAsync(false);
+            async Task RespondAsync(bool allow)
+            {
+                if (!btns.IsEnabled) return;
+                btns.IsEnabled = false;
+                try { await DecideApprovalAsync(aid, allow); }
+                finally { btns.IsEnabled = true; }
+            }
 
             btns.Children.Add(allowBtn);
             btns.Children.Add(denyBtn);
             DockPanel.SetDock(btns, Dock.Right);
             dock.Children.Add(btns);
 
-            var left = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            left.Children.Add(UiTheme.CreateVectorIcon("shield", UiTheme.Emerald, 15));
-            left.Children.Add(new TextBlock
+            var left = new DockPanel { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 10, 0) };
+            left.Children.Add(UiTheme.CreateVectorIcon("shield", UiTheme.InkSecondary, 15));
+            var details = new StackPanel { Margin = new Thickness(8, 0, 0, 0) };
+            details.Children.Add(new TextBlock
             {
-                Text = $"新设备已通过 6 位 PIN 验证：「{nick}」 · 指纹 {fp}",
-                FontSize = 12,
-                FontWeight = FontWeights.Medium,
-                Foreground = UiTheme.InkPrimary,
-                Margin = new Thickness(8, 0, 10, 0),
+                Text = $"申请加入 · {nick}", ToolTip = nick,
+                FontSize = 12, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary,
                 TextTrimming = TextTrimming.CharacterEllipsis,
             });
+            details.Children.Add(new TextBlock
+            {
+                Text = $"核对指纹  {fp}", FontSize = 11.5,
+                Foreground = UiTheme.InkSecondary, TextWrapping = TextWrapping.Wrap,
+                Margin = new Thickness(0, 2, 0, 0),
+            });
+            left.Children.Add(details);
             dock.Children.Add(left);
 
             _approvalHost.Children.Add(new Border
             {
                 Background = UiTheme.CardSoft,
-                BorderBrush = UiTheme.Emerald,
-                BorderThickness = new Thickness(1),
                 CornerRadius = new CornerRadius(12),
                 Padding = new Thickness(12, 8, 10, 8),
                 Margin = new Thickness(0, 2, 0, 6),
@@ -1714,7 +1846,7 @@ public sealed class P2pWorkstationView : Grid
             throw new InvalidOperationException("请等当前发送或房间切换完成后再操作。");
         _awaitingFirstRoom = _roomId.Length == 0 && path != "/api/p2p/join" && path != "/api/p2p/leave";
         _changingRoom = true;
-        UpdateSendEnabled();
+        RefreshSendingState();
         try
         {
             var response = await _engine.PostAsync(path, body);
@@ -1732,7 +1864,7 @@ public sealed class P2pWorkstationView : Grid
         finally
         {
             _changingRoom = false;
-            UpdateSendEnabled();
+            RefreshSendingState();
         }
     }
 
@@ -1742,12 +1874,16 @@ public sealed class P2pWorkstationView : Grid
         {
             var res = await PostRoomChangeAsync("/api/p2p/ticket", new JsonObject { ["reset_room"] = resetRoom });
             string tk = res["ticket"]?.GetValue<string>() ?? "";
-            string pin = res["pin"]?.GetValue<string>() ?? "";
+            bool copied = false;
             if (!string.IsNullOrEmpty(tk))
-                Clipboard.SetText(tk);
+            {
+                try { Clipboard.SetText(tk); copied = true; }
+                catch (System.Runtime.InteropServices.ExternalException) { }
+            }
             await RefreshStatusAsync(refreshDocker: false);
-            if (openPopover) OpenPairingPopover(focusJoin: false);
-            _notify($"已生成并复制匹配码！请将 6 位一次性 PIN（{pin}）通过其他渠道发给好友。", "success");
+            if (openPopover && _isActive) OpenPairingPopover(focusJoin: false);
+            _notify(copied ? "已复制匹配码。请单独发送配对面板中的 PIN。" : "未能复制匹配码，请在配对面板重试。",
+                copied ? "success" : "warning");
         }
         catch (Exception ex)
         {
@@ -1771,14 +1907,22 @@ public sealed class P2pWorkstationView : Grid
 
     private async Task JoinRoomAsync()
     {
+        if (_changingRoom || _sending != null) return;
         string tk = _joinTicketInput.Text.Trim();
         string pin = _joinPinInput.Text.Trim();
         if (string.IsNullOrEmpty(tk))
         {
+            _joinTicketInput.Focus();
             ShowPairFeedback("请先粘贴好友发来的匹配码。", isError: true);
             return;
         }
-        ShowPairFeedback("正在通过 Iroh QUIC 建立加密直连并等待房主放行…", isError: false);
+        if (pin.Length > 0 && (pin.Length != 6 || !pin.All(char.IsAsciiDigit)))
+        {
+            ShowPairFeedback("请输入 6 位数字。已信任的设备可留空。", isError: true);
+            _joinPinInput.Focus();
+            return;
+        }
+        ShowPairFeedback("正在连接，等待房主确认…", isError: false);
         try
         {
             await PostRoomChangeAsync("/api/p2p/join", new JsonObject
@@ -1791,7 +1935,8 @@ public sealed class P2pWorkstationView : Grid
             ShowPairFeedback("", isError: false);
             _pairPopup.IsOpen = false;
             await RefreshStatusAsync(refreshDocker: false);
-            _notify("已安全加入 P2P 加密群聊！", "success");
+            _notify("已加入房间", "success");
+            if (_isActive && IsVisible && !_sandboxPopup.IsOpen) _msgInput.Focus();
         }
         catch (Exception ex)
         {
@@ -2058,8 +2203,16 @@ public sealed class P2pWorkstationView : Grid
         _mentionBtn.IsEnabled = !_msgInput.IsReadOnly;
         _humanOnlyBtn.IsEnabled = _stagedBar.IsEnabled = !pending;
         _sendBtn.ToolTip = pending ? "正在发送…" : "发送消息与媒体（Enter，Shift+Enter 换行）";
+        _sendBtn.Content = pending ? "…" : UiTheme.CreateVectorIcon("send", UiTheme.PrimaryBtnFg, 14);
+        bool allowChange = !_changingRoom && _sending == null;
+        foreach (var control in _roomActions) control.IsEnabled = allowChange;
+        _inviteButton.IsEnabled = allowChange;
         UpdateSendEnabled();
     }
+
+    private string PromptHint() => _draft.HumanOnly
+        ? "已开启仅人类可见，消息不会加入 AI 上下文。"
+        : "拖入文件就能分享，也可以 @ 群里的 AI。";
 
     private void RefreshHumanOnlyVisual()
     {
@@ -2072,6 +2225,8 @@ public sealed class P2pWorkstationView : Grid
             12,
             11.4,
             humanOnly ? FontWeights.SemiBold : FontWeights.Normal);
+        if (_onlinePeerCount > 1) _emptyHint.Text = PromptHint();
+        _msgPlaceholder.Text = humanOnly ? "仅发给群成员，不加入 AI 上下文" : "发消息，拖入文件或 @ AI";
         _humanOnlyBtn.Background = humanOnly ? UiTheme.CardHover : Brushes.Transparent;
         _humanOnlyBtn.BorderBrush = humanOnly ? UiTheme.LineBorder : Brushes.Transparent;
     }
@@ -2081,7 +2236,8 @@ public sealed class P2pWorkstationView : Grid
         _mentionList.Children.Clear();
         _mentionList.Children.Add(new TextBlock
         {
-            Text = "选择要呼唤的群内 AI",
+            Text = _draft.HumanOnly ? "仅人类可见时，@ 不会唤起 AI" : "选择群内 AI",
+            TextWrapping = TextWrapping.Wrap,
             FontSize = 11.2,
             FontWeight = FontWeights.SemiBold,
             Foreground = UiTheme.InkMuted,
@@ -2229,17 +2385,20 @@ public sealed class P2pWorkstationView : Grid
             return;
         }
         _progressStrip.Visibility = Visibility.Visible;
-        _progressLabel.Text = $"{dir} · {fname} ({pct}%)";
+        _progressLabel.Text = $"{dir} {pct}% · {fname}";
         double trackW = Math.Max(200, _progressStrip.ActualWidth - 28);
         _progressFill.Width = trackW * (pct / 100.0);
     }
 
     // ==================== 居中极简消息流渲染（图文/视频内联 + 代码预览） ====================
+    private bool AtLatestMessage => _messagesScroll.ScrollableHeight - _messagesScroll.VerticalOffset < 64;
+
     private void ClearMessagesUi()
     {
         _messageRevision++;
         _messagesStack.Children.Clear();
         _msgHandles.Clear();
+        _jumpToLast.Visibility = Visibility.Collapsed;
         UpdateEmptyState();
     }
 
@@ -2397,25 +2556,36 @@ public sealed class P2pWorkstationView : Grid
             BodyStack = bodyStack,
             StatusLabel = statusTb,
             Role = role,
+            Content = content,
+            Status = status,
         };
 
         UpdateEmptyState();
-        if (scrollToEnd)
+        if (scrollToEnd && (isSelf || AtLatestMessage))
+        {
             _messagesScroll.ScrollToEnd();
+            if (IsVisible && UiMotion.Enabled) UiMotion.SlideFadeIn(rowContainer, 4, 0, 120);
+        }
     }
 
     private void UpdateStreamingMessage(string messageId, string fullContent, string status)
     {
         if (!_msgHandles.TryGetValue(messageId, out var h)) return;
+        if (h.Content == fullContent && h.Status == status) return;
         _messageRevision++;
-        h.BodyStack.Children.Clear();
-        RenderRichMarkdownInto(h.BodyStack, fullContent);
+        if (h.Content != fullContent || fullContent.Length == 0)
+        {
+            h.BodyStack.Children.Clear();
+            RenderRichMarkdownInto(h.BodyStack, fullContent);
+        }
+        h.Content = fullContent;
+        h.Status = status;
         if (h.StatusLabel != null)
         {
             h.StatusLabel.Text = status == "streaming" ? " · 正在输出…" : status == "error" ? " · 执行受阻" : "";
             h.StatusLabel.Foreground = status == "error" ? UiTheme.DangerText : UiTheme.InkMuted;
         }
-        if (_messagesScroll.ScrollableHeight - _messagesScroll.VerticalOffset < 120)
+        if (AtLatestMessage)
             _messagesScroll.ScrollToEnd();
     }
 

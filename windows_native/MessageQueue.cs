@@ -185,7 +185,6 @@ public sealed partial class MainWindow
             {
                 if (key == CurrentConvKey())
                 {
-                    _starfield.TriggerWarp(explicitSend ? 1.05 : .85);
                     await AttachNewlyStartedRunAsync(runId, preserveReadingPosition: !explicitSend);
                 }
                 else await RefreshSidebarAsync();

@@ -157,6 +157,7 @@ internal sealed class OfflineDesktopChecks : HttpMessageHandler
             }
             foreach (var name in new[] { "lost receipt", "server error", "rejection", "permission revoked",
                          "queue collision", "slow upload", "stale switch", "group approval",
+                         "quick prompts", "layout", "pending navigation", "motion", "harness hints", "composer permissions",
                          "voice interrupt", "voice stale", "voice hangup" })
             {
                 try
@@ -211,6 +212,109 @@ public sealed partial class MainWindow
         string room = voice ? Private : Group;
         Expect(await TryOpenConversationAsync(room), "initial room");
         _promptInput.Text = "待发草稿";
+        if (test == "composer permissions")
+        {
+            Expect(!_webSearchEnabled && !_computerUseEnabled, "permissions start disabled");
+            string hint = _promptPlaceholder.Text;
+            foreach (bool web in new[] { true, false })
+            foreach (bool computer in new[] { true, false })
+            {
+                _webSearchEnabled = web;
+                _computerUseEnabled = computer;
+                UpdateScopeUi();
+                Expect(_activeCapsRow.Visibility == Visibility.Collapsed && _activeCapsRow.Children.Count == 0,
+                    "no permission chips or blank line");
+                Expect(_promptPlaceholder.Text == hint && _promptInput.Text == "待发草稿", "stable composer");
+                Expect(_webSearchEnabled == web && _computerUseEnabled == computer, "permissions unchanged");
+            }
+            _webSearchEnabled = _computerUseEnabled = true;
+            await OpenConversationAsync(Private);
+            Expect(_activeCapsRow.Visibility == Visibility.Collapsed && _webSearchEnabled && _computerUseEnabled,
+                "permissions survive navigation without chips");
+            ActiveMode = "fanout";
+            UpdateScopeUi();
+            Expect(_activeCapsRow.Visibility == Visibility.Visible && _activeCapsRow.Children.Count == 1,
+                "retain the collaboration mode control");
+            Expect(server.Posts.Count == 0, "never submit on permission change");
+            return;
+        }
+        if (test == "harness hints")
+        {
+            Expect(HarnessHistoryHint("DeepSeek Harness 需要登录，请先在官方客户端登录，再重试本轮。")?.Contains("误判") == true,
+                "explain legacy sign-in failure");
+            Expect(HarnessHistoryHint("当前 DeepSeek Harness 入口不支持指定工作区。")?.Contains("工作区") == true,
+                "explain legacy workspace failure");
+            Expect(HarnessHistoryHint("DeepSeek Harness 本地服务返回 HTTP 401。")?.Contains("服务") == true,
+                "separate local service authorization");
+            Expect(HarnessHistoryHint("DeepSeek Harness 未能使用已保存的账号授权。") == null, "avoid stale hints");
+            return;
+        }
+        if (test == "quick prompts")
+        {
+            FillHeroQuickPrompt("审查：");
+            FillHeroQuickPrompt("调研：");
+            Expect(_promptInput.Text == "调研：待发草稿", "replace prefix only");
+            _promptInput.Undo();
+            Expect(_promptInput.Text == "审查：待发草稿", "undo prompt");
+            await OpenConversationAsync(Private);
+            _promptInput.Text = "另一条";
+            FillHeroQuickPrompt("检查：");
+            await OpenConversationAsync(Group);
+            FillHeroQuickPrompt("阅读：");
+            Expect(_promptInput.Text == "阅读：待发草稿", "preserve group draft");
+            await OpenConversationAsync(Private);
+            FillHeroQuickPrompt("对比：");
+            Expect(_promptInput.Text == "对比：另一条" && _promptInput.CaretIndex == _promptInput.Text.Length,
+                "preserve private draft");
+            Expect(server.Posts.Count == 0, "prompt must not submit");
+            return;
+        }
+        if (test == "layout")
+        {
+            Expect(_directoryTab == "groups", "active group directory");
+            for (int i = 0; i < 31; ++i) ToggleSidebar();
+            Expect(!_sidebarSurface.IsHitTestVisible && _sidebarCol.Width.Value == 0, "collapsed sidebar");
+            ToggleSidebar();
+            Expect(_sidebarSurface.IsHitTestVisible && _sidebarCol.Width.Value == SidebarWidth, "restore sidebar");
+            _cloudPcMode = true;
+            FitCloudWorkspace();
+            Expect(_floatingSidebar && _sidebarCol.Width.Value == 0 && _sidebarVisible, "narrow split");
+            ToggleSidebar();
+            Expect(_sidebarSurface.IsHitTestVisible && _sidebarCol.Width.Value == 0, "overlay sidebar");
+            _cloudPcMode = false;
+            FitCloudWorkspace();
+            Expect(!_floatingSidebar && _sidebarCol.Width.Value == SidebarWidth, "exit split");
+            return;
+        }
+        if (test == "pending navigation")
+        {
+            server.Block = Private;
+            var navigation = OpenConversationAsync(Private);
+            await Until(() => server.Waiting && _openingRoom.Visibility == Visibility.Visible);
+            await SendCurrentAsync();
+            Expect(server.Posts.Count == 0 && _promptInput.Text == "待发草稿", "prevent wrong room");
+            server.Resume.SetResult();
+            await navigation;
+            Expect(CurrentView == Private && _openingRoom.Visibility == Visibility.Collapsed, "settled navigation");
+            await OpenConversationAsync(Group);
+            Expect(_promptInput.Text == "待发草稿", "draft after navigation");
+            return;
+        }
+        if (test == "motion")
+        {
+            var block = new TextBlock();
+            UiMotion.AttachShimmerText(block);
+            for (int i = 0; i < 100; ++i) UiMotion.SetShimmer(block, true);
+            UiMotion.SetShimmer(block, false);
+            Expect(ReferenceEquals(block.Foreground, UiTheme.InkMuted), "finished thought");
+            var box = UiTheme.CreateInputBox("搜索");
+            box.ApplyTemplate();
+            var hint = (TextBlock)box.Template.FindName("ph", box);
+            Expect(hint.Text == "搜索" && hint.Visibility == Visibility.Visible, "input hint");
+            box.Text = "文档";
+            Expect(hint.Visibility == Visibility.Collapsed, "no overlapping hint");
+            return;
+        }
         if (voice)
         {
             Expect(VoiceEngine == null && _micRecorder == null, "audio must be absent");

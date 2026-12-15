@@ -1,12 +1,13 @@
 """Native Codex and hosted API adapters used alongside Antigravity ACP."""
 
 from collections import deque
-from contextlib import contextmanager, nullcontext
+from contextlib import contextmanager, nullcontext, ExitStack
 import http.client
 import json
 import os
 from pathlib import Path
 import queue
+import re
 import shutil
 import socket
 import subprocess
@@ -1075,6 +1076,8 @@ def _native_cli_binary(env_var, default=''):
     explicit = _cli_setting(env_var)
     extra = ()
     if os.name == 'nt' and not explicit:
+        if env_var == 'DSH_CLI' and (desktop := _dsh_desktop_binary()):
+            return desktop
         extra = (Path(os.environ.get('APPDATA', '')) / 'npm', Path.home() / '.local' / 'bin',
                  Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'claude-code')
     return resolve_cli_command(explicit or default, extra_dirs=extra) or ''
@@ -1155,6 +1158,16 @@ def _cli_failure(name, detail=''):
         if name == 'Claude Code' and '--restricted' in message:
             return ProviderError('请将 Claude Code 更新到 2.1.248 或更高版本，或关闭工作区访问后继续聊天。')
         return ProviderError(f'{name} 不支持所需的受限调用参数，请更新官方 CLI 后重试。')
+    if name == 'DeepSeek Harness':
+        # A local transport failure is not proof that the desktop account signed out.
+        if re.search(r'\b(?:quota|insufficient|rate limit|429|credits)\b', message) or '额度不足' in message:
+            return ProviderError('DeepSeek Harness 额度不足或请求受限，请检查额度或稍后重试。')
+        if any(key in message for key in ('account_sign_in_required', 'sign in to deepseek',
+                                           'not logged in', 'login required', '未登录', '登录已过期')):
+            return ProviderError('DeepSeek Harness 未能使用已保存的账号授权。请确认桌面端当前账号和模型可用，再重试。')
+        if re.search(r'\b(?:401|403|unauthorized|forbidden)\b', message):
+            return ProviderError('DeepSeek Harness 拒绝了本次授权，请检查当前连接和模型权限。')
+        return ProviderError('DeepSeek Harness 调用失败，请检查本机入口与模型设置。')
     if any(s in message for s in ('login', 'log in', 'sign in', 'authenticate', 'unauthorized', '401')):
         return ProviderError(f'{name} 需要登录，请先在官方客户端登录，再重试本轮。')
     if any(s in message for s in ('insufficient', 'quota', 'credits', 'rate limit', '429')):
@@ -1163,10 +1176,12 @@ def _cli_failure(name, detail=''):
 
 
 @contextmanager
-def _cli_output(role, name, argv, cwd, prompt=None, *, idle_seconds=900, total_seconds=3600):
+def _cli_output(role, name, argv, cwd, prompt=None, *, idle_seconds=900, total_seconds=3600, extra_env=None):
     """Drain both pipes while writing stdin, including when a large prompt blocks a pipe."""
     _check_stopped(role)
     env = dict(os.environ)
+    if extra_env:
+        env.update(extra_env)
     env.setdefault('PYTHONUTF8', '1')
     env.setdefault('NO_COLOR', '1')
     try:
@@ -1512,6 +1527,8 @@ def _dsh_http_task(api_url: str, token: str, prompt_text: str, timeout_s: float 
                 raise ProviderError('你已主动停止本次任务。')
             conn.request('POST', path, body, headers)
             resp = response[0] = conn.getresponse()
+            if resp.status in (401, 403):
+                raise ProviderError('DeepSeek Harness 本机服务拒绝了连接，请检查本地服务的连接授权。')
             if not 200 <= resp.status < 300:
                 raise ProviderError(f'DeepSeek Harness 本地服务返回 HTTP {resp.status}。')
             data = json.loads(resp.read(8_000_000))
@@ -1531,8 +1548,44 @@ def _dsh_http_task(api_url: str, token: str, prompt_text: str, timeout_s: float 
     )
 
 
+def _dsh_desktop_binary():
+    """Locate the installed Windows desktop carrier, not a similarly named PATH forwarder."""
+    if os.name != 'nt':
+        return ''
+    local = Path(os.environ.get('LOCALAPPDATA', ''))
+    if not local.is_absolute() or local.drive.startswith('\\\\'):
+        return ''
+    app = local / 'Programs' / 'DeepSeek Harness'
+    resources = app / 'resources'
+    shim = resources / 'runtime' / 'cli' / 'bin' / 'dsh.cmd'
+    try:
+        if not (app / 'DeepSeek Harness.exe').is_file() or not (resources / 'app.asar').is_file():
+            return ''
+        with shim.open('r', encoding='utf-8-sig') as stream:
+            command = stream.read(8192).replace('\\', '/').lower()
+        if all(part in command for part in ('electron_run_as_node=1', 'deepseek harness.exe',
+                '--expose-internals', 'app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')):
+            return str(shim)
+    except (OSError, ValueError):
+        pass
+    return ''
+
+
+def _dsh_is_desktop(exe):
+    return bool(exe and Path(exe).name.lower() == 'dsh.cmd' and Path(exe) == Path(_dsh_desktop_binary()))
+
+
+def _dsh_prefer_cli(exe):
+    # Explicit local service settings retain their old priority for ordinary chat.
+    if _cli_setting('DSH_AGENT_API') or _cli_setting('DSH_AGENT_TOKEN_FILE'):
+        return False
+    if _cli_setting('DSH_HEADLESS_CLI'):
+        return bool(_native_cli_binary('DSH_HEADLESS_CLI'))
+    return _dsh_is_desktop(exe)
+
+
 def _dsh_headless_binary(exe):
-    """Recognize the npm package, not an arbitrary 'dsh' wrapper that forwards one argument."""
+    """Only an explicit override, the desktop carrier or a matching npm package is eligible."""
     if _cli_setting('DSH_HEADLESS_CLI'):
         explicit = _native_cli_binary('DSH_HEADLESS_CLI')
         if not explicit:
@@ -1540,6 +1593,8 @@ def _dsh_headless_binary(exe):
         return explicit
     if not exe:
         return ''
+    if _dsh_is_desktop(exe):
+        return str(exe)
     path = Path(exe).resolve()
     # npm symlinks on Unix point into the package. Windows shims sit next to node_modules.
     if path.name.lower() == 'dsh.cmd':
@@ -1561,18 +1616,41 @@ def _dsh_headless_binary(exe):
     return str(path) if isinstance(manifest, dict) and manifest.get('name') == '@deepseek-ai/dsh' else ''
 
 
+# The desktop distribution documents these three entries in dsh-headless/README.md.
+# Let DSH's own providers use their managed account, without reading or copying secrets.
+_DSH_DESKTOP_AUTH = ''.join(f'- id: {entry}\n  disabled: false\n'
+                            for entry in ('credentials', 'authorization', 'deepseek-account'))
+
+
+@contextmanager
+def _dsh_output(role, prompt, exe, cwd):
+    with ExitStack() as scope:
+        env = None
+        argv = [exe, '--profile', 'headless']
+        if _dsh_is_desktop(exe):
+            # Match the vendor's launcher directly so cmd.exe never parses the temporary path.
+            app = Path(exe).parents[4]
+            entry = app / 'resources' / 'app.asar' / 'dsh' / 'node_modules' / '@deepseek-ai' / 'dsh-desktop-host' / 'lib' / 'cli.js'
+            directory = scope.enter_context(tempfile.TemporaryDirectory(prefix='starbot-profile-'))
+            overlay = Path(directory).absolute() / 'desktop.yml'
+            overlay.write_text(_DSH_DESKTOP_AUTH, encoding='utf-8')
+            argv = [str(app / 'DeepSeek Harness.exe'), '--expose-internals', str(entry),
+                    '--profile', 'headless', '--patch', str(overlay)]
+            env = {'ELECTRON_RUN_AS_NODE': '1'}
+        # Global profile options precede the headless mode's own options. No shell or task in argv.
+        argv.extend(['--json', '--permission-mode', 'read-only', '--approval-policy', 'never', '-'])
+        with _cli_output(role, 'DeepSeek Harness', argv, cwd, prompt, extra_env=env) as lines:
+            yield lines
+
+
 def _dsh_headless(role, prompt, exe, cwd):
-    # Upstream packages/bundle/headless: "never" rejects operations requiring approval.
-    # Neither the old HTTP task endpoint nor single-argument wrappers expose this contract.
-    argv = [exe, '--profile', 'headless', '--json', '--permission-mode', 'read-only',
-            '--approval-policy', 'never', '-']
     stream = getattr(role, 'stream_reply', None)
     thought = getattr(role, 'stream_thought', None)
     progress = getattr(role, 'native_event', None)
     session_id, final = None, None
     sent = False
     steps = []
-    with _cli_output(role, 'DeepSeek Harness', argv, cwd, prompt) as lines:
+    with _dsh_output(role, prompt, exe, cwd) as lines:
         for raw in lines:
             try:
                 event = json.loads(raw)
@@ -1582,7 +1660,7 @@ def _dsh_headless(role, prompt, exe, cwd):
                 raise ProviderError('DeepSeek Harness 事件顺序异常。')
             kind = event.get('type')
             if kind == 'error':
-                raise _cli_failure('DeepSeek Harness', str(event.get('message') or ''))
+                raise _cli_failure('DeepSeek Harness', f"{event.get('code', '')} {event.get('message', '')}")
             if session_id is None:
                 session_id = event.get('sessionId')
                 if kind != 'session' or not isinstance(session_id, str) or not session_id:
@@ -1607,7 +1685,7 @@ def _dsh_headless(role, prompt, exe, cwd):
     reason = final.get('reason') if final else None
     if (not isinstance(reason, dict) or reason.get('kind') != 'completed'
             or final.get('sessionId') != session_id):
-        raise ProviderError('DeepSeek Harness 本轮未正常结束，请检查会话和登录状态。')
+        raise ProviderError('DeepSeek Harness 本轮未正常结束，请检查任务状态后重试。')
     reply = final.get('text')
     if not isinstance(reply, str) or not reply.strip():
         raise ProviderError('DeepSeek Harness 未返回文本回复。')
@@ -1639,8 +1717,9 @@ def deepseek_harness_chat(role, messages):
     native_cb = getattr(role, 'native_event', None)
     prompt_text = _compose_cli_prompt(messages)
 
+    exe = _native_cli_binary('DSH_CLI', 'dsh')
     token = ''
-    if not role.workspace:
+    if not role.workspace and not _dsh_prefer_cli(exe):
         api_url = (os.environ.get('DSH_AGENT_API') or 'http://127.0.0.1:7880/task').strip()
         token_file = _dsh_token_file()
         try:
@@ -1671,20 +1750,19 @@ def deepseek_harness_chat(role, messages):
             )
         reply = str(data.get('reply') or data.get('result') or data.get('text') or data.get('output') or '').strip()
         if not reply:
-            raise ProviderError('DeepSeek Harness 未返回文本回复，请检查本地登录状态或额度余额。')
+            raise ProviderError('DeepSeek Harness 本机服务没有返回回复。')
         if stream_cb:
             stream_cb(reply)
         metering.record_estimated_if_missing(prompt_text, reply, '')
         return reply
 
-    exe = _native_cli_binary('DSH_CLI', 'dsh')
     _check_stopped(role)
     headless = _dsh_headless_binary(exe)
     if role.workspace:
         if not headless:
             raise ProviderError(
-                '当前 DeepSeek Harness 入口不支持指定工作区。请将 DSH_HEADLESS_CLI 指向支持 headless 的'
-                '官方 CLI，或关闭工作区访问后继续聊天。'
+                'DeepSeek Harness 未找到可指定工作区的入口。请更新桌面版，或将 DSH_HEADLESS_CLI 指向兼容的'
+                '官方 CLI。仅聊天可先关闭工作区访问和电脑操控。'
             )
         return _dsh_headless(role, prompt_text, headless, role.workspace)
     if not exe and not headless:
@@ -1699,7 +1777,7 @@ def deepseek_harness_chat(role, messages):
                          idle_seconds=300, total_seconds=300) as lines:
             reply = ''.join(lines).strip()
         if not reply:
-            raise ProviderError('DeepSeek Harness 未返回文本回复，请确认已登录并有可用额度。')
+            raise ProviderError('DeepSeek Harness 当前入口没有返回回复。')
         if stream_cb:
             stream_cb(reply)
         metering.record_estimated_if_missing(prompt_text, reply)

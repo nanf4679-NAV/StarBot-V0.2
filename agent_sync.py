@@ -15,7 +15,8 @@ import shutil
 import sys
 import threading
 
-from connectors import _dsh_headless_binary, _dsh_health_ok, _dsh_token_file, _native_cli_binary, codex_binary
+from connectors import (_dsh_headless_binary, _dsh_health_ok, _dsh_is_desktop, _dsh_prefer_cli,
+                        _dsh_token_file, _native_cli_binary, codex_binary)
 from providers import ProviderError, acp_command, cli_setting, resolve_cli_command
 from machine import atomic_write
 
@@ -243,6 +244,10 @@ class AgentHookSyncManager:
         else:
             exe = _native_cli_binary(spec['cli_env'], *spec['cli_names'])
         if aid == 'deepseek_harness':
+            if _dsh_prefer_cli(exe):
+                headless = _dsh_headless_binary(exe)
+                kind = '桌面版内置 CLI，使用桌面端保存的授权' if _dsh_is_desktop(headless) else '指定的命令行工具'
+                return True, False, f'已找到{kind}。工作区仅支持只读。账号状态以实际请求为准。'
             api_url = (os.environ.get('DSH_AGENT_API') or 'http://127.0.0.1:7880/task').strip()
             token = _dsh_token_file(self.home_dir)
             try:

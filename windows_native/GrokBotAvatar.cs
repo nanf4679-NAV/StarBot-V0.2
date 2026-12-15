@@ -445,7 +445,7 @@ public sealed class AvatarControl : Border
 
     public void SetTypingActive(bool active)
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
+        if (!UiMotion.Enabled) return;
         if (_typingActive == active) return;
         _typingActive = active;
         if (active)
@@ -505,7 +505,6 @@ public sealed class AvatarControl : Border
             {
                 if (v is ScrollViewer scroll) { _viewport = scroll; break; }
             }
-            if (IsVisible && SystemParameters.ClientAreaAnimation) GrokBotGazeHub.Register(this);
             if (_themeHandler == null)
             {
                 _themeHandler = light => Dispatcher.Invoke(() => ApplyAvatarTheme(light));
@@ -518,15 +517,19 @@ public sealed class AvatarControl : Border
             }
             RefreshFromStore();
         };
-        IsVisibleChanged += (_, _) =>
+        UiMotion.WatchMotion(this, active =>
         {
-            if (!IsLoaded) return;
-            if (IsVisible && SystemParameters.ClientAreaAnimation) GrokBotGazeHub.Register(this);
-            else GrokBotGazeHub.Unregister(this);
-        };
+            if (active) GrokBotGazeHub.Register(this);
+            else
+            {
+                GrokBotGazeHub.Unregister(this);
+                _blinking = false;
+                foreach (var blink in _blinkScales) blink.ScaleY = 1;
+                foreach (var eye in _eyeTxs) eye.X = eye.Y = 0;
+            }
+        });
         Unloaded += (_, _) =>
         {
-            GrokBotGazeHub.Unregister(this);
             _viewport = null;
             _window = null;
             if (_themeHandler != null)

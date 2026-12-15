@@ -95,7 +95,16 @@ internal static class OnboardingSources
                 var headless = Setting("DSH_HEADLESS_CLI");
                 if (headless.Length > 0) return Present(headless, paths);
                 var dsh = Setting("DSH_CLI");
-                return dsh.Length > 0 ? Present(dsh, paths) : Present("dsh", paths.Concat(extra));
+                if (dsh.Length > 0) return Present(dsh, paths);
+                if (Present("dsh", paths.Concat(extra))) return true;
+                // The desktop distribution can include its own CLI without adding it to PATH.
+                var localData = Setting("LOCALAPPDATA");
+                if (localData.Length == 0) localData = local;
+                if (!IsLocalPath(localData)) return false;
+                var desktop = Path.Combine(localData, "Programs", "DeepSeek Harness");
+                return File.Exists(Path.Combine(desktop, "DeepSeek Harness.exe"))
+                    && File.Exists(Path.Combine(desktop, "resources", "app.asar"))
+                    && File.Exists(Path.Combine(desktop, "resources", "runtime", "cli", "bin", "dsh.cmd"));
             default:
                 return false;
         }

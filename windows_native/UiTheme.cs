@@ -23,72 +23,67 @@ public static class UiTheme
     private static Color ParseColor(string hex)
         => (Color)ColorConverter.ConvertFromString(hex);
 
-    // 纯无彩色中性灰建筑级色阶（借鉴 AlignUI / Croli：彻底去除偏蓝灰脏感，支持深色纯黑曜石 ⇄ 浅色柔和纯白实时无闪切换）
-    public static readonly SolidColorBrush PineRail = MutableHex("#0E0E0E");
-    public static readonly SolidColorBrush PineActive = MutableHex("#202020");
-    public static readonly SolidColorBrush LinenSidebar = MutableHex("#151515");
-    public static readonly SolidColorBrush WarmPaper = MutableHex("#111111");
+    public static readonly SolidColorBrush PineRail = MutableHex("#101115");
+    public static readonly SolidColorBrush PineActive = MutableHex("#292F3D");
+    public static readonly SolidColorBrush LinenSidebar = MutableHex("#151619");
+    public static readonly SolidColorBrush WarmPaper = MutableHex("#101114");
 
-    public static readonly SolidColorBrush CardWhite = MutableHex("#1A1A1A");
-    public static readonly SolidColorBrush CardSoft = MutableHex("#151515");
-    public static readonly SolidColorBrush CardHover = MutableHex("#242424");
-    public static readonly SolidColorBrush InputBg = MutableHex("#171717");
+    public static readonly SolidColorBrush CardWhite = MutableHex("#1E2025");
+    public static readonly SolidColorBrush CardSoft = MutableHex("#191B20");
+    public static readonly SolidColorBrush CardHover = MutableHex("#262930");
+    public static readonly SolidColorBrush InputBg = MutableHex("#17181D");
 
-    public static readonly SolidColorBrush SurfaceTopBar = MutableHex("#111111");
-    public static readonly SolidColorBrush SurfaceHeaderGlass = MutableHex("#F2111111");
-    public static readonly SolidColorBrush SurfaceComposer = MutableHex("#181818");
-    public static readonly SolidColorBrush SurfaceComposerBorder = MutableHex("#2A2A2A");
-    public static readonly SolidColorBrush SurfaceUserBubble = MutableHex("#222222");
-    public static readonly SolidColorBrush SurfaceChipHover = MutableHex("#1E1E1E");
-    public static readonly SolidColorBrush ScrollThumbBg = MutableHex("#333333");
-    public static readonly SolidColorBrush ScrollThumbHover = MutableHex("#525252");
+    public static readonly SolidColorBrush SurfaceTopBar = MutableHex("#101114");
+    public static readonly SolidColorBrush SurfaceHeaderGlass = MutableHex("#F5101114");
+    public static readonly SolidColorBrush SurfaceComposer = MutableHex("#1B1D22");
+    public static readonly SolidColorBrush SurfaceComposerBorder = MutableHex("#343740");
+    public static readonly SolidColorBrush SurfaceUserBubble = MutableHex("#242933");
+    public static readonly SolidColorBrush SurfaceChipHover = MutableHex("#272932");
+    public static readonly SolidColorBrush ScrollThumbBg = MutableHex("#414550");
+    public static readonly SolidColorBrush ScrollThumbHover = MutableHex("#636B7B");
 
-    public static readonly SolidColorBrush LineBorder = MutableHex("#262626");
-    public static readonly SolidColorBrush LineStrong = MutableHex("#3C3C3C");
-    public static readonly SolidColorBrush TopRimBrush = MutableHex("#2E2E2E");
+    public static readonly SolidColorBrush LineBorder = MutableHex("#282B32");
+    public static readonly SolidColorBrush LineStrong = MutableHex("#424652");
+    public static readonly SolidColorBrush TopRimBrush = MutableHex("#333740");
 
-    // 黑白极简高反差主行动钮（深色态白底黑字 / 浅色态黑底白字）
-    public static readonly SolidColorBrush PrimaryBtnBg = MutableHex("#F5F5F5");
+    public static readonly SolidColorBrush PrimaryBtnBg = MutableHex("#EDF1FA");
     public static readonly SolidColorBrush PrimaryBtnHover = MutableHex("#FFFFFF");
-    public static readonly SolidColorBrush PrimaryBtnFg = MutableHex("#121212");
+    public static readonly SolidColorBrush PrimaryBtnFg = MutableHex("#141722");
 
-    // 清晰三阶中性文字对比（深浅双模均严格满足 WCAG AA）
-    public static readonly SolidColorBrush InkPrimary = MutableHex("#FAFAFA");
-    public static readonly SolidColorBrush InkSecondary = MutableHex("#B4B4B4");
-    public static readonly SolidColorBrush InkMuted = MutableHex("#7E7E7E");
+    public static readonly SolidColorBrush InkPrimary = MutableHex("#F0F2F7");
+    public static readonly SolidColorBrush InkSecondary = MutableHex("#BFC3CF");
+    public static readonly SolidColorBrush InkMuted = MutableHex("#969EAF");
 
-    // 极简克制点睛色与中性统一语义体系（2026 统一度量衡：所有卡片/浮条/徽章底层均为纯中性灰，语义色仅用于 6px 状态圆点与小图标）
-    public static readonly SolidColorBrush Spruce = MutableHex("#6366F1");
+    public static readonly SolidColorBrush Spruce = MutableHex("#A1B3FF");
     public static readonly SolidColorBrush NebulaGradient = MutableHex("#222226");
-    public static readonly SolidColorBrush SpruceHover = MutableHex("#818CF8");
-    public static readonly SolidColorBrush SpruceSoft = MutableHex("#1B1B1F");
+    public static readonly SolidColorBrush SpruceHover = MutableHex("#C1CCFF");
+    public static readonly SolidColorBrush SpruceSoft = MutableHex("#252C44");
 
-    public static readonly SolidColorBrush Emerald = MutableHex("#10B981");
-    public static readonly SolidColorBrush EmeraldSoft = MutableHex("#1B1B1F");
+    public static readonly SolidColorBrush Emerald = MutableHex("#61D5AF");
+    public static readonly SolidColorBrush EmeraldSoft = MutableHex("#172D29");
 
     public static readonly SolidColorBrush Terracotta = MutableHex("#A78BFA");
     public static readonly SolidColorBrush TerracottaSoft = MutableHex("#1B1B1F");
 
-    public static readonly SolidColorBrush Lagoon = MutableHex("#60A5FA");
-    public static readonly SolidColorBrush LagoonSoft = MutableHex("#1B1B1F");
+    public static readonly SolidColorBrush Lagoon = MutableHex("#92B8FF");
+    public static readonly SolidColorBrush LagoonSoft = MutableHex("#202C3F");
 
-    public static readonly SolidColorBrush AmberText = MutableHex("#F59E0B");
-    public static readonly SolidColorBrush AmberSoft = MutableHex("#1B1B1F");
-    public static readonly SolidColorBrush AmberBorder = MutableHex("#2E2E34");
+    public static readonly SolidColorBrush AmberText = MutableHex("#F5C376");
+    public static readonly SolidColorBrush AmberSoft = MutableHex("#302719");
+    public static readonly SolidColorBrush AmberBorder = MutableHex("#50412C");
 
-    public static readonly SolidColorBrush DangerText = MutableHex("#F87171");
-    public static readonly SolidColorBrush DangerSoft = MutableHex("#211618");
+    public static readonly SolidColorBrush DangerText = MutableHex("#FF989D");
+    public static readonly SolidColorBrush DangerSoft = MutableHex("#311E22");
 
-    // 浮层与语义状态卡片深/浅双模动态画刷（100% 统一中性无彩系，绝不涂绿涂蓝涂棕）
-    public static readonly SolidColorBrush PopupBg = MutableHex("#FC151518");
-    public static readonly SolidColorBrush PopupBorder = MutableHex("#2E2E33");
-    public static readonly SolidColorBrush CodeBlockBg = MutableHex("#141417");
+    public static readonly SolidColorBrush PopupBg = MutableHex("#FE1B1D22");
+    public static readonly SolidColorBrush PopupBorder = MutableHex("#353945");
+    public static readonly SolidColorBrush CodeBlockBg = MutableHex("#181A1F");
     public static readonly SolidColorBrush EmeraldCardBg = MutableHex("#1A1A1D");
     public static readonly SolidColorBrush EmeraldCardBorder = MutableHex("#2B2B30");
     public static readonly SolidColorBrush LagoonCardBg = MutableHex("#1A1A1D");
     public static readonly SolidColorBrush LagoonCardBorder = MutableHex("#2B2B30");
-    public static readonly SolidColorBrush SpruceCardBg = MutableHex("#1A1A1D");
-    public static readonly SolidColorBrush SpruceCardBorder = MutableHex("#2E2E34");
+    public static readonly SolidColorBrush SpruceCardBg = MutableHex("#1D2130");
+    public static readonly SolidColorBrush SpruceCardBorder = MutableHex("#343C57");
     public static readonly SolidColorBrush DangerCardBg = MutableHex("#1D1618");
     public static readonly SolidColorBrush DangerCardBorder = MutableHex("#4B262E");
 
@@ -148,7 +143,7 @@ public static class UiTheme
         res["UiTheme.DangerText"] = Frozen(DangerText);
         res["UiTheme.LagoonSoft"] = Frozen(LagoonSoft);
         res["UiTheme.Spruce"] = Frozen(Spruce);
-        res["UiTheme.FocusBorder"] = BrushHex(IsLightTheme ? "#A3A3A3" : "#525252");
+        res["UiTheme.FocusBorder"] = Frozen(Spruce);
     }
 
     public static void SetLightTheme(bool light, string? persistDataDir = null)
@@ -156,133 +151,133 @@ public static class UiTheme
         IsLightTheme = light;
         if (light)
         {
-            PineRail.Color = ParseColor("#F2F2F2");
-            PineActive.Color = ParseColor("#E8E8E8");
-            LinenSidebar.Color = ParseColor("#F7F7F7");
+            PineRail.Color = ParseColor("#F0F2F6");
+            PineActive.Color = ParseColor("#E4E9F5");
+            LinenSidebar.Color = ParseColor("#F5F6F9");
             WarmPaper.Color = ParseColor("#FFFFFF");
 
             CardWhite.Color = ParseColor("#FFFFFF");
-            CardSoft.Color = ParseColor("#F7F7F7");
-            CardHover.Color = ParseColor("#EFEFEF");
-            InputBg.Color = ParseColor("#F7F7F7");
+            CardSoft.Color = ParseColor("#F6F7FA");
+            CardHover.Color = ParseColor("#E9ECF2");
+            InputBg.Color = ParseColor("#F6F7FB");
 
             SurfaceTopBar.Color = ParseColor("#FFFFFF");
-            SurfaceHeaderGlass.Color = ParseColor("#F2FFFFFF");
+            SurfaceHeaderGlass.Color = ParseColor("#F5FFFFFF");
             SurfaceComposer.Color = ParseColor("#FFFFFF");
-            SurfaceComposerBorder.Color = ParseColor("#E2E2E2");
-            SurfaceUserBubble.Color = ParseColor("#F2F2F2");
-            SurfaceChipHover.Color = ParseColor("#F3F3F3");
-            ScrollThumbBg.Color = ParseColor("#D4D4D4");
-            ScrollThumbHover.Color = ParseColor("#A3A3A3");
+            SurfaceComposerBorder.Color = ParseColor("#DCE0E9");
+            SurfaceUserBubble.Color = ParseColor("#EDF1FA");
+            SurfaceChipHover.Color = ParseColor("#EEF1F7");
+            ScrollThumbBg.Color = ParseColor("#C8CED9");
+            ScrollThumbHover.Color = ParseColor("#9098A9");
 
-            LineBorder.Color = ParseColor("#E6E6E6");
-            LineStrong.Color = ParseColor("#CCCCCC");
-            TopRimBrush.Color = ParseColor("#E5E5E5");
+            LineBorder.Color = ParseColor("#E5E8EF");
+            LineStrong.Color = ParseColor("#C9CFDB");
+            TopRimBrush.Color = ParseColor("#E3E6EC");
 
-            PrimaryBtnBg.Color = ParseColor("#171717");
-            PrimaryBtnHover.Color = ParseColor("#2B2B2B");
-            PrimaryBtnFg.Color = ParseColor("#FAFAFA");
+            PrimaryBtnBg.Color = ParseColor("#202635");
+            PrimaryBtnHover.Color = ParseColor("#303B54");
+            PrimaryBtnFg.Color = ParseColor("#FFFFFF");
 
-            InkPrimary.Color = ParseColor("#171717");
-            InkSecondary.Color = ParseColor("#525252");
-            InkMuted.Color = ParseColor("#7B7B7B");
+            InkPrimary.Color = ParseColor("#1D2330");
+            InkSecondary.Color = ParseColor("#4A5264");
+            InkMuted.Color = ParseColor("#626C7E");
 
-            Spruce.Color = ParseColor("#4F46E5");
+            Spruce.Color = ParseColor("#425AC4");
             NebulaGradient.Color = ParseColor("#EFEFF2");
-            SpruceHover.Color = ParseColor("#6366F1");
-            SpruceSoft.Color = ParseColor("#F4F4F6");
+            SpruceHover.Color = ParseColor("#3346AC");
+            SpruceSoft.Color = ParseColor("#E9EEFF");
 
-            Emerald.Color = ParseColor("#059669");
-            EmeraldSoft.Color = ParseColor("#F4F4F6");
+            Emerald.Color = ParseColor("#087556");
+            EmeraldSoft.Color = ParseColor("#E6F7F0");
 
             Terracotta.Color = ParseColor("#7C3AED");
             TerracottaSoft.Color = ParseColor("#F4F4F6");
 
-            Lagoon.Color = ParseColor("#2563EB");
-            LagoonSoft.Color = ParseColor("#F4F4F6");
+            Lagoon.Color = ParseColor("#2859B0");
+            LagoonSoft.Color = ParseColor("#EAF1FF");
 
-            AmberText.Color = ParseColor("#D97706");
-            AmberSoft.Color = ParseColor("#F4F4F6");
-            AmberBorder.Color = ParseColor("#E2E2E6");
+            AmberText.Color = ParseColor("#95580D");
+            AmberSoft.Color = ParseColor("#FFF4DE");
+            AmberBorder.Color = ParseColor("#F2DDB7");
 
-            DangerText.Color = ParseColor("#DC2626");
-            DangerSoft.Color = ParseColor("#FDF2F3");
+            DangerText.Color = ParseColor("#B42837");
+            DangerSoft.Color = ParseColor("#FFF0F0");
 
-            PopupBg.Color = ParseColor("#FCFFFFFF");
-            PopupBorder.Color = ParseColor("#E2E2E6");
-            CodeBlockBg.Color = ParseColor("#F4F4F6");
+            PopupBg.Color = ParseColor("#FEFFFFFF");
+            PopupBorder.Color = ParseColor("#DDE2EC");
+            CodeBlockBg.Color = ParseColor("#F5F7FB");
             EmeraldCardBg.Color = ParseColor("#FFFFFF");
             EmeraldCardBorder.Color = ParseColor("#E2E2E6");
             LagoonCardBg.Color = ParseColor("#FFFFFF");
             LagoonCardBorder.Color = ParseColor("#E2E2E6");
-            SpruceCardBg.Color = ParseColor("#F6F6F8");
-            SpruceCardBorder.Color = ParseColor("#DCDCE2");
+            SpruceCardBg.Color = ParseColor("#F1F4FF");
+            SpruceCardBorder.Color = ParseColor("#DCE3FA");
             DangerCardBg.Color = ParseColor("#FDF4F5");
             DangerCardBorder.Color = ParseColor("#F0C8CE");
         }
         else
         {
-            PineRail.Color = ParseColor("#0E0E0E");
-            PineActive.Color = ParseColor("#202020");
-            LinenSidebar.Color = ParseColor("#151515");
-            WarmPaper.Color = ParseColor("#111111");
+            PineRail.Color = ParseColor("#101115");
+            PineActive.Color = ParseColor("#292F3D");
+            LinenSidebar.Color = ParseColor("#151619");
+            WarmPaper.Color = ParseColor("#101114");
 
-            CardWhite.Color = ParseColor("#1A1A1A");
-            CardSoft.Color = ParseColor("#151515");
-            CardHover.Color = ParseColor("#242424");
-            InputBg.Color = ParseColor("#171717");
+            CardWhite.Color = ParseColor("#1E2025");
+            CardSoft.Color = ParseColor("#191B20");
+            CardHover.Color = ParseColor("#262930");
+            InputBg.Color = ParseColor("#17181D");
 
-            SurfaceTopBar.Color = ParseColor("#111111");
-            SurfaceHeaderGlass.Color = ParseColor("#F2111111");
-            SurfaceComposer.Color = ParseColor("#181818");
-            SurfaceComposerBorder.Color = ParseColor("#2A2A2A");
-            SurfaceUserBubble.Color = ParseColor("#222222");
-            SurfaceChipHover.Color = ParseColor("#1E1E1E");
-            ScrollThumbBg.Color = ParseColor("#333333");
-            ScrollThumbHover.Color = ParseColor("#525252");
+            SurfaceTopBar.Color = ParseColor("#101114");
+            SurfaceHeaderGlass.Color = ParseColor("#F5101114");
+            SurfaceComposer.Color = ParseColor("#1B1D22");
+            SurfaceComposerBorder.Color = ParseColor("#343740");
+            SurfaceUserBubble.Color = ParseColor("#242933");
+            SurfaceChipHover.Color = ParseColor("#272932");
+            ScrollThumbBg.Color = ParseColor("#414550");
+            ScrollThumbHover.Color = ParseColor("#636B7B");
 
-            LineBorder.Color = ParseColor("#262626");
-            LineStrong.Color = ParseColor("#3C3C3C");
-            TopRimBrush.Color = ParseColor("#2E2E2E");
+            LineBorder.Color = ParseColor("#282B32");
+            LineStrong.Color = ParseColor("#424652");
+            TopRimBrush.Color = ParseColor("#333740");
 
-            PrimaryBtnBg.Color = ParseColor("#F5F5F5");
+            PrimaryBtnBg.Color = ParseColor("#EDF1FA");
             PrimaryBtnHover.Color = ParseColor("#FFFFFF");
-            PrimaryBtnFg.Color = ParseColor("#121212");
+            PrimaryBtnFg.Color = ParseColor("#141722");
 
-            InkPrimary.Color = ParseColor("#FAFAFA");
-            InkSecondary.Color = ParseColor("#B4B4B4");
-            InkMuted.Color = ParseColor("#7E7E7E");
+            InkPrimary.Color = ParseColor("#F0F2F7");
+            InkSecondary.Color = ParseColor("#BFC3CF");
+            InkMuted.Color = ParseColor("#969EAF");
 
-            Spruce.Color = ParseColor("#6366F1");
+            Spruce.Color = ParseColor("#A1B3FF");
             NebulaGradient.Color = ParseColor("#222226");
-            SpruceHover.Color = ParseColor("#818CF8");
-            SpruceSoft.Color = ParseColor("#1B1B1F");
+            SpruceHover.Color = ParseColor("#C1CCFF");
+            SpruceSoft.Color = ParseColor("#252C44");
 
-            Emerald.Color = ParseColor("#10B981");
-            EmeraldSoft.Color = ParseColor("#1B1B1F");
+            Emerald.Color = ParseColor("#61D5AF");
+            EmeraldSoft.Color = ParseColor("#172D29");
 
             Terracotta.Color = ParseColor("#A78BFA");
             TerracottaSoft.Color = ParseColor("#1B1B1F");
 
-            Lagoon.Color = ParseColor("#60A5FA");
-            LagoonSoft.Color = ParseColor("#1B1B1F");
+            Lagoon.Color = ParseColor("#92B8FF");
+            LagoonSoft.Color = ParseColor("#202C3F");
 
-            AmberText.Color = ParseColor("#F59E0B");
-            AmberSoft.Color = ParseColor("#1B1B1F");
-            AmberBorder.Color = ParseColor("#2E2E34");
+            AmberText.Color = ParseColor("#F5C376");
+            AmberSoft.Color = ParseColor("#302719");
+            AmberBorder.Color = ParseColor("#50412C");
 
-            DangerText.Color = ParseColor("#F87171");
-            DangerSoft.Color = ParseColor("#211618");
+            DangerText.Color = ParseColor("#FF989D");
+            DangerSoft.Color = ParseColor("#311E22");
 
-            PopupBg.Color = ParseColor("#FC151518");
-            PopupBorder.Color = ParseColor("#2E2E33");
-            CodeBlockBg.Color = ParseColor("#141417");
+            PopupBg.Color = ParseColor("#FE1B1D22");
+            PopupBorder.Color = ParseColor("#353945");
+            CodeBlockBg.Color = ParseColor("#181A1F");
             EmeraldCardBg.Color = ParseColor("#1A1A1D");
             EmeraldCardBorder.Color = ParseColor("#2B2B30");
             LagoonCardBg.Color = ParseColor("#1A1A1D");
             LagoonCardBorder.Color = ParseColor("#2B2B30");
-            SpruceCardBg.Color = ParseColor("#1A1A1D");
-            SpruceCardBorder.Color = ParseColor("#2E2E34");
+            SpruceCardBg.Color = ParseColor("#1D2130");
+            SpruceCardBorder.Color = ParseColor("#343C57");
             DangerCardBg.Color = ParseColor("#1D1618");
             DangerCardBorder.Color = ParseColor("#4B262E");
         }
@@ -335,6 +330,15 @@ public static class UiTheme
             VerticalContentAlignment = multiline ? VerticalAlignment.Top : VerticalAlignment.Center,
             Tag = placeholder,
         };
+        tb.Template = multiline ? MultiLineInput : SingleLineInput;
+        return tb;
+    }
+
+    private static readonly ControlTemplate SingleLineInput = BuildInputTemplate(false);
+    private static readonly ControlTemplate MultiLineInput = BuildInputTemplate(true);
+
+    private static ControlTemplate BuildInputTemplate(bool multiline)
+    {
         var tpl = new ControlTemplate(typeof(TextBox));
         var bd = new FrameworkElementFactory(typeof(Border));
         bd.Name = "bd";
@@ -367,14 +371,32 @@ public static class UiTheme
         var focusTrig = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
         focusTrig.Setters.Add(new Setter(Border.BorderBrushProperty, Dyn("UiTheme.FocusBorder"), "bd"));
         tpl.Triggers.Add(focusTrig);
-        tb.Template = tpl;
-        return tb;
+        return tpl;
     }
 
     // Shared list item surface. Use dynamic resources in templates so changing theme never freezes global brushes.
+    // IsPressed covers Space, pointer capture loss and cancelled presses. A transform is
+    // allocated only when a control is actually pressed, never when building a long list.
+    private sealed class ActionButton : Button
+    {
+        private ScaleTransform? _press;
+        protected override void OnIsPressedChanged(DependencyPropertyChangedEventArgs e)
+        {
+            base.OnIsPressedChanged(e);
+            if (_press == null)
+            {
+                if (!IsPressed || !UiMotion.Enabled || RenderTransform != Transform.Identity) return;
+                RenderTransformOrigin = new Point(.5, .5);
+                RenderTransform = _press = new ScaleTransform();
+            }
+            if (ReferenceEquals(RenderTransform, _press))
+                UiMotion.AnimateScale(_press, IsPressed ? (ActualWidth > 128 ? .992 : .972) : 1, IsPressed ? 65 : 125);
+        }
+    }
+
     internal static Button RowButton(string name)
     {
-        var button = new Button
+        var button = new ActionButton
         {
             Background = Brushes.Transparent, Cursor = System.Windows.Input.Cursors.Hand,
             BorderThickness = new Thickness(1), BorderBrush = Brushes.Transparent,
@@ -405,18 +427,17 @@ public static class UiTheme
         }
         Add(UIElement.IsMouseOverProperty, Border.BackgroundProperty, "UiTheme.CardHover");
         Add(System.Windows.Controls.Primitives.ButtonBase.IsPressedProperty, Border.BackgroundProperty, "UiTheme.LineStrong");
-        Add(UIElement.IsKeyboardFocusedProperty, Border.BorderBrushProperty, "UiTheme.InkMuted");
+        Add(UIElement.IsKeyboardFocusedProperty, Border.BorderBrushProperty, "UiTheme.FocusBorder");
         return template;
     }
 
     public static Button CreatePillButton(string text, bool primary = false, bool lagoon = false, bool quiet = false, bool danger = false)
     {
-        // 统一按钮三阶视觉度量衡：主行动钮（高反差黑白）/ 次级中性钮（含历史 lagoon 统一收归中性）/ 幽灵透明钮 / 危险操作钮
-        Brush bg = primary ? PrimaryBtnBg : danger ? DangerSoft : quiet ? Brushes.Transparent : CardWhite;
+            Brush bg = primary ? PrimaryBtnBg : danger ? DangerSoft : quiet ? Brushes.Transparent : CardWhite;
         Brush fg = primary ? PrimaryBtnFg : danger ? DangerText : InkPrimary;
         Brush border = primary ? PrimaryBtnBg : danger ? DangerCardBorder : quiet ? Brushes.Transparent : LineBorder;
 
-        var btn = new Button
+        var btn = new ActionButton
         {
             Content = StripDecorativeEmoji(text),
             FontFamily = BodyFont,
@@ -431,6 +452,21 @@ public static class UiTheme
             FocusVisualStyle = null,
         };
 
+        btn.HorizontalContentAlignment = HorizontalAlignment.Center;
+        btn.Template = primary ? ActionTemplate : danger ? DangerTemplate : quiet ? GhostTemplate : NormalTemplate;
+        btn.UseLayoutRounding = true;
+        btn.SnapsToDevicePixels = true;
+        return btn;
+    }
+
+    // Templates contain dynamic resources only. Reuse across rows, flyouts and recycled messages.
+    private static readonly ControlTemplate NormalTemplate = MakeButtonTemplate(false, false, false);
+    private static readonly ControlTemplate GhostTemplate = MakeButtonTemplate(false, false, true);
+    private static readonly ControlTemplate DangerTemplate = MakeButtonTemplate(false, true, false);
+    private static readonly ControlTemplate ActionTemplate = MakeButtonTemplate(true, false, false);
+
+    private static ControlTemplate MakeButtonTemplate(bool primary, bool danger, bool quiet)
+    {
         var template = new ControlTemplate(typeof(Button));
         var bd = new FrameworkElementFactory(typeof(Border));
         bd.Name = "bd";
@@ -441,7 +477,7 @@ public static class UiTheme
         bd.SetValue(Border.PaddingProperty, new TemplateBindingExtension(Control.PaddingProperty));
 
         var cp = new FrameworkElementFactory(typeof(ContentPresenter));
-        cp.SetValue(FrameworkElement.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+        cp.SetValue(FrameworkElement.HorizontalAlignmentProperty, new TemplateBindingExtension(Control.HorizontalContentAlignmentProperty));
         cp.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
         bd.AppendChild(cp);
         template.VisualTree = bd;
@@ -453,26 +489,18 @@ public static class UiTheme
             primary ? Dyn("UiTheme.PrimaryBtnHover") : danger ? Dyn("UiTheme.DangerText") : (quiet ? Brushes.Transparent : Dyn("UiTheme.LineStrong")), "bd"));
         template.Triggers.Add(hover);
 
+        var pressed = new Trigger { Property = Button.IsPressedProperty, Value = true };
+        pressed.Setters.Add(new Setter(UIElement.OpacityProperty, .82, "bd"));
+        template.Triggers.Add(pressed);
+
         var keyboardFocus = new Trigger { Property = UIElement.IsKeyboardFocusedProperty, Value = true };
-        keyboardFocus.Setters.Add(new Setter(Border.BorderBrushProperty, Dyn("UiTheme.InkMuted"), "bd"));
+        keyboardFocus.Setters.Add(new Setter(Border.BorderBrushProperty, Dyn("UiTheme.FocusBorder"), "bd"));
         template.Triggers.Add(keyboardFocus);
         var disabled = new Trigger { Property = UIElement.IsEnabledProperty, Value = false };
         disabled.Setters.Add(new Setter(UIElement.OpacityProperty, 0.42, "bd"));
         template.Triggers.Add(disabled);
 
-        btn.Template = template;
-        btn.UseLayoutRounding = true;
-        btn.SnapsToDevicePixels = true;
-        var pressScale = new ScaleTransform(1.0, 1.0);
-        btn.RenderTransformOrigin = new Point(0.5, 0.5);
-        btn.RenderTransform = pressScale;
-        btn.PreviewMouseLeftButtonDown += (_, _) =>
-        {
-            if (SystemParameters.ClientAreaAnimation) UiMotion.AnimateScale(pressScale, 0.976, 75);
-        };
-        btn.PreviewMouseLeftButtonUp += (_, _) => UiMotion.AnimateScale(pressScale, 1.0, 150);
-        btn.MouseLeave += (_, _) => UiMotion.AnimateScale(pressScale, 1.0, 130);
-        return btn;
+        return template;
     }
 
     /// <summary>
@@ -702,39 +730,9 @@ public static class UiTheme
 
     public static TextBox CreateInputBox(string placeholder = "", bool multiline = false)
     {
-        var tb = new TextBox
-        {
-            FontFamily = BodyFont,
-            FontSize = 12.6,
-            Foreground = InkPrimary,
-            CaretBrush = InkPrimary,
-            Background = InputBg,
-            BorderBrush = LineBorder,
-            BorderThickness = new Thickness(1),
-            Padding = new Thickness(10, 6.5, 10, 6.5),
-            AcceptsReturn = multiline,
-            TextWrapping = multiline ? TextWrapping.Wrap : TextWrapping.NoWrap,
-            Tag = placeholder,
-        };
-        const string roundedTbXaml = """
-            <ControlTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
-                             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
-                             TargetType="TextBox">
-              <Border x:Name="bd"
-                      Background="{TemplateBinding Background}"
-                      BorderBrush="{TemplateBinding BorderBrush}"
-                      BorderThickness="{TemplateBinding BorderThickness}"
-                      CornerRadius="8">
-                <ScrollViewer x:Name="PART_ContentHost" Margin="2,0,2,0" VerticalAlignment="Top"/>
-              </Border>
-              <ControlTemplate.Triggers>
-                <Trigger Property="IsKeyboardFocusWithin" Value="True">
-                  <Setter TargetName="bd" Property="BorderBrush" Value="#525A73"/>
-                </Trigger>
-              </ControlTemplate.Triggers>
-            </ControlTemplate>
-            """;
-        tb.Template = (ControlTemplate)System.Windows.Markup.XamlReader.Parse(roundedTbXaml);
+        var tb = CreateInput(placeholder, multiline);
+        tb.FontSize = 12.6;
+        tb.Padding = new Thickness(10, 6.5, 10, 6.5);
         return tb;
     }
 
@@ -1368,49 +1366,107 @@ public static class UiTheme
 /// </summary>
 public static class UiMotion
 {
+    public static bool Enabled => SystemParameters.ClientAreaAnimation && !SystemParameters.HighContrast;
+
+    // Long-running effects only have clocks while their host is on screen.
+    internal static void WatchMotion(FrameworkElement host, Action<bool> update)
+    {
+        Window? window = null;
+        bool attached = false;
+        void Refresh() => update(attached && host.IsVisible && Enabled &&
+            window?.WindowState != WindowState.Minimized);
+        void OnState(object? sender, EventArgs e) => Refresh();
+        void OnPreference(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is not (nameof(SystemParameters.ClientAreaAnimation) or nameof(SystemParameters.HighContrast) or null or "")) return;
+            if (host.Dispatcher.CheckAccess()) Refresh();
+            else host.Dispatcher.InvokeAsync(Refresh);
+        }
+        void Attach()
+        {
+            if (attached) return;
+            attached = true;
+            window = Window.GetWindow(host);
+            if (window != null) window.StateChanged += OnState;
+            SystemParameters.StaticPropertyChanged += OnPreference;
+            Refresh();
+        }
+        host.Loaded += (_, _) => Attach();
+        host.IsVisibleChanged += (_, _) => { if (attached) Refresh(); };
+        host.Unloaded += (_, _) =>
+        {
+            attached = false;
+            if (window != null) window.StateChanged -= OnState;
+            SystemParameters.StaticPropertyChanged -= OnPreference;
+            window = null;
+            update(false);
+        };
+        if (host.IsLoaded) Attach();
+    }
+
     private static readonly ExponentialEase OutExpo = new() { EasingMode = EasingMode.EaseOut, Exponent = 5.0 };
     private static readonly CubicEase OutCubic = new() { EasingMode = EasingMode.EaseOut };
     private static readonly QuinticEase OutQuint = new() { EasingMode = EasingMode.EaseOut };
 
-    public static void SlideFadeIn(UIElement element, double fromY = 10, double fromX = 0, int durationMs = 210, int delayMs = 0)
+    private static void Tween(IAnimatable target, DependencyProperty property, double from, double to, int ms,
+        IEasingFunction ease, int delay = 0)
+    {
+        if (!Enabled || (Math.Abs(from - to) < .0001 && delay == 0))
+        {
+            target.BeginAnimation(property, null);
+            return;
+        }
+        target.BeginAnimation(property, new DoubleAnimation(from, to, TimeSpan.FromMilliseconds(ms))
+        {
+            BeginTime = TimeSpan.FromMilliseconds(delay), EasingFunction = ease, FillBehavior = FillBehavior.Stop
+        });
+    }
+
+    public static void SlideFadeIn(UIElement element, double fromY = 10, double fromX = 0, int durationMs = 190, int delayMs = 0)
     {
         var offset = new TranslateTransform();
         element.RenderTransform = offset;
-        var duration = TimeSpan.FromMilliseconds(durationMs);
-        var delay = TimeSpan.FromMilliseconds(delayMs);
         element.Opacity = 1;
-        if (!SystemParameters.ClientAreaAnimation)
+        if (!Enabled)
         {
             element.BeginAnimation(UIElement.OpacityProperty, null);
             return;
         }
-        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(0, 1, duration)
+        var time = Math.Clamp(durationMs, 90, 220);
+        // Delayed animation clocks show the base value while waiting. Start the fade
+        // with a zero key frame instead, so a staggered item never flashes on screen.
+        if (delayMs > 0)
         {
-            BeginTime = delay, EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop,
-        });
-        if (fromY != 0) offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(fromY, 0, duration)
-            { BeginTime = delay, EasingFunction = OutExpo, FillBehavior = FillBehavior.Stop });
-        if (fromX != 0) offset.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(fromX, 0, duration)
-            { BeginTime = delay, EasingFunction = OutExpo, FillBehavior = FillBehavior.Stop });
+            var fade = new DoubleAnimationUsingKeyFrames { FillBehavior = FillBehavior.Stop };
+            fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.Zero)));
+            fade.KeyFrames.Add(new DiscreteDoubleKeyFrame(0, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delayMs))));
+            fade.KeyFrames.Add(new EasingDoubleKeyFrame(1, KeyTime.FromTimeSpan(TimeSpan.FromMilliseconds(delayMs + time)), OutCubic));
+            element.BeginAnimation(UIElement.OpacityProperty, fade);
+        }
+        else Tween(element, UIElement.OpacityProperty, .14, 1, Math.Min(time, 150), OutCubic);
+        Tween(offset, TranslateTransform.YProperty, fromY, 0, time, OutExpo, delayMs);
+        Tween(offset, TranslateTransform.XProperty, fromX, 0, time, OutExpo, delayMs);
     }
 
     public static void CrossfadeStage(UIElement element)
     {
-        // Retarget from the currently presented frame instead of flashing a blank conversation.
         var offset = new TranslateTransform();
         element.RenderTransform = offset;
-        double start = Math.Min(element.Opacity, .65);
-        element.Opacity = 1;
-        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(start, 1, TimeSpan.FromMilliseconds(120))
-            { EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop });
-        if (SystemParameters.ClientAreaAnimation)
-            offset.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(4, 0, TimeSpan.FromMilliseconds(145))
-                { EasingFunction = OutQuint, FillBehavior = FillBehavior.Stop });
+        double start = element.Opacity is > .8 and < 1 ? element.Opacity : .78;
+        element.SetCurrentValue(UIElement.OpacityProperty, 1d);
+        Tween(element, UIElement.OpacityProperty, start, 1, 110, OutCubic);
+        Tween(offset, TranslateTransform.YProperty, 3, 0, 145, OutQuint);
     }
 
     public static void SpringPopIn(UIElement element, double fromScale = 0.96, double fromY = 10.0, double stiffness = 430.0, double damping = 29.0, Point? origin = null)
     {
-        // WPF owns the clocks. A second request replaces the first, with no frame callbacks left behind.
+        element.Opacity = 1;
+        if (!Enabled)
+        {
+            element.BeginAnimation(UIElement.OpacityProperty, null);
+            element.RenderTransform = Transform.Identity;
+            return;
+        }
         var scale = new ScaleTransform();
         var move = new TranslateTransform();
         var group = new TransformGroup();
@@ -1418,24 +1474,32 @@ public static class UiMotion
         group.Children.Add(move);
         element.RenderTransformOrigin = origin ?? new Point(.5, .5);
         element.RenderTransform = group;
-        element.Opacity = 1;
-        element.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(.45, 1, TimeSpan.FromMilliseconds(125))
-            { EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop });
-        if (!SystemParameters.ClientAreaAnimation) return;
-        var duration = TimeSpan.FromSeconds(Math.Clamp(4.5 * damping / stiffness, .2, .42));
-        var grow = new DoubleAnimation(fromScale, 1, duration) { EasingFunction = OutQuint, FillBehavior = FillBehavior.Stop };
-        scale.BeginAnimation(ScaleTransform.ScaleXProperty, grow);
-        scale.BeginAnimation(ScaleTransform.ScaleYProperty, grow);
-        move.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(fromY, 0, duration)
-            { EasingFunction = OutQuint, FillBehavior = FillBehavior.Stop });
+        int ms = (int)Math.Clamp(3000 * damping / stiffness, 145, 225);
+        double initial = Math.Clamp(fromScale, .974, 1.015);
+        Tween(element, UIElement.OpacityProperty, .45, 1, 115, OutCubic);
+        Tween(scale, ScaleTransform.ScaleXProperty, initial, 1, ms, OutQuint);
+        Tween(scale, ScaleTransform.ScaleYProperty, initial, 1, ms, OutQuint);
+        Tween(move, TranslateTransform.YProperty, Math.Clamp(fromY, -7, 7), 0, ms, OutQuint);
     }
 
-    /// <summary>
-    /// macOS 级 60~144fps 惯性顺滑滚轮滚动（告别 Windows WPF 生硬的 48px 阶梯跳滚，静止自动卸载回调零 CPU 占用）。
-    /// </summary>
+    private static bool ChildCanScroll(ScrollViewer owner, object source, int delta)
+    {
+        // Honour the innermost editor, code block or reasoning panel until it reaches an edge.
+        for (var node = source as DependencyObject; node != null && node != owner;)
+        {
+            if (node is ScrollViewer nested && (delta > 0 ? nested.VerticalOffset > .5 :
+                nested.ScrollableHeight - nested.VerticalOffset > .5)) return true;
+            node = node is Visual or System.Windows.Media.Media3D.Visual3D
+                ? VisualTreeHelper.GetParent(node) : LogicalTreeHelper.GetParent(node);
+        }
+        return false;
+    }
+
     public static Action AttachSmoothScroll(ScrollViewer sv, Action<Action<double>>? registerShift = null)
     {
         double targetOffset = 0;
+        double lastPosition = double.NaN;
+        int stalls = 0;
         bool active = false;
         registerShift?.Invoke(delta => { if (active) targetOffset += delta; });
         long lastTicks = 0;
@@ -1451,6 +1515,14 @@ public static class UiMotion
             dt = Math.Clamp(dt, 0.004, 0.04);
 
             double cur = sv.VerticalOffset;
+            stalls = Math.Abs(cur - lastPosition) < .01 ? stalls + 1 : 0;
+            lastPosition = cur;
+            if (!sv.IsVisible || !Enabled || stalls >= 4)
+            {
+                if (sv.IsVisible) sv.ScrollToVerticalOffset(targetOffset);
+                Stop();
+                return;
+            }
             double maxOff = sv.ScrollableHeight;
             targetOffset = Math.Clamp(targetOffset, 0, Math.Max(0, maxOff));
             double diff = targetOffset - cur;
@@ -1469,16 +1541,20 @@ public static class UiMotion
         sv.PreviewMouseWheel += (_, e) =>
         {
             if ((System.Windows.Input.Keyboard.Modifiers & System.Windows.Input.ModifierKeys.Control) != 0) return;
-            if (!SystemParameters.ClientAreaAnimation || sv.ScrollableHeight <= 0.5) return;
+            if (!Enabled || e.Delta == 0 || sv.ScrollableHeight <= .5 || ChildCanScroll(sv, e.OriginalSource, e.Delta)) return;
+            int lines = SystemParameters.WheelScrollLines;
+            if (lines == 0) { e.Handled = true; return; }
             e.Handled = true;
             if (!active) targetOffset = sv.VerticalOffset;
             if (active && Math.Sign(e.Delta) == Math.Sign(targetOffset - sv.VerticalOffset))
                 targetOffset = sv.VerticalOffset; // Respond immediately to a reversed wheel.
-            // 将 Windows 每次滚轮 120 delta 映射为克制顺滑的 84px 目标位移并叠加惯性
-            targetOffset = Math.Clamp(targetOffset - (e.Delta / 120.0) * 84.0, 0, sv.ScrollableHeight);
-            if (!active)
+            double distance = lines < 0 ? sv.ViewportHeight : Math.Min(sv.ViewportHeight, 26d * lines);
+            targetOffset = Math.Clamp(targetOffset - e.Delta * distance / 120d, 0, sv.ScrollableHeight);
+            if (!active && Math.Abs(targetOffset - sv.VerticalOffset) > .1)
             {
                 active = true;
+                stalls = 0;
+                lastPosition = double.NaN;
                 lastTicks = System.Diagnostics.Stopwatch.GetTimestamp();
                 CompositionTarget.Rendering += renderHandler;
             }
@@ -1490,6 +1566,7 @@ public static class UiMotion
             active = false;
         }
         sv.Unloaded += (_, _) => Stop();
+        sv.IsVisibleChanged += (_, _) => { if (!sv.IsVisible) Stop(); };
         sv.PreviewKeyDown += (_, _) => Stop();
         sv.PreviewMouseDown += (_, _) => Stop();
         return Stop;
@@ -1497,68 +1574,69 @@ public static class UiMotion
 
     public static void PopOpen(UIElement element, Point? origin = null)
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
-        SpringPopIn(element, fromScale: 0.94, fromY: 8.0, stiffness: 470.0, damping: 32.0, origin: origin ?? new Point(0.5, 0.0));
+        SpringPopIn(element, fromScale: .978, fromY: 5, stiffness: 490, damping: 30, origin: origin ?? new Point(.5, 0));
     }
 
     public static void AnimateScale(ScaleTransform st, double target, int ms = 140)
     {
-        var d = new Duration(TimeSpan.FromMilliseconds(ms));
-        st.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(target, d) { EasingFunction = OutQuint });
-        st.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(target, d) { EasingFunction = OutQuint });
+        double x = st.ScaleX, y = st.ScaleY;
+        st.ScaleX = st.ScaleY = target;
+        Tween(st, ScaleTransform.ScaleXProperty, x, target, ms, OutQuint);
+        Tween(st, ScaleTransform.ScaleYProperty, y, target, ms, OutQuint);
     }
 
-    public static void AttachSpring(FrameworkElement el, double hoverScale = 1.025, double pressScale = 0.965)
+    public static void AttachSpring(FrameworkElement el, double hoverScale = 1.025, double pressScale = .965)
     {
-        var scale = new ScaleTransform(1, 1);
-        el.RenderTransformOrigin = new Point(0.5, 0.5);
+        var scale = new ScaleTransform();
+        el.RenderTransformOrigin = new Point(.5, .5);
         el.RenderTransform = scale;
-
-        void AnimateTo(double target, int ms, IEasingFunction ease)
-        {
-            var d = new Duration(TimeSpan.FromMilliseconds(ms));
-            scale.BeginAnimation(ScaleTransform.ScaleXProperty, new DoubleAnimation(target, d) { EasingFunction = ease });
-            scale.BeginAnimation(ScaleTransform.ScaleYProperty, new DoubleAnimation(target, d) { EasingFunction = ease });
-        }
-
-        el.MouseEnter += (_, _) => AnimateTo(hoverScale, 150, OutQuint);
-        el.MouseLeave += (_, _) => AnimateTo(1.0, 150, OutCubic);
-        el.PreviewMouseLeftButtonDown += (_, _) => AnimateTo(pressScale, 75, OutCubic);
-        el.PreviewMouseLeftButtonUp += (_, _) => AnimateTo(el.IsMouseOver ? hoverScale : 1.0, 160, OutQuint);
+        double hover = Math.Min(hoverScale, 1.025);
+        el.MouseEnter += (_, _) => { if (Enabled) AnimateScale(scale, hover); };
+        el.MouseLeave += (_, _) => AnimateScale(scale, 1);
+        el.PreviewMouseLeftButtonDown += (_, _) => { if (Enabled) AnimateScale(scale, Math.Max(pressScale, .96), 75); };
+        el.PreviewMouseLeftButtonUp += (_, _) => AnimateScale(scale, el.IsMouseOver && Enabled ? hover : 1);
+        el.LostMouseCapture += (_, _) => AnimateScale(scale, 1);
     }
 
     public static void AnimateOpacity(UIElement el, double to, int ms = 150)
     {
-        el.BeginAnimation(UIElement.OpacityProperty, new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(ms)))
-        {
-            EasingFunction = OutCubic,
-        });
+        double from = el.Opacity;
+        el.SetCurrentValue(UIElement.OpacityProperty, to);
+        Tween(el, UIElement.OpacityProperty, from, to, ms, OutCubic);
     }
 
     public static void AnimateY(TranslateTransform trans, double to, int ms = 160, bool spring = false)
     {
-        trans.BeginAnimation(TranslateTransform.YProperty, new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(ms)))
-        {
-            EasingFunction = spring ? OutExpo : OutCubic,
-        });
+        double from = trans.Y;
+        trans.Y = to;
+        Tween(trans, TranslateTransform.YProperty, from, to, ms, spring ? OutExpo : OutCubic);
     }
 
     public static void AnimateX(TranslateTransform trans, double to, int ms = 145)
     {
-        trans.BeginAnimation(TranslateTransform.XProperty, new DoubleAnimation(to, new Duration(TimeSpan.FromMilliseconds(ms)))
-        {
-            EasingFunction = OutQuint,
-        });
+        double from = trans.X;
+        trans.X = to;
+        Tween(trans, TranslateTransform.XProperty, from, to, ms, OutQuint);
     }
 
     public static void PulseBorder(Border card, Color pulseHex, Color restoreHex, int ms = 520)
     {
-        var b = new SolidColorBrush(restoreHex);
-        card.BorderBrush = b;
-        var anim = new ColorAnimationUsingKeyFrames { Duration = new Duration(TimeSpan.FromMilliseconds(ms)) };
-        anim.KeyFrames.Add(new EasingColorKeyFrame(pulseHex, KeyTime.FromPercent(0.22), OutCubic));
-        anim.KeyFrames.Add(new EasingColorKeyFrame(restoreHex, KeyTime.FromPercent(1.0), OutCubic));
-        b.BeginAnimation(SolidColorBrush.ColorProperty, anim);
+        if (!Enabled) return;
+        // Keep the original local brush. Replacing it would disconnect the composer focus handler.
+        if (card.BorderBrush is not SolidColorBrush brush || brush.IsFrozen || ReferenceEquals(brush, UiTheme.SurfaceComposerBorder)) return;
+        var anim = new ColorAnimationUsingKeyFrames { Duration = TimeSpan.FromMilliseconds(ms), FillBehavior = FillBehavior.Stop };
+        anim.KeyFrames.Add(new EasingColorKeyFrame(pulseHex, KeyTime.FromPercent(.20), OutCubic));
+        anim.KeyFrames.Add(new EasingColorKeyFrame(brush.GetAnimationBaseValue(SolidColorBrush.ColorProperty) is Color c ? c : restoreHex,
+            KeyTime.FromPercent(1), OutCubic));
+        brush.BeginAnimation(SolidColorBrush.ColorProperty, anim);
+    }
+
+    private static void ChangeColor(SolidColorBrush brush, Color color, int ms)
+    {
+        Color from = brush.Color;
+        brush.Color = color;
+        brush.BeginAnimation(SolidColorBrush.ColorProperty, Enabled && from != color ?
+            new ColorAnimation(from, color, TimeSpan.FromMilliseconds(ms)) { EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop } : null);
     }
 
     public static void AttachSmoothHover(Border target, Color normalBg, Color hoverBg, TranslateTransform? nudgeX = null, double nudgePx = 2.0, Func<bool>? skipCheck = null)
@@ -1570,13 +1648,13 @@ public static class UiMotion
         target.MouseEnter += (_, _) =>
         {
             if (skipCheck?.Invoke() == true) return;
-            bgBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(hoverBg, new Duration(TimeSpan.FromMilliseconds(110))) { EasingFunction = OutCubic });
+            ChangeColor(bgBrush, hoverBg, 110);
             if (nudgeX != null) AnimateX(nudgeX, nudgePx, 130);
         };
         target.MouseLeave += (_, _) =>
         {
             if (skipCheck?.Invoke() == true) return;
-            bgBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(cleanNormal, new Duration(TimeSpan.FromMilliseconds(130))) { EasingFunction = OutCubic });
+            ChangeColor(bgBrush, cleanNormal, 130);
             if (nudgeX != null) AnimateX(nudgeX, 0, 130);
         };
     }
@@ -1588,32 +1666,40 @@ public static class UiMotion
 
         void ApplyState(bool focused, bool hovered)
         {
-            var dur = new Duration(TimeSpan.FromMilliseconds(180));
-            bool light = UiTheme.IsLightTheme;
-            Color idleColor = light ? Color.FromRgb(0xE2, 0xE2, 0xE6) : Color.FromRgb(0x2A, 0x2A, 0x2E);
-            Color hoverColor = light ? Color.FromRgb(0xC8, 0xC8, 0xCE) : Color.FromRgb(0x3E, 0x3E, 0x44);
-            Color focusColor = light ? Color.FromRgb(0xA1, 0xA1, 0xAA) : Color.FromRgb(0x4E, 0x4E, 0x56);
-            Color c = focused ? focusColor : (hovered ? hoverColor : idleColor);
-            borderBrush.BeginAnimation(SolidColorBrush.ColorProperty, new ColorAnimation(c, dur) { EasingFunction = OutCubic });
-            shadow.BeginAnimation(DropShadowEffect.OpacityProperty, new DoubleAnimation(
-                light ? (focused ? 0.13 : 0.07) : (focused ? 0.36 : 0.24), dur) { EasingFunction = OutCubic });
-            shadow.BeginAnimation(DropShadowEffect.BlurRadiusProperty, new DoubleAnimation(focused ? 26.0 : 18.0, dur) { EasingFunction = OutCubic });
-            shadow.Color = Color.FromRgb(0x00, 0x00, 0x00);
+            var idle = UiTheme.SurfaceComposerBorder.Color;
+            var border = focused ? UiTheme.Spruce.Color : hovered ? UiTheme.LineStrong.Color : idle;
+            ChangeColor(borderBrush, border, 135);
+            // Avoid recomputing a large blur on every frame of the focus transition.
+            shadow.BlurRadius = 18;
+            shadow.Opacity = UiTheme.IsLightTheme ? (focused ? .09 : .055) : (focused ? .25 : .16);
+            shadow.Color = UiTheme.IsLightTheme ? Color.FromRgb(28, 47, 90) : Colors.Black;
         }
 
-        UiTheme.ThemeChanged += _ => ApplyState(focusTarget.IsKeyboardFocusWithin, card.IsMouseOver);
-        focusTarget.GotKeyboardFocus += (_, _) => ApplyState(true, card.IsMouseOver);
-        focusTarget.LostKeyboardFocus += (_, _) => ApplyState(false, card.IsMouseOver);
-        card.MouseEnter += (_, _) => { if (!focusTarget.IsKeyboardFocusWithin) ApplyState(false, true); };
-        card.MouseLeave += (_, _) => { if (!focusTarget.IsKeyboardFocusWithin) ApplyState(false, false); };
+        void Sync(bool _) => ApplyState(focusTarget.IsKeyboardFocusWithin, card.IsMouseOver);
+        card.Loaded += (_, _) => { UiTheme.ThemeChanged += Sync; Sync(false); };
+        card.Unloaded += (_, _) => UiTheme.ThemeChanged -= Sync;
+        focusTarget.IsKeyboardFocusWithinChanged += (_, _) => Sync(false);
+        card.MouseEnter += (_, _) => Sync(false);
+        card.MouseLeave += (_, _) => Sync(false);
     }
 
-    /// <summary>
-    /// Croli 同款金属扫光文字动效（croli-shimmer）：思考中 / 执行工具状态字自带 2.0s 线性高光掠过，替代廉价转圈。
-    /// </summary>
+    private static readonly DependencyProperty ShimmerRefresh = DependencyProperty.RegisterAttached(
+        "ShimmerRefresh", typeof(Action<bool>), typeof(UiMotion), new PropertyMetadata(null));
+
+    internal static void SetShimmer(TextBlock tb, bool live)
+    {
+        if (tb.GetValue(ShimmerRefresh) is Action<bool> set)
+            set(live);
+        else if (live) AttachShimmerText(tb);
+    }
+
     public static void AttachShimmerText(TextBlock tb)
     {
-        if (!SystemParameters.ClientAreaAnimation) return;
+        if (tb.GetValue(ShimmerRefresh) is Action<bool> existing)
+        {
+            existing(true);
+            return;
+        }
         Color baseC = UiTheme.InkMuted.Color;
         Color shineC = UiTheme.IsLightTheme ? Color.FromRgb(0x17, 0x17, 0x17) : Color.FromRgb(0xFF, 0xFF, 0xFF);
         var grad = new LinearGradientBrush
@@ -1634,15 +1720,35 @@ public static class UiMotion
         {
             RepeatBehavior = RepeatBehavior.Forever,
         };
-        tx.BeginAnimation(TranslateTransform.XProperty, anim);
-        tb.Foreground = grad;
+        bool visible = false, live = true;
+        void Refresh()
+        {
+            bool play = visible && live;
+            tb.Foreground = play ? grad : UiTheme.InkMuted;
+            tx.BeginAnimation(TranslateTransform.XProperty, play ? anim : null);
+        }
+        tb.SetValue(ShimmerRefresh, new Action<bool>(next =>
+        {
+            if (live == next) return;
+            live = next;
+            Refresh();
+        }));
+        WatchMotion(tb, active =>
+        {
+            visible = active;
+            Refresh();
+        });
     }
 
-    /// <summary>
-    /// Croli 同款「慢开快收」非对称阻尼折叠动效（展开 200ms OutQuint，收起 140ms OutCubic）。
-    /// </summary>
     public static void AnimateFold(FrameworkElement target, bool open)
     {
+        if (!Enabled)
+        {
+            target.BeginAnimation(UIElement.OpacityProperty, null);
+            target.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            target.Opacity = open ? 1 : 0;
+            return;
+        }
         double start = target.Visibility == Visibility.Visible ? target.Opacity : 0;
         target.Visibility = Visibility.Visible;
         target.Opacity = open ? 1 : 0;
@@ -1653,7 +1759,7 @@ public static class UiMotion
             if (target.Opacity < .001) target.Visibility = Visibility.Collapsed;
         };
         target.BeginAnimation(UIElement.OpacityProperty, fade);
-        if (open && SystemParameters.ClientAreaAnimation)
+        if (open && Enabled)
         {
             var move = new TranslateTransform();
             target.RenderTransform = move;
@@ -1676,106 +1782,7 @@ public static class UiMotion
             TextWrapping = TextWrapping.Wrap,
             HorizontalAlignment = HorizontalAlignment.Center,
         };
-        SlideFadeIn(heading, fromY: 6, durationMs: 225);
-        if (SystemParameters.ClientAreaAnimation)
-        {
-            var sweep = new TranslateTransform(1, 0);
-            var mask = new LinearGradientBrush(Colors.White, Colors.Transparent, 0)
-            {
-                RelativeTransform = sweep,
-            };
-            mask.GradientStops[0].Offset = .25;
-            mask.GradientStops[1].Offset = .75;
-            heading.OpacityMask = mask;
-            var reveal = new DoubleAnimation(-.75, 1, TimeSpan.FromMilliseconds(355))
-            {
-                EasingFunction = OutCubic, FillBehavior = FillBehavior.Stop,
-            };
-            reveal.Completed += (_, _) => heading.OpacityMask = null;
-            sweep.BeginAnimation(TranslateTransform.XProperty, reveal);
-        }
+        SlideFadeIn(heading, fromY: 4, durationMs: 170);
         return heading;
     }
 }
-
-/// <summary>
-/// 纯净建筑级空气光晕画布（零散碎噪点，深/浅双模自适应微距视差）。
-/// </summary>
-public sealed class StarfieldBackdrop : Canvas
-{
-    private readonly Ellipse _nebulaA;
-    private readonly Ellipse _nebulaB;
-    private readonly DispatcherTimer _timer;
-    private double _time;
-    private double _targetPx;
-    private double _targetPy;
-    private double _px;
-    private double _py;
-    private double _warpBoost;
-
-    public StarfieldBackdrop(int starCount = 62)
-    {
-        IsHitTestVisible = false;
-        ClipToBounds = true;
-
-        _nebulaA = new Ellipse { Width = 860, Height = 460 };
-        SetLeft(_nebulaA, 140);
-        SetTop(_nebulaA, -120);
-        Children.Add(_nebulaA);
-
-        _nebulaB = new Ellipse { Width = 560, Height = 360 };
-        SetLeft(_nebulaB, 340);
-        SetTop(_nebulaB, 140);
-        Children.Add(_nebulaB);
-
-        ApplyBackdropTheme(UiTheme.IsLightTheme);
-        UiTheme.ThemeChanged += light => Dispatcher.Invoke(() => ApplyBackdropTheme(light));
-        _ = starCount;
-
-        SizeChanged += (_, _) => StepStars();
-        _timer = new DispatcherTimer(DispatcherPriority.Background) { Interval = TimeSpan.FromMilliseconds(90) };
-        _timer.Tick += (_, _) => StepStars();
-        Loaded += (_, _) => { StepStars(); _timer.Start(); };
-        Unloaded += (_, _) => _timer.Stop();
-    }
-
-    private void ApplyBackdropTheme(bool light)
-    {
-        // 纯净零条带架构级画布：去除低色深下会产生同心圆色阶的微弱渐变，保持深/浅双模绝对通透锐利
-        _nebulaA.Fill = Brushes.Transparent;
-        _nebulaB.Fill = Brushes.Transparent;
-        _ = light;
-    }
-
-    public void SetParallax(double normX, double normY)
-    {
-        _targetPx = Math.Clamp(normX, -1.0, 1.0);
-        _targetPy = Math.Clamp(normY, -1.0, 1.0);
-    }
-
-    public void TriggerWarp(double intensity = 1.0)
-    {
-        _warpBoost = Math.Min(1.6, _warpBoost + intensity);
-    }
-
-    private void StepStars()
-    {
-        double w = Math.Max(ActualWidth, 320);
-        double h = Math.Max(ActualHeight, 240);
-
-        _time += 0.055;
-        _px += (_targetPx - _px) * 0.10;
-        _py += (_targetPy - _py) * 0.10;
-        _warpBoost *= 0.92;
-        if (_warpBoost < 0.005) _warpBoost = 0;
-
-        // 顶部柔和空气光晕随鼠标产生极克制的空间视差
-        SetLeft(_nebulaA, (w - _nebulaA.Width) * 0.5 - _px * 20);
-        SetTop(_nebulaA, -150 - _py * 14);
-        SetLeft(_nebulaB, (w - _nebulaB.Width) * 0.5 + _px * 26);
-        SetTop(_nebulaB, Math.Max(40, h * 0.24) + _py * 18);
-    }
-}
-
-// AvatarControl 已迁移至独立模块 GrokBotAvatar.cs（Grok Bot 风格 3D 圆润卡通形象 + 全局 60fps 视线追踪与自然眨眼）。
-

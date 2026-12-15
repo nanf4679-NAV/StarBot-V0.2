@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Text.Json.Nodes;
 using System.Windows;
+using System.Windows.Automation;
 using System.Windows.Controls;
 using System.Windows.Controls.Primitives;
 using System.Windows.Input;
@@ -46,23 +47,12 @@ public sealed class QuickCreateBotDialog : Window
         JsonArray? apiPresets = null)
     {
         var bottom = new StackPanel();
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "新建 Bot", 548, 748, bottom);
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "新建 Bot", 570, 715, bottom);
 
         var sources = BuildAvailableSources(roles, providers, apiPresets);
-
-        // 1. 顶部订阅复用状态提示条（极简中性灰条 + 6px 翡翠圆点，告别整片绿框）
-        var readyHintBanner = new Border
-        {
-            Background = UiTheme.CardSoft,
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(10),
-            Padding = new Thickness(12, 8, 12, 8),
-            Margin = new Thickness(0, 0, 0, 12),
-        };
-        var readyHintDock = new DockPanel();
+        var readyHintDock = new DockPanel { Margin = new Thickness(0, 4, 0, 6) };
         var manageSubLink = UiTheme.CreatePillButton("管理订阅 →", quiet: true);
-        manageSubLink.FontSize = 11.4;
+        manageSubLink.FontSize = 12;
         manageSubLink.Foreground = UiTheme.InkSecondary;
         manageSubLink.Padding = new Thickness(8, 2, 8, 2);
         manageSubLink.Click += (_, _) =>
@@ -71,15 +61,6 @@ public sealed class QuickCreateBotDialog : Window
             Close();
         };
         DockPanel.SetDock(manageSubLink, Dock.Right);
-        var readyHintDot = new System.Windows.Shapes.Ellipse
-        {
-            Width = 6.5,
-            Height = 6.5,
-            Fill = UiTheme.Emerald,
-            VerticalAlignment = VerticalAlignment.Center,
-            Margin = new Thickness(0, 0, 7, 0),
-        };
-        DockPanel.SetDock(readyHintDot, Dock.Left);
         var readyHintText = new TextBlock
         {
             FontSize = 12,
@@ -88,39 +69,66 @@ public sealed class QuickCreateBotDialog : Window
             TextWrapping = TextWrapping.Wrap,
         };
         readyHintDock.Children.Add(manageSubLink);
-        readyHintDock.Children.Add(readyHintDot);
         readyHintDock.Children.Add(readyHintText);
-        readyHintBanner.Child = readyHintDock;
-        body.Children.Add(readyHintBanner);
+        AutomationProperties.SetLiveSetting(readyHintText, AutomationLiveSetting.Polite);
 
-        // 2. 实时预览卡通形象 + Bot 名称
         string selectedAvatarKey = AvatarControl.PickerPresets[0].AvatarKey;
         string selectedColorHex = "";
         var previewHost = new Border
         {
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 12, 0),
+            Cursor = Cursors.Hand, ToolTip = "头像与配色"
         };
 
         var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         DockPanel.SetDock(previewHost, Dock.Left);
         topRow.Children.Add(previewHost);
+        var appearance = UiTheme.CreatePillButton("头像与配色", quiet: true);
+        appearance.VerticalAlignment = VerticalAlignment.Bottom;
+        appearance.Margin = new Thickness(8, 0, 0, 1);
+        appearance.FontSize = 12;
+        DockPanel.SetDock(appearance, Dock.Right);
+        topRow.Children.Add(appearance);
 
         var nameStack = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
         nameStack.Children.Add(StarryDialogChrome.Label("Bot 名称"));
-        var nameInput = UiTheme.CreateInputBox();
-        nameInput.Text = "";
+        var nameInput = UiTheme.CreateInputBox("给助手取个名字");
+        nameInput.MaxLength = 28;
+        AutomationProperties.SetName(nameInput, "Bot 名称");
         nameStack.Children.Add(nameInput);
         topRow.Children.Add(nameStack);
         body.Children.Add(topRow);
 
-        // 2b. 可视化雕塑小伴形象 + 专属陶瓷色选择器（实时跟随鼠标转眼睛）
-        var profile = new StackPanel();
-        profile.Children.Add(StarryDialogChrome.Label("头像与配色"));
+        // Keep the picker alive when folded so changing the template preserves the chosen color.
+        var profile = new StackPanel { Visibility = Visibility.Collapsed };
+        body.Children.Add(profile);
+        AutomationProperties.SetName(appearance, "头像与配色");
+        void SetPicker(bool open)
+        {
+            profile.Visibility = open ? Visibility.Visible : Visibility.Collapsed;
+            appearance.Content = open ? "收起外观" : "头像与配色";
+            AutomationProperties.SetItemStatus(appearance, open ? "已展开" : "已收起");
+            if (open && UiMotion.Enabled)
+                UiMotion.SlideFadeIn(profile, fromY: 3, durationMs: 125);
+        }
+        SetPicker(false);
+        appearance.Click += (_, _) => SetPicker(!profile.IsVisible);
+        previewHost.MouseLeftButtonUp += (_, _) => SetPicker(!profile.IsVisible);
+        KeyDown += (_, e) =>
+        {
+            if (e.Key != Key.Escape || e.Handled) return;
+            e.Handled = true;
+            if (e.IsRepeat) return;
+            if (profile.IsVisible) { SetPicker(false); appearance.Focus(); }
+            else Close();
+        };
         var avatarGrid = new UniformGrid { Columns = 6, Margin = new Thickness(0, 2, 0, 6) };
+        KeyboardNavigation.SetTabNavigation(avatarGrid, KeyboardNavigationMode.Once);
         var avatarTiles = new Dictionary<string, (Border Tile, Border AvHost)>(StringComparer.Ordinal);
         var colorRings = new List<(string Token, Border Ring)>();
-        var customHexInput = UiTheme.CreateInputBox();
+        var customHexInput = UiTheme.CreateInputBox("#RRGGBB");
+        AutomationProperties.SetName(customHexInput, "自定义颜色");
         customHexInput.Width = 96;
         customHexInput.Padding = new Thickness(7, 3.5, 7, 3.5);
         customHexInput.FontSize = 11.2;
@@ -134,8 +142,9 @@ public sealed class QuickCreateBotDialog : Window
             foreach (var kv in avatarTiles)
             {
                 bool active = kv.Key == selectedAvatarKey;
-                kv.Value.Tile.Background = active ? UiTheme.CardHover : UiTheme.CardSoft;
-                kv.Value.Tile.BorderBrush = active ? UiTheme.InkPrimary : UiTheme.LineBorder;
+                kv.Value.Tile.Background = active ? UiTheme.CardHover : Brushes.Transparent;
+                kv.Value.Tile.BorderBrush = active ? UiTheme.InkPrimary : kv.Value.Tile.IsKeyboardFocused ? UiTheme.InkSecondary : Brushes.Transparent;
+                AutomationProperties.SetItemStatus(kv.Value.Tile, active ? "已选" : "");
                 if (renderedColor != selectedColorHex)
                     kv.Value.AvHost.Child = new AvatarControl(kv.Key, 40, previewColorHex: selectedColorHex)
                     {
@@ -146,8 +155,9 @@ public sealed class QuickCreateBotDialog : Window
             foreach (var (tok, ring) in colorRings)
             {
                 bool active = string.Equals(tok, selectedColorHex, StringComparison.OrdinalIgnoreCase);
-                ring.BorderBrush = active ? UiTheme.InkPrimary : Brushes.Transparent;
+                ring.BorderBrush = active ? UiTheme.InkPrimary : ring.IsKeyboardFocused ? UiTheme.InkSecondary : Brushes.Transparent;
                 ring.BorderThickness = new Thickness(active ? 1.8 : 1.0);
+                AutomationProperties.SetItemStatus(ring, active ? "已选" : "");
             }
             if (!syncingColorText)
             {
@@ -162,6 +172,24 @@ public sealed class QuickCreateBotDialog : Window
             if (selectedAvatarKey == key) return;
             selectedAvatarKey = key;
             RefreshAvatarSelection();
+        }
+
+        static void Choice(Border item, string name, Action select)
+        {
+            item.Focusable = true;
+            AutomationProperties.SetName(item, name);
+            item.IsKeyboardFocusedChanged += (_, _) =>
+            {
+                if (AutomationProperties.GetItemStatus(item) != "已选")
+                    item.BorderBrush = item.IsKeyboardFocused ? UiTheme.InkSecondary : Brushes.Transparent;
+            };
+            item.KeyDown += (_, e) =>
+            {
+                if (e.Key is not (Key.Space or Key.Enter)) return;
+                e.Handled = true;
+                if (!e.IsRepeat) select();
+            };
+            item.MouseLeftButtonUp += (_, _) => select();
         }
 
         foreach (var preset in AvatarControl.PickerPresets)
@@ -188,17 +216,17 @@ public sealed class QuickCreateBotDialog : Window
                 Margin = new Thickness(0, 4, 0, 0),
             });
             tile.Child = tileStack;
-            tile.MouseLeftButtonUp += (_, _) => SelectAvatar(capKey);
+            Choice(tile, preset.Label, () => SelectAvatar(capKey));
             avatarTiles[capKey] = (tile, avHost);
             avatarGrid.Children.Add(tile);
         }
         profile.Children.Add(avatarGrid);
 
-        // 2c. 专属陶瓷色圆点条 + 自定义 HEX 输入
         var colorRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
         DockPanel.SetDock(customHexInput, Dock.Right);
         colorRow.Children.Add(customHexInput);
         var swatchPanel = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
+        KeyboardNavigation.SetTabNavigation(swatchPanel, KeyboardNavigationMode.Once);
         foreach (var sw in AvatarAppearanceStore.ColorSwatches.Take(12))
         {
             string capVal = sw.Value;
@@ -237,11 +265,11 @@ public sealed class QuickCreateBotDialog : Window
                 BorderBrush = UiTheme.LineBorder,
                 BorderThickness = new Thickness(0.7),
             };
-            ring.MouseLeftButtonUp += (_, _) =>
+            Choice(ring, sw.Name, () =>
             {
                 selectedColorHex = capVal;
                 RefreshAvatarSelection();
-            };
+            });
             colorRings.Add((capVal, ring));
             swatchPanel.Children.Add(ring);
         }
@@ -271,33 +299,49 @@ public sealed class QuickCreateBotDialog : Window
 
         RefreshAvatarSelection();
 
-        // 3. 快捷人设模板胶囊（一键填入简介与提示词）
+        var modelsBlock = new StackPanel();
+        body.Children.Add(modelsBlock);
+        body.Children.Add(new Border { Height = 1, Margin = new Thickness(0, 4, 0, 8), Background = UiTheme.LineBorder });
         body.Children.Add(StarryDialogChrome.Label("角色模板"));
-        var tplWrap = new WrapPanel { Margin = new Thickness(0, 2, 0, 8) };
-        var descInput = UiTheme.CreateInputBox();
+        var tplWrap = new WrapPanel { Margin = new Thickness(0, 3, 0, 1) };
+        var descInput = UiTheme.CreateInputBox("留空时自动生成");
         var sysInput = UiTheme.CreateInputBox(multiline: true);
-        sysInput.Height = 62;
+        sysInput.Height = 74;
+        AutomationProperties.SetName(descInput, "一句话简介");
+        AutomationProperties.SetName(sysInput, "角色指令");
 
         var templates = new (string Label, string DefName, string Avatar, string Desc, string Sys)[]
         {
-            ("💬 日常聊天", "聊天搭子", "🐰", "自然轻松的日常对话与百科解答助手", "你是用户的私人聊天搭子。说话自然真诚、有温度、不机械不端着，默认使用简体中文清晰回答。"),
-            ("💻 代码开发", "代码专家", "🦁", "负责代码编写、排查 Bug 与架构设计", "你是资深全栈软件工程师，擅长用最小改动解决复杂问题，代码清晰健壮，默认使用简体中文解释。"),
-            ("🔍 深度调研", "调研助手", "🦉", "搜集资料、对比方案并输出结构化结论", "你是专业的行业与技术调研员，善于拆解问题、核实信息并输出结论先行的简体中文简报。"),
-            ("✍️ 写作润色", "文字编辑", "🐱", "文案撰写、内容润色、摘要提炼与翻译", "你是资深中文内容编辑，文风克制高级、逻辑清晰，帮用户把想法打磨成高质量成稿。"),
-            ("🌐 效率管家", "效率管家", "🐨", "规划日程、整理待办与推进执行计划", "你是高效的个人助理，擅长将模糊目标拆解为清晰的行动清单与优先级，使用简体中文沟通。"),
+            ("日常聊天", "聊天搭子", "🐰", "自然轻松的日常对话与百科解答助手", "你是用户的私人聊天搭子。说话自然真诚、有温度、不机械不端着，默认使用简体中文清晰回答。"),
+            ("代码开发", "代码专家", "🦁", "负责代码编写、排查 Bug 与架构设计", "你是资深全栈软件工程师，擅长用最小改动解决复杂问题，代码清晰健壮，默认使用简体中文解释。"),
+            ("深度调研", "调研助手", "🦉", "搜集资料、对比方案并输出结构化结论", "你是专业的行业与技术调研员，善于拆解问题、核实信息并输出结论先行的简体中文简报。"),
+            ("写作润色", "文字编辑", "🐱", "文案撰写、内容润色、摘要提炼与翻译", "你是资深中文内容编辑，文风克制高级、逻辑清晰，帮用户把想法打磨成高质量成稿。"),
+            ("效率管家", "效率管家", "🐨", "规划日程、整理待办与推进执行计划", "你是高效的个人助理，擅长将模糊目标拆解为清晰的行动清单与优先级，使用简体中文沟通。"),
         };
+        string? suggestedName = null;
+        Button? selectedTemplate = null;
         foreach (var tpl in templates)
         {
             var t = tpl;
-            var chip = UiTheme.CreatePillButton(t.Label, quiet: true);
-            chip.FontSize = 11.4;
-            chip.Padding = new Thickness(10, 4, 10, 4);
+            var chip = UiTheme.CreatePillButton(t.Label);
+            chip.FontSize = 12;
+            chip.Padding = new Thickness(12, 5, 12, 5);
             chip.Margin = new Thickness(0, 0, 6, 6);
-            chip.Background = UiTheme.CardSoft;
-            chip.BorderBrush = UiTheme.LineBorder;
+            chip.ToolTip = t.Desc;
             chip.Click += (_, _) =>
             {
-                if (string.IsNullOrWhiteSpace(nameInput.Text)) nameInput.Text = t.DefName;
+                if (selectedTemplate != null)
+                {
+                    selectedTemplate.BorderBrush = UiTheme.LineBorder;
+                    selectedTemplate.Background = UiTheme.CardWhite;
+                    AutomationProperties.SetItemStatus(selectedTemplate, "");
+                }
+                selectedTemplate = chip;
+                chip.BorderBrush = UiTheme.InkSecondary;
+                chip.Background = UiTheme.CardHover;
+                AutomationProperties.SetItemStatus(chip, "已选");
+                if (string.IsNullOrWhiteSpace(nameInput.Text) || nameInput.Text == suggestedName)
+                    nameInput.Text = suggestedName = t.DefName;
                 descInput.Text = t.Desc;
                 sysInput.Text = t.Sys;
                 SelectAvatar(t.Avatar);
@@ -306,26 +350,15 @@ public sealed class QuickCreateBotDialog : Window
         }
         body.Children.Add(tplWrap);
 
-        // 4. 简介与系统人设
-        body.Children.Add(StarryDialogChrome.Label("一句话简介（可留空，自动生成）"));
+        body.Children.Add(StarryDialogChrome.Label("一句话简介"));
         descInput.Margin = new Thickness(0, 0, 0, 8);
         body.Children.Add(descInput);
 
         body.Children.Add(StarryDialogChrome.Label("角色指令"));
         sysInput.Text = "你是用户的专属 AI 助手，回答清晰可靠、直接给结论，默认使用简体中文。";
-        sysInput.Margin = new Thickness(0, 0, 0, 12);
+        sysInput.Margin = new Thickness(0, 0, 0, 3);
         body.Children.Add(sysInput);
 
-        // 5. 模型选择（仅选已导入订阅与具体型号，彻底告别重填 API Key / 地址）
-        var modelCard = new Border
-        {
-            Background = UiTheme.CardWhite,
-            BorderBrush = UiTheme.LineBorder,
-            BorderThickness = new Thickness(1),
-            CornerRadius = new CornerRadius(12),
-            Padding = new Thickness(12, 10, 12, 10),
-            Margin = new Thickness(0, 0, 0, 8),
-        };
         var modelGrid = new Grid();
         modelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.15, GridUnitType.Star) });
         modelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(10) });
@@ -333,33 +366,44 @@ public sealed class QuickCreateBotDialog : Window
 
         var srcStack = new StackPanel();
         srcStack.Children.Add(StarryDialogChrome.Label("模型来源"));
-        var sourceCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5) };
+        var sourceCombo = new ComboBox { MinHeight = 33, Padding = new Thickness(8, 5, 8, 5) };
+        AutomationProperties.SetName(sourceCombo, "模型来源");
         foreach (var s in sources)
         {
             sourceCombo.Items.Add(new ComboBoxItem { Content = s.Label, Tag = s });
         }
-        srcStack.Children.Add(sourceCombo);
+        var sourceField = new Grid();
+        sourceField.Children.Add(sourceCombo);
+        var sourceHint = new TextBlock
+        {
+            Text = "选择本机工具或平台", FontSize = 12.5, Foreground = UiTheme.InkSecondary,
+            Margin = new Thickness(11, 0, 25, 0), IsHitTestVisible = false,
+            VerticalAlignment = VerticalAlignment.Center, TextTrimming = TextTrimming.CharacterEllipsis,
+        };
+        sourceField.Children.Add(sourceHint);
+        srcStack.Children.Add(sourceField);
         Grid.SetColumn(srcStack, 0);
 
         var mdlStack = new StackPanel();
         mdlStack.Children.Add(StarryDialogChrome.Label("模型型号"));
-        var modelCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5), IsEditable = false };
+        var modelCombo = new ComboBox { MinHeight = 33, Padding = new Thickness(8, 5, 8, 5), IsEditable = false };
+        AutomationProperties.SetName(modelCombo, "模型型号");
         mdlStack.Children.Add(modelCombo);
         Grid.SetColumn(mdlStack, 2);
 
         modelGrid.Children.Add(srcStack);
         modelGrid.Children.Add(mdlStack);
-        modelCard.Child = modelGrid;
-        body.Children.Insert(body.Children.IndexOf(topRow) + 1, modelCard);
-        body.Children.Add(profile);
+        modelsBlock.Children.Add(modelGrid);
+        modelsBlock.Children.Add(readyHintDock);
 
         void ShowSourceHint()
         {
             var opt = (sourceCombo.SelectedItem as ComboBoxItem)?.Tag as ModelSourceOption;
-            readyHintDot.Fill = opt?.IsImportedSub == true ? UiTheme.Emerald : UiTheme.InkMuted;
+            sourceHint.Visibility = opt == null ? Visibility.Visible : Visibility.Collapsed;
+            modelCombo.IsEnabled = opt != null;
             readyHintText.Text = opt switch
             {
-                null => "请选择模型来源，或先在「管理订阅」里接入平台。",
+                null => "可沿用命令行工具的登录，或添加 API 密钥。",
                 { IsImportedSub: true } => $"沿用「{opt.SubscriptionName}」的密钥。",
                 { IsCli: true, Installed: false } => $"未检测到 {opt.SubscriptionName}。可先创建，使用前请安装并登录。",
                 { IsCli: true, Installed: true } => $"已找到 {opt.SubscriptionName}，首次发言时确认登录是否可用。",
@@ -387,10 +431,9 @@ public sealed class QuickCreateBotDialog : Window
                     modelCombo.Items.Add(new ComboBoxItem { Content = m, Tag = m });
                 }
             }
-            if (modelCombo.Items.Count > 0)
-            {
-                modelCombo.SelectedIndex = 0;
-            }
+            if (modelCombo.Items.Count == 0)
+                modelCombo.Items.Add(new ComboBoxItem { Content = "默认模型", Tag = "" });
+            modelCombo.SelectedIndex = 0;
         }
 
         sourceCombo.SelectionChanged += (_, _) => SyncSelectedSource();
@@ -423,6 +466,9 @@ public sealed class QuickCreateBotDialog : Window
             Margin = new Thickness(0, 4, 0, 0),
         };
         bottom.Children.Add(notice);
+        nameInput.TextChanged += (_, _) => notice.Visibility = Visibility.Collapsed;
+        sourceCombo.SelectionChanged += (_, _) => notice.Visibility = Visibility.Collapsed;
+        modelCombo.SelectionChanged += (_, _) => notice.Visibility = Visibility.Collapsed;
 
         var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 12, 0, 0) };
         var cancelBtn = UiTheme.CreatePillButton("取消", quiet: true);
@@ -438,7 +484,7 @@ public sealed class QuickCreateBotDialog : Window
             string botName = nameInput.Text.Trim();
             if (string.IsNullOrEmpty(botName))
             {
-                notice.Text = "请先给新 Bot 起个名字（比如「聊天搭子」或「调研助手」）。";
+                notice.Text = "请填写 Bot 名称，也可以选择一个角色模板。";
                 notice.Visibility = Visibility.Visible;
                 nameInput.Focus();
                 return;
@@ -454,7 +500,9 @@ public sealed class QuickCreateBotDialog : Window
             {
                 notice.Text = "请选择模型来源和型号。";
                 notice.Visibility = Visibility.Visible;
-                notice.BringIntoView();
+                var missing = sourceCombo.SelectedItem == null ? sourceCombo : modelCombo;
+                missing.Focus();
+                missing.BringIntoView();
                 return;
             }
             string chosenModel = ((modelCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "").Trim();
@@ -519,7 +567,13 @@ public sealed class QuickCreateBotDialog : Window
         footer.Children.Add(createBtn);
         bottom.Children.Add(footer);
 
-        Loaded += (_, _) => nameInput.Focus();
+        Loaded += (_, _) =>
+        {
+            // Keep the action buttons in place as the avatar picker and inline errors open.
+            Height = ActualHeight;
+            SizeToContent = SizeToContent.Manual;
+            nameInput.Focus();
+        };
     }
 
     private static List<ModelSourceOption> BuildAvailableSources(JsonArray roles, JsonObject providers, JsonArray? apiPresets)

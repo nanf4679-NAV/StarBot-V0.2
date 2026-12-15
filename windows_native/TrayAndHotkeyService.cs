@@ -9,7 +9,6 @@ using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Interop;
 using System.Windows.Media;
-using System.Windows.Media.Animation;
 using System.Windows.Media.Effects;
 using Microsoft.Win32;
 using IoPath = System.IO.Path;
@@ -462,7 +461,7 @@ public sealed class StarryTrayPopupWindow : Window
         AddAction("退出星穹小伴", "power", onExit);
 
         KeyboardNavigation.SetTabNavigation(_rows, KeyboardNavigationMode.Cycle);
-        var shell = new Grid { MinWidth = 228, Margin = new Thickness(9) };
+        var shell = new Grid { MinWidth = 226, Margin = new Thickness(8) };
         shell.Children.Add(new Border
         {
             Background = UiTheme.PopupBg,
@@ -471,20 +470,22 @@ public sealed class StarryTrayPopupWindow : Window
             CornerRadius = new CornerRadius(9),
             Effect = new DropShadowEffect
             {
-                BlurRadius = 11, ShadowDepth = 2, Direction = 270,
-                Opacity = UiTheme.IsLightTheme ? .15 : .32,
+                BlurRadius = 10, ShadowDepth = 2, Direction = 270,
+                Opacity = UiTheme.IsLightTheme ? .12 : .25,
             },
         });
-        _rows.Margin = new Thickness(6);
-        shell.Children.Add(_rows);
+        shell.Children.Add(new ScrollViewer
+        {
+            Content = _rows, Margin = new Thickness(5), MaxHeight = Math.Max(64, SystemParameters.WorkArea.Height - 28),
+            HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled, VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
+            Focusable = false,
+        });
         Content = shell;
 
         Deactivated += (_, _) => Dismiss();
         Closing += (_, _) => _closing = true;
         PreviewKeyDown += Navigate;
-        if (SystemParameters.ClientAreaAnimation)
-            Loaded += (_, _) => shell.BeginAnimation(OpacityProperty,
-                new DoubleAnimation(0, 1, TimeSpan.FromMilliseconds(85)) { FillBehavior = FillBehavior.Stop });
+        Loaded += (_, _) => UiMotion.SlideFadeIn(shell, fromY: 2, durationMs: 105);
     }
 
     private static FrameworkElement RowIcon(string name)
@@ -505,7 +506,7 @@ public sealed class StarryTrayPopupWindow : Window
         };
     }
 
-    private void AddRow(ButtonBase control, string title, FrameworkElement icon, string shortcut = "")
+    private void AddRow(ButtonBase control, string title, FrameworkElement icon, string shortcut = "", TextBlock? feedback = null)
     {
         var row = new DockPanel { Margin = new Thickness(10, 0, 10, 0) };
         row.Children.Add(new Grid { Width = 16, Margin = new Thickness(0, 0, 11, 0), Children = { icon } });
@@ -520,13 +521,19 @@ public sealed class StarryTrayPopupWindow : Window
             row.Children.Add(hint);
             AutomationProperties.SetAcceleratorKey(control, shortcut);
         }
+        if (feedback != null)
+        {
+            DockPanel.SetDock(feedback, Dock.Right);
+            row.Children.Add(feedback);
+        }
         row.Children.Add(new TextBlock
         {
             Text = title, VerticalAlignment = VerticalAlignment.Center, FontSize = 13,
             Foreground = UiTheme.InkPrimary,
         });
         control.Content = row;
-        control.MinHeight = 34;
+        control.MinHeight = 35;
+        control.Cursor = Cursors.Hand;
         control.FocusVisualStyle = null;
         control.Template = RowTemplate;
         AutomationProperties.SetName(control, title);
@@ -572,41 +579,51 @@ public sealed class StarryTrayPopupWindow : Window
     private void AddOption(string title, bool initial, Func<bool, bool> save)
     {
         var toggle = new CheckBox { IsChecked = initial };
-        var tick = UiTheme.CreateVectorIcon("check", UiTheme.PrimaryBtnFg, 9);
+        var tick = UiTheme.CreateVectorIcon("check", UiTheme.InkPrimary, 9);
         var box = new Border
         {
             Width = 14, Height = 14, CornerRadius = new CornerRadius(3),
             BorderThickness = new Thickness(1), Child = tick,
         };
+        var feedback = new TextBlock
+        {
+            Text = "未保存", FontSize = 12, Foreground = UiTheme.DangerText,
+            VerticalAlignment = VerticalAlignment.Center, Visibility = Visibility.Collapsed,
+        };
         void Sync()
         {
             bool enabled = toggle.IsChecked == true;
             tick.Visibility = enabled ? Visibility.Visible : Visibility.Hidden;
-            box.BorderBrush = enabled ? UiTheme.PrimaryBtnBg : UiTheme.InkMuted;
-            box.Background = enabled ? UiTheme.PrimaryBtnBg : Brushes.Transparent;
+            box.BorderBrush = enabled ? UiTheme.InkSecondary : UiTheme.InkMuted;
+            box.Background = enabled ? UiTheme.CardHover : Brushes.Transparent;
         }
         bool restoring = false;
         void Changed(object sender, RoutedEventArgs e)
         {
             if (restoring) return;
             bool value = toggle.IsChecked == true;
-            if (!save(value))
+            bool saved = save(value);
+            if (!saved)
             {
                 restoring = true;
                 toggle.IsChecked = !value;
                 restoring = false;
             }
             Sync();
+            feedback.Visibility = saved ? Visibility.Collapsed : Visibility.Visible;
+            AutomationProperties.SetItemStatus(toggle, saved ? "" : "设置未保存，已恢复原值");
+            if (!saved) UiMotion.SlideFadeIn(feedback, fromY: 1, durationMs: 115);
+            else if (value) UiMotion.SlideFadeIn(tick, fromY: 1, durationMs: 100);
         }
         toggle.Checked += Changed;
         toggle.Unchecked += Changed;
         Sync();
-        AddRow(toggle, title, box);
+        AddRow(toggle, title, box, feedback: feedback);
     }
 
     private void Divider() => _rows.Children.Add(new Border
     {
-        Height = 1, Background = UiTheme.PopupBorder, Margin = new Thickness(7, 4, 7, 4),
+        Height = 1, Background = UiTheme.PopupBorder, Margin = new Thickness(9, 4, 9, 4),
     });
 
     private void Navigate(object sender, KeyEventArgs e)

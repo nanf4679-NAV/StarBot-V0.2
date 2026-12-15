@@ -453,13 +453,14 @@ class V02AuditFixesTests(unittest.TestCase):
         manifest = (ROOT / 'android' / 'AndroidManifest.xml').read_text(encoding='utf-8')
         plugin = json.loads((ROOT / '.antigravity-plugin' / 'plugin.json').read_text(encoding='utf-8'))
         csproj = (ROOT / 'windows_native' / 'AgyWorkbench.csproj').read_text(encoding='utf-8')
-        # Windows hotfixes can add a fourth component without cutting a mobile release.
+        # Windows allows a hotfix number or a preview label. File versions stay numeric.
         import re
         from xml.etree import ElementTree as ET
         project = ET.fromstring(csproj)
         version = project.findtext('.//Version')
-        self.assertRegex(version, r'^\d+\.\d+\.\d+(?:\.\d+)?$')
-        file_version = version if version.count('.') == 3 else version + '.0'
+        self.assertRegex(version, r'^\d+\.\d+\.\d+(?:\.\d+|-preview\.[1-9]\d*)?$')
+        numeric = version.partition('-')[0]
+        file_version = numeric if numeric.count('.') == 3 else numeric + '.0'
         for field in ('AssemblyVersion', 'FileVersion'):
             self.assertEqual(project.findtext('.//' + field), file_version)
         build = (ROOT / 'build-desktop.ps1').read_text(encoding='utf-8-sig')
