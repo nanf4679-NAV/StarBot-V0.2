@@ -106,7 +106,7 @@ class SubagentConcurrencyGate:
             while self._active >= self._limit:
                 if cancel_check and cancel_check():
                     return False
-                self._cond.wait(timeout=0.25)
+                self._cond.wait(timeout=0.05 if cancel_check else 0.25)
             if cancel_check and cancel_check():
                 return False
             self._active += 1
@@ -422,6 +422,7 @@ def run_parallel_subagents(
                 'total': 0,
                 'succeeded': 0,
                 'failed': 0,
+                'cancelled': 0,
                 'wall_seconds': 0.0,
                 'budget_notice': soft_msg,
                 'results': [],
@@ -476,37 +477,26 @@ def run_parallel_subagents(
     batch_started = time.monotonic()
     completed_count = 0
 
+    def _cancelled(task, started=None):
+        duration = round(time.monotonic() - started, 2) if started is not None else 0.0
+        with count_lock:
+            live_tasks[task['index']].update(status='cancelled', duration_s=duration)
+        _push_live()
+        return {
+            'index': task['index'], 'title': task['title'], 'focus': task['focus'],
+            'ok': False, 'cancelled': True, 'duration_s': duration,
+            'output': '', 'error': '已按用户指令停止。',
+        }
+
     def _run_one(task):
         nonlocal completed_count
         if cancel_check and cancel_check():
-            with count_lock:
-                live_tasks[task['index']]['status'] = 'cancelled'
-            _push_live()
-            return {
-                'index': task['index'],
-                'title': task['title'],
-                'focus': task['focus'],
-                'ok': False,
-                'duration_s': 0.0,
-                'output': '',
-                'error': '已按用户指令停止。',
-            }
+            return _cancelled(task)
         acquired = False
         if global_gate is not None:
             acquired = global_gate.acquire(cancel_check=cancel_check)
             if not acquired:
-                with count_lock:
-                    live_tasks[task['index']]['status'] = 'cancelled'
-                _push_live()
-                return {
-                    'index': task['index'],
-                    'title': task['title'],
-                    'focus': task['focus'],
-                    'ok': False,
-                    'duration_s': 0.0,
-                    'output': '',
-                    'error': '已按用户指令停止。',
-                }
+                return _cancelled(task)
         try:
             with count_lock:
                 live_tasks[task['index']]['status'] = 'running'
@@ -533,18 +523,7 @@ def run_parallel_subagents(
             retries = max(0, int(max_retries))
             for attempt in range(retries + 1):
                 if cancel_check and cancel_check():
-                    with count_lock:
-                        live_tasks[task['index']]['status'] = 'cancelled'
-                    _push_live()
-                    return {
-                        'index': task['index'],
-                        'title': task['title'],
-                        'focus': task['focus'],
-                        'ok': False,
-                        'duration_s': round(time.monotonic() - t0, 2),
-                        'output': '',
-                        'error': '已按用户指令停止。',
-                    }
+                    return _cancelled(task, t0)
                 try:
                     turn = run_agent_toolbelt(
                         sub_role,
@@ -564,6 +543,8 @@ def run_parallel_subagents(
                         knowledge_base=knowledge_base,
                         tool_cache=shared_cache,
                     )
+                    if cancel_check and cancel_check():
+                        return _cancelled(task, t0)
                     dt = round(time.monotonic() - t0, 2)
                     text = (turn.reply or '').strip()[:6000]
                     snippet = text.replace('\r', ' ').replace('\n', ' ')[:120]
@@ -590,9 +571,16 @@ def run_parallel_subagents(
                         'retries': attempt,
                     }
                 except Exception as exc:
+                    if cancel_check and cancel_check():
+                        return _cancelled(task, t0)
                     last_exc = exc
-                    if attempt < retries and _is_transient_error(exc) and not (cancel_check and cancel_check()):
-                        time.sleep(min(4.0, (0.6 * (2 ** attempt)) + random.uniform(0.05, 0.35)))
+                    if attempt < retries and _is_transient_error(exc):
+                        delay = min(4.0, 0.6 * (2 ** attempt) + random.uniform(0.05, 0.35))
+                        until = time.monotonic() + delay
+                        while (remaining := until - time.monotonic()) > 0:
+                            if cancel_check and cancel_check():
+                                return _cancelled(task, t0)
+                            time.sleep(min(remaining, .05) if cancel_check else remaining)
                         continue
                     break
 
@@ -631,6 +619,9 @@ def run_parallel_subagents(
     results.sort(key=lambda item: item['index'])
     wall_s = round(time.monotonic() - batch_started, 2)
     ok_n = sum(1 for r in results if r['ok'])
+    cancelled_n = sum(1 for r in results if r.get('cancelled'))
+    if cancelled_n:
+        _push_live()
     summary_obj = {
         'batch_id': batch_id,
         'model': model,
@@ -638,7 +629,8 @@ def run_parallel_subagents(
         'concurrency': workers,
         'total': len(results),
         'succeeded': ok_n,
-        'failed': len(results) - ok_n,
+        'failed': len(results) - ok_n - cancelled_n,
+        'cancelled': cancelled_n,
         'wall_seconds': wall_s,
         'results': results,
     }
@@ -649,7 +641,8 @@ def run_parallel_subagents(
             'concurrency': workers,
             'total': len(results),
             'succeeded': ok_n,
-            'failed': len(results) - ok_n,
+            'failed': summary_obj['failed'],
+            'cancelled': cancelled_n,
             'wall_seconds': wall_s,
             'items': [
                 {
@@ -657,6 +650,7 @@ def run_parallel_subagents(
                     'title': r['title'],
                     'focus': r.get('focus', 'general'),
                     'ok': r['ok'],
+                    'status': 'cancelled' if r.get('cancelled') else 'done' if r['ok'] else 'error',
                     'duration_s': r['duration_s'],
                     'preview': (r['output'] if r['ok'] else r['error'])[:360],
                 }
@@ -681,6 +675,8 @@ def format_subagent_report(batch_result):
             sections.append(
                 f'### [{item["index"]}] {item["title"]}（{item["duration_s"]:.1f}s）\n{item["output"]}'
             )
+        elif item.get('cancelled'):
+            sections.append(f'### [{item["index"]}] {item["title"]}（已停止）')
         else:
             sections.append(
                 f'### [{item["index"]}] {item["title"]}（失败 · {item["duration_s"]:.1f}s）\n错误：{item["error"]}'

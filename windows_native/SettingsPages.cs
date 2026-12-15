@@ -64,6 +64,7 @@ public sealed partial class UnifiedSettingsDialog
     {
         var btn = UiTheme.RowButton(title);
         var caption = Muted(trail);
+        caption.Margin = new Thickness(8, 0, 0, 0);
         caption.FontSize = trail == "›" ? 19 : 12;
         btn.Content = Pair(Info(title, description), caption);
         btn.MinHeight = string.IsNullOrEmpty(description) ? 44 : 56;
@@ -110,7 +111,7 @@ public sealed partial class UnifiedSettingsDialog
         page.Children.Add(Target("tray", Toggle("关闭窗口时最小化到托盘", "后台任务会继续运行。", cb.GetMinimizeToTray(),
             v => { cb.SetMinimizeToTray(v); return true; })));
         string WakeHint() => !cb.GetGlobalHotkey() ? "在其他应用中显示或隐藏窗口。" :
-            string.IsNullOrEmpty(cb.GetHotkeyLabel()) ? "快捷键被占用，请关闭冲突的应用后重新开启。" :
+            string.IsNullOrEmpty(cb.GetHotkeyLabel()) ? "快捷键未注册，请检查是否被其他应用占用。" :
             $"{cb.GetHotkeyLabel()}  显示或隐藏窗口";
         var wake = Toggle("全局快捷键", "", cb.GetGlobalHotkey(), v => { cb.SetGlobalHotkey(v); return true; }, WakeHint);
         page.Children.Add(Target("wake", wake));
@@ -134,14 +135,16 @@ public sealed partial class UnifiedSettingsDialog
             page.Children.Add(Target("computer", Toggle("操作本机电脑", "允许助手查看屏幕、操作键鼠和编辑文件。", cb.GetComputerUseEnabled(),
                 v => { cb.SetComputerUseEnabled(v); return true; })));
         page.Children.Add(Rule());
-        page.Children.Add(Target("keys", Group("键盘快捷键")));
-        foreach (var (title, key) in new[] { ("搜索聊天和指令", "Ctrl+K"), ("新建话题", "Ctrl+N"),
+        var keys = new StackPanel();
+        keys.Children.Add(Group("键盘快捷键"));
+        foreach (var (title, key) in new[] { ("搜索助手、聊天和指令", "Ctrl+K"), ("任务进度", "Ctrl+J"), ("新建话题", "Ctrl+N"),
             ("语音输入", "Ctrl+M"), ("消息换行", "Shift+Enter"), ("打开设置", "Ctrl+,") })
         {
             var row = Pair(Label(title), Muted(key));
             row.Margin = new Thickness(11, 9, 11, 9);
-            page.Children.Add(row);
+            keys.Children.Add(row);
         }
+        page.Children.Add(Target("keys", keys));
         return page;
     }
 
@@ -149,15 +152,16 @@ public sealed partial class UnifiedSettingsDialog
     {
         var page = new StackPanel();
         page.Children.Add(Group("本地项目", true));
-        page.Children.Add(Target("folder", Link("工作目录", string.IsNullOrEmpty(workspacePath) ? "未选择目录" : workspacePath,
-            () => Leave(cb.OpenWorkspacePicker), "更换")));
+        bool hasFolder = !string.IsNullOrWhiteSpace(workspacePath);
+        page.Children.Add(Target("folder", Link("工作目录", hasFolder ? workspacePath : "未选择目录",
+            () => Leave(cb.OpenWorkspacePicker), hasFolder ? "更换" : "选择")));
         page.Children.Add(Target("safety", Link("权限与文件变更", "查看改动、回滚文件或调整权限白名单。", () => Leave(cb.OpenSafetyCenter))));
         page.Children.Add(Target("automation", Link("定时任务", "按时间或文件夹变动触发任务。", () => Leave(cb.OpenAutomations))));
         page.Children.Add(Rule());
         page.Children.Add(Group("扩展与导入"));
         page.Children.Add(Target("extensions", Link("扩展中心", "管理 MCP 服务、技能、项目规则和知识库。", () => Leave(cb.OpenExtensions))));
         if (cb.OpenSessionImporter != null)
-            page.Children.Add(Target("history", Link("导入历史会话", "从 Codex、Claude Code、DeepSeek 或 Antigravity 继续对话。", () => Leave(cb.OpenSessionImporter))));
+            page.Children.Add(Target("history", Link("导入会话", "从 Codex、Claude Code、DeepSeek 或 Antigravity 继续对话。", () => Leave(cb.OpenSessionImporter))));
         if (cb.OpenPluginImporter != null)
             page.Children.Add(Target("plugins", Link("导入插件", "从其他应用迁移 MCP、技能和规则。", () => Leave(cb.OpenPluginImporter))));
         return page;
@@ -169,11 +173,13 @@ public sealed partial class UnifiedSettingsDialog
         page.Children.Add(Group("Bot 的电脑", true));
         var status = Muted("正在检查连接…");
         status.Margin = new Thickness(10,4,10,14);
-        page.Children.Add(status);
+        var retry = UiTheme.CreatePillButton("重新读取");
+        retry.Visibility = Visibility.Collapsed;
+        page.Children.Add(Pair(status, retry));
         var commands = new WrapPanel { Margin = new Thickness(10, 0, 0, 12) };
-        var setup = UiTheme.CreatePillButton("连接设置", primary:true);
         if (cb.OpenCloudPcConfig != null)
         {
+            var setup = UiTheme.CreatePillButton("连接设置", primary:true);
             setup.Click += (_, _) => Leave(cb.OpenCloudPcConfig);
             commands.Children.Add(Target("remote", setup));
         }
@@ -185,17 +191,39 @@ public sealed partial class UnifiedSettingsDialog
             commands.Children.Add(show);
         }
         page.Children.Add(commands);
-        var use = Toggle("允许所有助手使用云电脑", "助手操作时，主界面右侧会显示远程画面。", false);
-        use.IsEnabled = false;
-        use.Visibility = Visibility.Collapsed;
+        var use = Toggle("允许所有助手自动使用云电脑", "助手操作时，主界面右侧会显示远程画面。", false);
+        use.Visibility = Visibility.Hidden;
         page.Children.Add(use);
         page.Children.Add(Rule());
         page.Children.Add(Group("其他设备"));
         page.Children.Add(Target("mobile", Link("手机与平板", "设置局域网连接或公网中转。", () => Leave(cb.OpenRelayAndTablet))));
+        page.Children.Add(Rule());
+        page.Children.Add(Group("P2P 加密群聊"));
+        if (cb.OpenP2pChat != null)
+            page.Children.Add(Target("p2p-open", Link("打开群聊", "邀请朋友或加入已有群聊。", () => Leave(cb.OpenP2pChat))));
+
         var pane = _panes["cloud"];
+        void SetSaving(bool saving)
+        {
+            pane.Busy = saving;
+            page.IsEnabled = !saving;
+        }
+        page.Children.Add(BuildCliSharing(pane, SetSaving));
+        if (_engine == null)
+        {
+            status.Text = "工作台未连接";
+            use.Visibility = Visibility.Collapsed;
+            return page;
+        }
+
+        bool loading = false;
+        string connection = "";
         async Task LoadAsync()
         {
-            if (_engine == null) return;
+            loading = true;
+            retry.Visibility = Visibility.Collapsed;
+            status.Foreground = UiTheme.InkSecondary;
+            status.Text = "正在检查连接…";
             try
             {
                 var data = await _engine.GetAsync("/api/cloud-pc/status?check_online=1");
@@ -203,37 +231,165 @@ public sealed partial class UnifiedSettingsDialog
                 bool connected = data["configured"]?.GetValue<bool>() == true;
                 bool online = data["online"]?.GetValue<bool>() == true;
                 string window = data["active_window"]?.ToString() ?? "";
-                status.Text = !connected ? "尚未连接云电脑。" : !online ? "等待云电脑上线。" :
+                connection = !connected ? "尚未连接云电脑。" : !online ? "等待云电脑上线。" :
                     string.IsNullOrEmpty(window) ? "已连接" : $"已连接 · {window}";
-                use.IsChecked = data["auto_use_cloud_pc"]?.GetValue<bool>() ?? true;
-                use.IsEnabled = true;
+                status.Text = connection;
+                use.IsChecked = data["auto_use_cloud_pc"]?.GetValue<bool>() ?? throw new InvalidOperationException();
                 use.Visibility = Visibility.Visible;
-                async void Save(object sender, RoutedEventArgs e)
-                {
-                    if (pane.Busy) return;
-                    pane.Busy = true;
-                    use.IsEnabled = false;
-                    bool next = use.IsChecked == true;
-                    try
-                    {
-                        await _engine.PostAsync("/api/cloud-pc/config", new JsonObject { ["auto_use_cloud_pc"] = next });
-                        status.Foreground = UiTheme.InkSecondary;
-                        status.Text = "已保存";
-                    }
-                    catch
-                    {
-                        use.IsChecked = !next;
-                        status.Foreground = UiTheme.DangerText;
-                        status.Text = "保存失败，已恢复之前的设置。";
-                    }
-                    finally { pane.Busy = false; use.IsEnabled = true; }
-                }
-                use.Checked += Save;
-                use.Unchecked += Save;
             }
-            catch { status.Text = "暂时无法获取连接状态。"; }
+            catch
+            {
+                status.Text = "暂时无法获取连接状态。";
+                use.Visibility = Visibility.Collapsed;
+                retry.Visibility = Visibility.Visible;
+            }
+            finally { loading = false; }
         }
+        async void Save(object sender, RoutedEventArgs e)
+        {
+            if (pane.Busy || loading) return;
+            SetSaving(true);
+            bool next = use.IsChecked == true;
+            status.Text = "正在保存…";
+            try
+            {
+                var ack = await _engine.PostAsync("/api/cloud-pc/config", new { auto_use_cloud_pc = next });
+                if (ack["auto_use_cloud_pc"]?.GetValue<bool>() != next)
+                    throw new InvalidOperationException();
+                status.Text = connection;
+            }
+            catch
+            {
+                use.Visibility = Visibility.Collapsed;
+                retry.Visibility = Visibility.Visible;
+                status.Foreground = UiTheme.DangerText;
+                status.Text = "保存未确认，请重新读取。";
+            }
+            finally { SetSaving(false); }
+        }
+        retry.Click += async (_, _) => await LoadAsync();
+        use.Checked += Save;
+        use.Unchecked += Save;
         _ = LoadAsync();
         return page;
+    }
+
+    private StackPanel BuildCliSharing(Pane pane, Action<bool> setSaving)
+    {
+        var block = new StackPanel();
+        var detail = new StackPanel { Margin = new Thickness(10, 0, 10, 0) };
+        var header = Expand("共享本机 CLI", detail, out var expand);
+        var summary = Muted("正在读取…");
+        summary.Margin = new Thickness(10, 0, 10, 0);
+        DockPanel.SetDock(summary, Dock.Right);
+        ((DockPanel)header.Content).Children.Insert(1, summary);
+        block.Children.Add(header);
+        block.Children.Add(detail);
+        void ShowPermissions()
+        {
+            // Bringing an oversized panel into view can leave just its title at the bottom.
+            Dispatcher.BeginInvoke(System.Windows.Threading.DispatcherPriority.Loaded, new Action(() =>
+            {
+                if (!detail.IsVisible || _closed) return;
+                header.Focus();
+                double top = block.TranslatePoint(new Point(), pane.Scroll).Y;
+                pane.Scroll.ScrollToVerticalOffset(pane.Scroll.VerticalOffset + top);
+            }));
+        }
+        pane.Targets["p2p"] = () => { expand(true); ShowPermissions(); };
+        header.Click += (_, _) => { if (detail.IsVisible) ShowPermissions(); };
+        if (_engine == null)
+        {
+            header.IsEnabled = false;
+            summary.Text = "工作台未连接";
+            return block;
+        }
+
+        var hint = Muted("");
+        var switches = new StackPanel();
+        var retry = UiTheme.CreatePillButton("重新读取共享权限");
+        retry.HorizontalAlignment = HorizontalAlignment.Left;
+        retry.Margin = new Thickness(0, 8, 0, 0);
+        detail.Children.Add(hint);
+        detail.Children.Add(switches);
+        detail.Children.Add(retry);
+
+        void ShowError(string message)
+        {
+            switches.Children.Clear();
+            summary.Foreground = UiTheme.DangerText;
+            summary.Text = message;
+            hint.Text = "请重新读取，确认哪些工具允许群聊成员调用。";
+            retry.Visibility = Visibility.Visible;
+        }
+
+        async Task LoadAsync()
+        {
+            retry.Visibility = Visibility.Collapsed;
+            summary.Foreground = UiTheme.InkSecondary;
+            summary.Text = "正在读取…";
+            hint.Text = "";
+            try
+            {
+                var data = await _engine.GetAsync("/api/p2p/status");
+                if (_closed) return;
+                if (data["clis"] is not JsonArray { Count: > 0 } clis)
+                    throw new InvalidOperationException();
+                var shared = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+                string mode = data["sandbox"]?["active_mode"]?.ToString() switch
+                {
+                    "docker" => "当前使用 Docker 沙箱。",
+                    "lightweight" => "当前使用轻量模式。",
+                    _ => "",
+                };
+                hint.Text = "群聊成员可以调用你开启的工具，可能消耗你的额度。" + mode;
+                void ShowCount() => summary.Text = shared.Count == 0 ? "未共享" : $"已共享 {shared.Count} 项";
+                foreach (var item in clis)
+                {
+                    if (item is not JsonObject cli || cli["id"]?.ToString() is not { Length: > 0 } id ||
+                        cli["shared"]?.GetValue<bool>() is not bool enabled)
+                        throw new InvalidOperationException();
+                    if (enabled) shared.Add(id);
+                    string name = cli["name"]?.ToString() ?? id;
+                    bool installed = cli["installed"]?.GetValue<bool>() == true;
+                    var sw = Toggle(name, installed ? "" : "本机未检测到", enabled);
+                    if (cli["sandbox_note"]?.ToString() is { Length: > 0 } note)
+                    {
+                        sw.ToolTip = note;
+                        AutomationProperties.SetHelpText(sw, note);
+                    }
+                    async void Save(object sender, RoutedEventArgs e)
+                    {
+                        if (pane.Busy) return;
+                        setSaving(true);
+                        summary.Text = "正在保存…";
+                        try
+                        {
+                            // The API replaces the whole list. Only advance the baseline after confirmation.
+                            var next = new HashSet<string>(shared, StringComparer.OrdinalIgnoreCase);
+                            if (sw.IsChecked == true) next.Add(id);
+                            else next.Remove(id);
+                            var ack = await _engine.PostAsync("/api/p2p/config", new { shared_clis = next });
+                            if (ack["config"]?["shared_clis"] is not JsonArray saved ||
+                                !next.SetEquals(saved.Select(s => s?.ToString() ?? "")))
+                                throw new InvalidOperationException();
+                            shared = next;
+                            ShowCount();
+                        }
+                        catch { ShowError("保存未确认"); }
+                        finally { setSaving(false); }
+                    }
+                    sw.Checked += Save;
+                    sw.Unchecked += Save;
+                    switches.Children.Add(sw);
+                }
+                ShowCount();
+                if (detail.IsVisible && header.IsKeyboardFocusWithin) ShowPermissions();
+            }
+            catch { if (!_closed) ShowError("读取失败"); }
+        }
+        retry.Click += async (_, _) => await LoadAsync();
+        _ = LoadAsync();
+        return block;
     }
 }

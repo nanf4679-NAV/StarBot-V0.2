@@ -59,7 +59,7 @@ class ConversationTests(unittest.TestCase):
             http.getresponse.return_value.status = 200
             http.getresponse.return_value.read.return_value = b'{"choices":[{"message":{"content":"ok"}}]}'
             self.assertEqual(api_chat(role, [{'role':'user','content':'sample'}], lambda _: 'test'), 'ok')
-            conn.assert_called_once_with('opencode.ai',443,timeout=180)
+            conn.assert_called_once_with('opencode.ai',443,timeout=600)
             method,path,_,headers = http.request.call_args.args
             self.assertEqual((method,path), ('POST','/inference/go/openai/v1/chat/completions'))
             self.assertEqual(headers['x-opencode-session'],'test-room')

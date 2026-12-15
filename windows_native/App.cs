@@ -734,6 +734,35 @@ public sealed class App : Application
             case "open_room":
                 await win.OpenConversationAsync(cmd["room"]?.GetValue<string>() ?? "role:lead", cmd["session"]?.GetValue<string>());
                 break;
+            case "open_p2p":
+                await win.OpenP2pForTestAsync();
+                break;
+            case "p2p_drawer":
+                win.P2pViewForTest.SetDrawerForTest(cmd["open"]?.GetValue<bool>() ?? true);
+                break;
+            case "p2p_popover":
+                win.P2pViewForTest.OpenPopoverForTest(cmd["which"]?.GetValue<string>() ?? "");
+                break;
+            case "p2p_refresh":
+                await win.P2pViewForTest.RefreshStatusAsync(refreshDocker: false);
+                break;
+            case "screenshot_main":
+            {
+                string outPath = cmd["path"]?.GetValue<string>() ?? "";
+                win.UpdateLayout();
+                await Task.Delay(260);
+                win.UpdateLayout();
+                var dpi = VisualTreeHelper.GetDpi(win);
+                int pw = Math.Max(1, (int)Math.Ceiling(win.ActualWidth * dpi.DpiScaleX));
+                int ph = Math.Max(1, (int)Math.Ceiling(win.ActualHeight * dpi.DpiScaleY));
+                var rtb = new RenderTargetBitmap(pw, ph, dpi.PixelsPerInchX, dpi.PixelsPerInchY, PixelFormats.Pbgra32);
+                if (win.Content is Visual cv) rtb.Render(cv);
+                var enc = new PngBitmapEncoder();
+                enc.Frames.Add(BitmapFrame.Create(rtb));
+                Directory.CreateDirectory(Path.GetDirectoryName(outPath)!);
+                using (var fs = File.Create(outPath)) enc.Save(fs);
+                break;
+            }
             case "send":
                 if (cmd["text"] != null) win.SetDraftTextForTest(cmd["text"]!.GetValue<string>());
                 await win.SendCurrentAsync();
@@ -1576,6 +1605,9 @@ public sealed class App : Application
             ["engine_port"] = win.Engine.Port,
             ["engine_token"] = win.Engine.Token,
             ["sidebar_renders"] = win.SidebarRendersForTest,
+            ["drawn_turns"] = win.RenderedTurnCountForTest,
+            ["loaded_turns"] = win.LoadedTurnCountForTest,
+            ["inbox_ready"] = win.IsInboxReadyForTest,
             ["directory_slider_x"] = win.DirectorySliderX,
             ["motion_enabled"] = SystemParameters.ClientAreaAnimation,
             ["full_rebuilds"] = win.FullMessageRebuildCountForTest,

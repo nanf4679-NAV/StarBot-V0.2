@@ -153,6 +153,7 @@ public sealed class CommandPaletteDialog : Window
         _allItems.Add(new PaletteItem("剪贴板", "sparkles", "润色文字", "使用剪贴板中的文字", "clipboard 剪贴板 润色 polish 改写", () => RunClipboardInstantAsync("polish", "剪贴板专业润色")));
         _allItems.Add(new PaletteItem("剪贴板", "list", "整理成表格或 JSON", "使用剪贴板中的文字", "clipboard 剪贴板 表格 json extract 提取", () => RunClipboardInstantAsync("extract_json", "结构化信息提取")));
 
+        Add("工具", "list", "任务进度", "Ctrl+J", "中断 进行中 群聊 重试 恢复", () => onOpenCenter("inbox"));
         Add("设置", "team", "助手管理", "模型与外观", "bot 头像 角色", () => onSettings("bots"));
         Add("设置", "layers", "子智能体", "调用方式和并发上限", "并发 并行", () => onSettings("subagents"));
         Add("设置", "image", "图片生成", "服务商、尺寸和画质", "画图 模型 绘图", () => onSettings("image_gen"));

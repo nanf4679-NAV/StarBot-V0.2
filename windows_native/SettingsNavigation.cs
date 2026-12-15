@@ -312,7 +312,7 @@ public sealed partial class UnifiedSettingsDialog
         new("general","boot","开机自启","自动启动 登录 windows"),
         new("chat","web","联网搜索","上网 网页 实时查找"),
         new("chat","computer","操作本机电脑","操控 权限 键鼠 屏幕 文件 编辑"),
-        new("chat","keys","键盘快捷键","ctrl 语音 输入 搜索 换行 新建话题"),
+        new("chat","keys","键盘快捷键","ctrl ctrl+k ctrl+j ctrl+n ctrl+m ctrl+, 语音 输入 搜索 换行 新建话题 任务进度"),
         new("subscriptions","cli","本机 CLI","原生 官方 订阅 总管 同步规则 安装"),
         new("subscriptions","cli:codex","OpenAI Codex","本机 cli"),
         new("subscriptions","cli:claude_code","Claude Code","本机 cli"),
@@ -335,6 +335,7 @@ public sealed partial class UnifiedSettingsDialog
         new("workspace","plugins","导入插件","迁移 MCP 技能"),
         new("workspace","automation","定时任务","监听 自动化 巡检 文件夹 routines"),
         new("cloud","remote","Bot 的电脑","远程 云电脑 桌面 连接 自动使用"),
+        new("cloud","p2p","P2P 加密群聊与 CLI 共享","p2p iroh 匹配码 端到端 加密 白名单 沙箱 gemini 朋友 群聊"),
         new("cloud","mobile","手机与平板","接力 中转 配对 安卓 连接"),
     };
 

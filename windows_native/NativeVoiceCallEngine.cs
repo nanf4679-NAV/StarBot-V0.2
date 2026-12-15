@@ -19,7 +19,10 @@ public sealed record VoiceCallerProfile(
     string DisplayName,
     string AvatarId,
     string ModelLabel,
-    string SessionId);
+    string SessionId,
+    bool Local = false,
+    int? SourceGeneration = null,
+    int? Epoch = null);
 
 /// <summary>向主聊天窗口提交一轮原生语音对话后返回的真实运行句柄。</summary>
 public sealed record VoiceTurnLaunchResult(
@@ -560,20 +563,22 @@ public sealed class ContinuousVadMic : IDisposable
         {
             lock (_sync)
             {
+                if (_pttPressed || _muted) return;
                 _utterancePcm = new MemoryStream(BytesPerSecond * 6);
                 _utterancePeak = 0;
                 _inSpeech = true;
+                _pttPressed = true;
             }
-            _pttPressed = true;
             try { SpeechStarted?.Invoke(); } catch { }
         }
         else
         {
-            _pttPressed = false;
             byte[]? wav = null;
             double dur = 0;
             lock (_sync)
             {
+                if (!_pttPressed) return;
+                _pttPressed = false;
                 if (_utterancePcm != null)
                 {
                     byte[] pcm = _utterancePcm.ToArray();
@@ -598,6 +603,7 @@ public sealed class ContinuousVadMic : IDisposable
     {
         lock (_sync)
         {
+            _pttPressed = false;
             _utterancePcm?.Dispose();
             _utterancePcm = null;
             _preRoll.Clear();
@@ -917,6 +923,7 @@ public sealed class ContinuousVadMic : IDisposable
         }
         _utterancePcm?.Dispose();
         _utterancePcm = null;
+        _pttPressed = false;
         _preRoll.Clear();
         _event?.Dispose();
         _event = null;
@@ -1071,7 +1078,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
     private readonly NativeAudioPlayback _player = new();
 
     private readonly Func<VoiceCallerProfile> _getCaller;
-    private readonly Func<VoiceCallerProfile, string, bool, Task<VoiceTurnLaunchResult>> _submitTurn;
+    private readonly Func<VoiceCallerProfile, string, bool, CancellationToken, Task<VoiceTurnLaunchResult>> _submitTurn;
     private readonly Action? _onHistoryUpdated;
 
     private readonly object _turnLock = new();
@@ -1106,7 +1113,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
     public NativeAgentVoiceSession(
         EngineClient engine,
         Func<VoiceCallerProfile> getCaller,
-        Func<VoiceCallerProfile, string, bool, Task<VoiceTurnLaunchResult>> submitTurn,
+        Func<VoiceCallerProfile, string, bool, CancellationToken, Task<VoiceTurnLaunchResult>> submitTurn,
         Action? onHistoryUpdated = null)
     {
         _engine = engine;
@@ -1204,14 +1211,28 @@ public sealed class NativeAgentVoiceSession : IDisposable
         }
     }
 
+    public void CancelPttCapture()
+    {
+        if (!_pttMode) return;
+        _mic.ResetSpeechBuffer();
+        if (_active && !_muted && CurrentPhase == "listening")
+            SetPhase("listening", "已取消本次录音 · 按住说话或按住空格");
+    }
+
     public async Task SetPttPressedAsync(bool pressed)
     {
-        if (!_active || !_pttMode) return;
+        if (!_active || !_pttMode || _muted) return;
         if (pressed)
         {
             await InterruptCurrentTurnAsync("正在收音…松开发送");
         }
         _mic.SetPttPressed(pressed);
+    }
+
+    private async Task CancelVoiceRunAsync(string runId)
+    {
+        try { await _engine.PostAsync("/api/cancel", new JsonObject { ["run"] = runId }); }
+        catch { if (_active) SetPhase("listening", "未确认任务已停止，请在任务列表中核对。"); }
     }
 
     public async Task InterruptCurrentTurnAsync(string? nextStatus = null)
@@ -1229,14 +1250,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
         _mic.SetListeningPaused(false);
         CurrentAudioLevel = 0;
 
-        if (!string.IsNullOrEmpty(runToCancel))
-        {
-            _ = Task.Run(async () =>
-            {
-                try { await _engine.PostAsync("/api/cancel", new JsonObject { ["run_id"] = runToCancel }); }
-                catch { }
-            });
-        }
+        if (!string.IsNullOrEmpty(runToCancel)) _ = CancelVoiceRunAsync(runToCancel);
 
         SetPhase("listening", nextStatus ?? $"已打断 · 请继续对「{_caller.DisplayName}」说");
         await Task.CompletedTask;
@@ -1257,14 +1271,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
         _player.StopImmediate();
         _mic.Stop();
         CurrentAudioLevel = 0;
-        if (!string.IsNullOrEmpty(runToCancel))
-        {
-            _ = Task.Run(async () =>
-            {
-                try { await _engine.PostAsync("/api/cancel", new JsonObject { ["run_id"] = runToCancel }); }
-                catch { }
-            });
-        }
+        if (!string.IsNullOrEmpty(runToCancel)) _ = CancelVoiceRunAsync(runToCancel);
         CurrentPhase = "idle";
         StatusMessage = $"与「{_caller.DisplayName}」的通话已结束";
         CallEnded?.Invoke(StatusMessage);
@@ -1292,6 +1299,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
             _mic.SetListeningPaused(true);
             SetPhase("thinking", "正在识别语音…");
 
+            _caller = _getCaller();
             // 1. 语音转文字
             var tr = await _engine.PostAsync("/api/voice/transcribe", new JsonObject
             {
@@ -1313,11 +1321,12 @@ public sealed class NativeAgentVoiceSession : IDisposable
             // 2. 刷新当前通话对象，优先通过「前置极速快答模型」做 1 秒级路由决策：
             //    - 简单闲聊/短问答：直接由快答模型第一人称秒回并同步落盘到聊天历史；
             //    - 需工具/文件/深度推理：快答模型 0.5 秒内开口应答防冷场，同时并行拉起深度总管处理！
-            _caller = _getCaller();
+            if (_getCaller() != _caller)
+                throw new InvalidOperationException("当前话题已切换，刚才的语音未发送。");
             string ackSentence = "";
             Task<JsonObject?>? ackSynthTask = null;
 
-            if (_fastBrainEnabled)
+            if (_fastBrainEnabled && !_caller.Local && _caller.Epoch.HasValue)
             {
                 SetPhase("thinking", "正在极速应答…");
                 JsonObject? fastRes = null;
@@ -1328,6 +1337,7 @@ public sealed class NativeAgentVoiceSession : IDisposable
                         ["room"] = _caller.Room,
                         ["role"] = _caller.RoleId,
                         ["session"] = _caller.SessionId,
+                        ["epoch"] = _caller.Epoch,
                         ["role_name"] = _caller.DisplayName,
                         ["text"] = userText,
                         ["save_to_history"] = true,
@@ -1338,6 +1348,9 @@ public sealed class NativeAgentVoiceSession : IDisposable
                     fastRes = null;
                 }
                 ct.ThrowIfCancellationRequested();
+
+                if (fastRes?["reason"]?.ToString() == "stale_context" || _getCaller() != _caller)
+                    throw new InvalidOperationException("对话已更换，请在当前话题重新提问。");
 
                 bool fastOk = fastRes?["ok"]?.GetValue<bool>() == true && fastRes["available"]?.GetValue<bool>() == true;
                 string fastRoute = fastRes?["route"]?.GetValue<string>() ?? "escalate";
@@ -1371,7 +1384,8 @@ public sealed class NativeAgentVoiceSession : IDisposable
             {
                 SetPhase("thinking", $"「{_caller.DisplayName}」正在深度处理…");
             }
-            var launchTask = _submitTurn(_caller, userText, true);
+            ct.ThrowIfCancellationRequested();
+            var launchTask = _submitTurn(_caller, userText, true, ct);
             await StreamRunAndSpeakAsync(launchTask, _caller.DisplayName, _caller.RoleId, ct, ackSentence, ackSynthTask);
 
             if (_active && !ct.IsCancellationRequested)
@@ -1568,14 +1582,23 @@ public sealed class NativeAgentVoiceSession : IDisposable
         try
         {
             var launch = await launchTask;
-            ct.ThrowIfCancellationRequested();
+            bool cancelLateRun;
+            lock (_turnLock)
+            {
+                cancelLateRun = ct.IsCancellationRequested || !_active;
+                if (!cancelLateRun) _activeRunId = launch.RunId;
+            }
+            if (cancelLateRun)
+            {
+                if (!string.IsNullOrEmpty(launch.RunId)) await CancelVoiceRunAsync(launch.RunId);
+                throw new OperationCanceledException(ct);
+            }
             if (string.IsNullOrEmpty(launch.RunId))
             {
                 throw new InvalidOperationException("未能向主会话发起语音回合。");
             }
             displayName = string.IsNullOrWhiteSpace(launch.DisplayName) ? fallbackDisplayName : launch.DisplayName;
             string roleId = string.IsNullOrWhiteSpace(launch.RoleId) ? fallbackRoleId : launch.RoleId;
-            lock (_turnLock) _activeRunId = launch.RunId;
 
             string latestText = "";
             string lastApprovalId = "";

@@ -24,7 +24,7 @@ class ConnectorTests(unittest.TestCase):
             conn = factory.return_value
             conn.getresponse.return_value = SimpleNamespace(status=200, read=io.BytesIO(json.dumps(data).encode()).read)
             self.assertEqual(api_chat(role, [{'role': 'user', 'content': 'probe'}], lambda _: 'test-key'), 'actual')
-            factory.assert_called_once_with('api.x.ai', 443, timeout=180)
+            factory.assert_called_once_with('api.x.ai', 443, timeout=600)
             method, path, body, headers = conn.request.call_args.args
             self.assertEqual((method, path), ('POST', '/v1/responses'))
             self.assertFalse(json.loads(body)['store'])

@@ -20,6 +20,8 @@ public sealed partial class UnifiedSettingsDialog
         add.Click += (_, _) => Leave(cb.OpenSubscriptionApiEditor);
         void Show(int index)
         {
+            // A manual tab change supersedes any pending search for a CLI.
+            _requestedCli = null;
             native.Visibility = index == 0 ? Visibility.Visible : Visibility.Collapsed;
             api.Visibility = index == 1 ? Visibility.Visible : Visibility.Collapsed;
             pane.Scroll.ScrollToTop();
@@ -34,7 +36,7 @@ public sealed partial class UnifiedSettingsDialog
         pane.Targets["api"] = () => { mark(1); Show(1); FocusRow(kind); };
         pane.Targets["custom"] = () => FocusRow(add);
 
-        var intro = Muted("使用本机安装的命令行工具，沿用各自的登录和订阅。");
+        var intro = Muted("沿用各工具的登录和订阅。安装状态仅表示已找到本机工具。");
         intro.Margin = new Thickness(10, 18, 10, 10);
         native.Children.Add(intro);
         native.Children.Add(cliList);
@@ -42,6 +44,7 @@ public sealed partial class UnifiedSettingsDialog
         var detect = UiTheme.CreatePillButton("重新检测", quiet: true);
         detect.HorizontalAlignment = HorizontalAlignment.Left;
         detect.Foreground = UiTheme.InkSecondary;
+        int scan = 0;
         detect.Click += async (_, _) => await LoadAgents();
         native.Children.Add(detect);
 
@@ -55,26 +58,40 @@ public sealed partial class UnifiedSettingsDialog
         async Task LoadAgents()
         {
             if (_engine == null) { Message("工作台未连接。"); return; }
+            int current = ++scan;
             detect.IsEnabled = cliList.IsEnabled = false;
             Message("正在检测本机 CLI…");
             try
             {
                 var data = await _engine.GetAsync("/api/agent-hooks");
-                if (!_closed) Render(data);
+                if (!_closed && current == scan) Render(data);
             }
-            catch { Message("无法获取本机工具列表，请重新检测。", true); }
-            finally { detect.IsEnabled = cliList.IsEnabled = true; }
+            catch { if (!_closed && current == scan) Message("无法获取本机工具列表，请重新检测。", true); }
+            finally { if (current == scan) detect.IsEnabled = cliList.IsEnabled = true; }
         }
 
         async Task ChangeAsync(Func<Task> action)
         {
             if (pane.Busy) return;
             pane.Busy = true;
-            detect.IsEnabled = cliList.IsEnabled = false;
+            page.IsEnabled = false;
             Message("正在处理…");
             try { await action(); }
             catch (Exception ex) { Message(ex.Message, true); }
-            finally { pane.Busy = false; detect.IsEnabled = cliList.IsEnabled = true; }
+            finally { pane.Busy = false; page.IsEnabled = true; }
+        }
+
+        void RefreshBots()
+        {
+            // The user can visit the assistant list while a subscription change is pending.
+            if (_current == "bots" && _panes.TryGetValue("bots", out var bots))
+            {
+                double offset = bots.Scroll.VerticalOffset;
+                bots.Targets.Clear();
+                bots.Scroll.Content = BuildBotsPage(_roles, cb);
+                bots.Scroll.ScrollToVerticalOffset(offset);
+            }
+            else _panes.Remove("bots");
         }
 
         void Render(JsonObject data, string? keep = null)
@@ -120,20 +137,34 @@ public sealed partial class UnifiedSettingsDialog
                         {
                             var res = await _engine.PostAsync("/api/connections", new JsonObject
                             {
-                                ["role"] = "lead", ["provider"] = provider, ["endpoint"] = "",
+                                ["id"] = "lead", ["provider"] = provider, ["endpoint"] = null,
+                                ["api_key_env"] = null, ["thinking"] = null,
                                 ["model"] = agent["default_model"]?.ToString() ?? "", ["key"] = "", ["apply_scope"] = "single",
                             });
-                            if (res["roles"] is JsonArray roles) _roles = roles;
+                            if (res["roles"] is not JsonArray roles || !roles.OfType<JsonObject>().Any(
+                                role => role["id"]?.ToString() == "lead" && role["provider"]?.ToString() == provider))
+                                throw new InvalidOperationException("未能确认总管的模型连接，请重新检查设置。");
+                            _roles = roles;
                             if (res["api_presets"] is JsonArray presets) _apiPresets = presets;
                             cb.OnConnectionsUpdated?.Invoke(_roles, _apiPresets);
-                            _panes.Remove("bots");
+                            RefreshBots();
                             Render(data, id);
                             ApiList();
-                            Message($"总管当前使用 {name}。");
+                            Message($"已为总管选择 {name}。下次发消息时将使用本机登录。");
                         });
                     }, !active);
                     Add(synced ? "撤回同步" : "同步规则", () => _ = ChangeAsync(async () =>
                     {
+                        if (!synced)
+                        {
+                            var features = new List<string>();
+                            if (id != "acp") features.Add("工作区规则");
+                            features.Add("技能");
+                            if (id == "codex") features.Add("MCP 配置");
+                            if (id == "claude_code") features.Add("工具审批钩子");
+                            if (!StarryDialogChrome.Confirm(this, $"同步到 {name}？",
+                                $"将更新 {name} 的本机配置（{string.Join("、", features)}）。可在这里撤回。", "同步", false)) return;
+                        }
                         var res = synced
                             ? await _engine.PostAsync("/api/agent-hooks/remove", new JsonObject { ["agent_id"] = id })
                             : await _engine.PostAsync("/api/agent-hooks/sync", new JsonObject
@@ -161,7 +192,7 @@ public sealed partial class UnifiedSettingsDialog
                 row.MinHeight = 56;
                 string state = installed ? (synced ? "已同步" : "已安装") : "未安装";
                 var panel = (DockPanel)row.Content;
-                var status = Muted((active ? "总管使用中   ·   " : "") + state);
+                var status = Muted((active ? "总管已选   ·   " : "") + state);
                 status.Margin = new Thickness(4, 0, 18, 0);
                 DockPanel.SetDock(status, Dock.Right);
                 panel.Children.Insert(1, status);
@@ -197,7 +228,12 @@ public sealed partial class UnifiedSettingsDialog
         {
             api.Children.Clear();
             foreach (var key in pane.Targets.Keys.Where(k => k.StartsWith("api:")).ToList()) pane.Targets.Remove(key);
-            var ordered = _apiPresets.OfType<JsonObject>().GroupBy(p => p["key_configured"]?.GetValue<bool>() == true)
+            // A custom key has no destination until the user supplies the API address.
+            var platforms = _apiPresets.OfType<JsonObject>();
+            foreach (var custom in platforms.Where(p => p["id"]?.ToString() == "custom_openai"))
+                pane.Targets["api:" + custom["name"]] = pane.Targets["custom"];
+            var ordered = platforms.Where(p => p["id"]?.ToString() != "custom_openai")
+                .GroupBy(p => p["key_configured"]?.GetValue<bool>() == true)
                 .OrderByDescending(g => g.Key);
             foreach (var group in ordered)
             {
@@ -214,7 +250,7 @@ public sealed partial class UnifiedSettingsDialog
                         if (imp.UpdatedRoles != null) _roles = imp.UpdatedRoles;
                         if (imp.UpdatedPresets != null) _apiPresets = imp.UpdatedPresets;
                         cb.OnConnectionsUpdated?.Invoke(imp.UpdatedRoles, imp.UpdatedPresets);
-                        _panes.Remove("bots");
+                        RefreshBots();
                         ApiList();
                         _ = LoadAgents();
                         if (pane.Targets.TryGetValue("api:" + name, out var jump)) jump();

@@ -1,13 +1,11 @@
 """Read model choices without starting an inference request."""
-import os
 import re
-import shutil
 import subprocess
 import tempfile
 import threading
 import time
 from connectors import CodexServer, match_api_preset
-from providers import ProviderError
+from providers import ProviderError, acp_command, resolve_cli_command
 
 
 def codex_models():
@@ -38,7 +36,7 @@ def codex_models():
 
 
 def acp_models():
-    exe = shutil.which(os.environ.get('AGY_CLI', 'agy'))
+    exe = resolve_cli_command(acp_command())
     if not exe:
         raise ProviderError('找不到 Antigravity CLI。')
     try:
@@ -89,12 +87,7 @@ class ModelCatalog:
                 for m in dict.fromkeys(x for x in models if x is not None)
             ]
         if role.provider == 'deepseek_harness':
-            curated = ['default', 'deepseek-chat', 'deepseek-reasoner']
-            models = [role.model, *[r.model for r in roles.values() if r.provider == 'deepseek_harness'], *curated]
-            return [
-                {'id': m, 'label': ('原厂默认（跟随 DSH 登录配置）' if m in ('', 'default') else m), 'levels': ['low', 'medium', 'high']}
-                for m in dict.fromkeys(x for x in models if x is not None)
-            ]
+            return [{'id': 'default', 'label': '原厂默认（跟随 DeepSeek Harness 设置）', 'levels': []}]
         # Other connections retain configured model IDs plus curated official vendor preset models.
         levels = {'ollama':[False,True], 'openai':['low','medium','high'],
                   'grok':['low','high'], 'opencode':['low','medium','high']}.get(role.provider, [])

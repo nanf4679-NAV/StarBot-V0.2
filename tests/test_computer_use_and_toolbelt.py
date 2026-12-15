@@ -454,7 +454,7 @@ class ComputerUseAndToolbeltTests(unittest.TestCase):
         role = replace(roles['lead'], session_id='pool_test_sid', model=None, thinking=None)
         providers.close_acp_sessions()
         try:
-            with mock.patch.dict(os.environ, {'AGY_ACP_POOL': '1'}), mock.patch.object(providers, 'ACP', _FakePooledACP):
+            with mock.patch('os.environ', dict(os.environ) | {'AGY_ACP_POOL': '1'}), mock.patch.object(providers, 'ACP', _FakePooledACP):
                 r1 = providers.acp_chat(role, [
                     {'role': 'system', 'content': '系统提示'},
                     {'role': 'user', 'content': '第一轮问题'},
@@ -789,7 +789,7 @@ class ComputerUseAndToolbeltTests(unittest.TestCase):
                     'STARRY_SUBAGENT_MODEL': 'deepseek-v4.1-flash',
                     'STARRY_SUBAGENT_MAX_CONC': '6',
                 }
-                with mock.patch.dict(os.environ, env_patch):
+                with mock.patch('os.environ', dict(os.environ) | env_patch):
                     subagent_pool.run_mcp_stdio_server(stdin=mcp_in, stdout=mcp_out)
                 lines = [json.loads(line) for line in mcp_out.getvalue().strip().splitlines() if line.strip()]
                 self.assertEqual(len(lines), 3)

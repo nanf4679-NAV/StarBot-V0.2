@@ -164,6 +164,76 @@ class ThinkingStreamTests(unittest.TestCase):
             self.assertEqual(payload['text'], '分析目标需求 -> 规划实现路径')
             self.assertIsInstance(payload['ms'], int)
 
+    def test_acp_long_task_timeout_window_and_unbounded_burst_inbox(self):
+        captured = {}
+
+        class _SpyClient:
+            def __init__(self):
+                self.permission_handler = None
+                self.cancel_check = None
+                self.permission_requested = False
+                self.permission_denied = False
+                self.last_permission_title = ''
+
+            def request(self, method, params, on_update=None, timeout=20, *, idle_timeout=None):
+                captured['method'] = method
+                captured['timeout'] = timeout
+                captured['idle_timeout'] = idle_timeout
+                on_update({
+                    'sessionId': params['sessionId'],
+                    'update': {'sessionUpdate': 'agent_message_chunk', 'content': {'type': 'text', 'text': '长任务顺利完成'}},
+                })
+                return {'stopReason': 'end_turn'}
+
+        role = engine.Role(id='lead', name='总管', description='d', system='s', provider='acp')
+        with tempfile.TemporaryDirectory() as td:
+            res = providers._run_acp_prompt_turn(
+                _SpyClient(), 'sid-long', Path(td) / 'deliv', role,
+                [{'role': 'user', 'content': '生成超长动画'}],
+                allow_cu=False, perm_handler=None, cancel_check=None,
+            )
+        self.assertEqual(res, '长任务顺利完成')
+        self.assertEqual(captured['method'], 'session/prompt')
+        self.assertGreaterEqual(captured['timeout'], 3600)
+        self.assertGreaterEqual(captured['idle_timeout'], 900)
+
+        # 验证 ACP.request 支持 350+ 突发流式包不丢包且空闲窗口随更新自动续期
+        import queue as _q
+        import threading as _th
+        import time as _t
+
+        client = object.__new__(providers.ACP)
+        client.name = 'Antigravity CLI'
+        client.permission_handler = None
+        client.cancel_check = None
+        client.inbox = _q.Queue()
+        client.counter = 0
+        client.close = lambda: None
+        client.send = lambda pkt: None
+
+        seen = []
+
+        def _producer():
+            # 突发压入 320 个包（超过旧版 maxsize=256），且总跨度超过 idle_timeout=0.35s
+            for i in range(320):
+                client.inbox.put({'method': 'session/update', 'params': {'n': i}})
+            _t.sleep(0.22)
+            client.inbox.put({'method': 'session/update', 'params': {'n': 320}})
+            _t.sleep(0.22)
+            client.inbox.put({'id': 1, 'result': {'stopReason': 'end_turn'}})
+
+        t = _th.Thread(target=_producer, daemon=True)
+        t.start()
+        out = client.request('session/prompt', {}, on_update=seen.append, timeout=3.0, idle_timeout=0.35)
+        t.join(timeout=3.0)
+        self.assertEqual(out.get('stopReason'), 'end_turn')
+        self.assertEqual(len(seen), 321)
+
+        # 验证真静默超过 idle_timeout 时给出明确的静默超时提示
+        with self.assertRaises(providers.ProviderError) as ctx:
+            client.request('session/prompt', {}, on_update=None, timeout=5.0, idle_timeout=0.15)
+        self.assertIn('连续静默超过', str(ctx.exception))
+
 
 if __name__ == '__main__':
     unittest.main()

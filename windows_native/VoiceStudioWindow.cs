@@ -23,7 +23,7 @@ public sealed class HeadlessVoiceEngine : IDisposable
     private readonly EngineClient _engine;
     private NativeAgentVoiceSession? _nativeSession;
     private Func<VoiceCallerProfile>? _getCaller;
-    private Func<VoiceCallerProfile, string, bool, Task<VoiceTurnLaunchResult>>? _submitTurn;
+    private Func<VoiceCallerProfile, string, bool, CancellationToken, Task<VoiceTurnLaunchResult>>? _submitTurn;
     private Action? _onHistoryUpdated;
 
     // 百炼 WebRTC 离屏传输层（仅在切换到 omni_realtime 模式时按需初始化）
@@ -61,7 +61,7 @@ public sealed class HeadlessVoiceEngine : IDisposable
 
     public void BindNativeAgentHooks(
         Func<VoiceCallerProfile> getCaller,
-        Func<VoiceCallerProfile, string, bool, Task<VoiceTurnLaunchResult>> submitTurn,
+        Func<VoiceCallerProfile, string, bool, CancellationToken, Task<VoiceTurnLaunchResult>> submitTurn,
         Action? onHistoryUpdated = null)
     {
         _getCaller = getCaller;
@@ -301,6 +301,28 @@ public sealed class HeadlessVoiceEngine : IDisposable
         catch { }
     }
 
+    public void CancelPttCapture()
+    {
+        if (!IsPttMode) return;
+        if (ActiveEngineMode == "native_agent") _nativeSession?.CancelPttCapture();
+        else if (IsCallActive) _ = CancelWebPttAsync();
+    }
+
+    private async Task CancelWebPttAsync()
+    {
+        // 普通松手会提交音频。旧传输层没有丢弃接口时，结束通话以停止收音。
+        var call = _callStartedAtUtc;
+        try
+        {
+            if (_controller?.CoreWebView2 is { } web)
+                await web.ExecuteScriptAsync("window.cancelNativeVoicePtt ? window.cancelNativeVoicePtt() : window.stopNativeVoice()");
+        }
+        catch
+        {
+            if (IsCallActive && call == _callStartedAtUtc) await HangUpAsync();
+        }
+    }
+
     public async Task InterruptAsync()
     {
         if (!IsCallActive) return;
@@ -492,7 +514,8 @@ public sealed class VoiceStudioWindow : Window
     private string _customTtsModel = "kokoro";
     private string _customTtsVoice = "zf_xiaoxiao";
     private bool _pttMode;
-    private bool _pttSpaceDown;
+    private enum PttSource { None, Keyboard, Mouse }
+    private PttSource _pttSource;
     private bool _nativeReady;
     private bool _omniReady;
 
@@ -909,6 +932,7 @@ public sealed class VoiceStudioWindow : Window
         _muteCircle.MouseLeftButtonUp += async (_, _) =>
         {
             if (!_voice.IsCallActive) return;
+            CancelPttCapture();
             await _voice.SetMutedAsync(!_voice.IsMuted);
             SyncCallUi();
         };
@@ -956,6 +980,7 @@ public sealed class VoiceStudioWindow : Window
         {
             if (_voice.IsCallActive)
             {
+                CancelPttCapture();
                 await _voice.HangUpAsync();
                 return;
             }
@@ -1087,22 +1112,16 @@ public sealed class VoiceStudioWindow : Window
         _pttHoldBar.PreviewMouseLeftButtonDown += async (_, e) =>
         {
             e.Handled = true;
-            _pttHoldBar.CaptureMouse();
-            _pttHoldBar.Background = UiTheme.PrimaryBtnBg;
-            _pttHoldBar.BorderBrush = UiTheme.PrimaryBtnBg;
-            _pttHoldText.Foreground = UiTheme.PrimaryBtnFg;
-            _pttHoldText.Text = "正在收音…松开发送";
-            await _voice.SetPttPressedAsync(true);
+            await BeginPttAsync(PttSource.Mouse);
         };
         _pttHoldBar.PreviewMouseLeftButtonUp += async (_, e) =>
         {
             e.Handled = true;
-            if (_pttHoldBar.IsMouseCaptured) _pttHoldBar.ReleaseMouseCapture();
-            _pttHoldBar.Background = UiTheme.CardSoft;
-            _pttHoldBar.BorderBrush = UiTheme.LineStrong;
-            _pttHoldText.Foreground = UiTheme.InkPrimary;
-            _pttHoldText.Text = "按住说话（或按住空格键）";
-            await _voice.SetPttPressedAsync(false);
+            await ReleasePttAsync(PttSource.Mouse);
+        };
+        _pttHoldBar.LostMouseCapture += (_, _) =>
+        {
+            if (_pttSource == PttSource.Mouse) CancelPttCapture();
         };
 
         var dockStack = new StackPanel();
@@ -1115,30 +1134,19 @@ public sealed class VoiceStudioWindow : Window
 
         PreviewKeyDown += async (_, e) =>
         {
-            if (e.Key == Key.Space && _voice.IsCallActive && _pttMode && !_pttSpaceDown && _settingsSheet.Visibility != Visibility.Visible)
-            {
-                e.Handled = true;
-                _pttSpaceDown = true;
-                _pttHoldBar.Background = UiTheme.PrimaryBtnBg;
-                _pttHoldBar.BorderBrush = UiTheme.PrimaryBtnBg;
-                _pttHoldText.Foreground = UiTheme.PrimaryBtnFg;
-                _pttHoldText.Text = "正在收音…松开空格发送";
-                await _voice.SetPttPressedAsync(true);
-            }
+            if (e.Key != Key.Space || Keyboard.Modifiers != ModifierKeys.None || !_voice.IsCallActive || !_voice.IsPttMode ||
+                _settingsSheet.Visibility == Visibility.Visible) return;
+            e.Handled = true;
+            if (!e.IsRepeat) await BeginPttAsync(PttSource.Keyboard);
         };
         PreviewKeyUp += async (_, e) =>
         {
-            if (e.Key == Key.Space && _pttSpaceDown)
-            {
-                e.Handled = true;
-                _pttSpaceDown = false;
-                _pttHoldBar.Background = UiTheme.CardSoft;
-                _pttHoldBar.BorderBrush = UiTheme.LineStrong;
-                _pttHoldText.Foreground = UiTheme.InkPrimary;
-                _pttHoldText.Text = "按住说话（或按住空格键）";
-                await _voice.SetPttPressedAsync(false);
-            }
+            if ((e.Key == Key.System ? e.SystemKey : e.Key) != Key.Space || _pttSource != PttSource.Keyboard) return;
+            e.Handled = true;
+            await ReleasePttAsync(PttSource.Keyboard);
         };
+        Deactivated += (_, _) => CancelPttCapture();
+        StateChanged += (_, _) => { if (WindowState == WindowState.Minimized) CancelPttCapture(); };
 
         _settingsSheet = BuildSettingsOverlayCard();
         _screenRoot.Children.Add(_settingsSheet);
@@ -1151,6 +1159,7 @@ public sealed class VoiceStudioWindow : Window
         AvatarAppearanceStore.AppearanceChanged += OnAvatarAppearanceChanged;
         Closed += (_, _) =>
         {
+            CancelPttCapture();
             UiTheme.ThemeChanged -= OnThemeChanged;
             AvatarAppearanceStore.AppearanceChanged -= OnAvatarAppearanceChanged;
             _animTimer?.Stop();
@@ -1165,6 +1174,7 @@ public sealed class VoiceStudioWindow : Window
                 SyncCallerIdentity();
                 UiMotion.PopOpen(_shellFrame);
             }
+            else CancelPttCapture();
         };
 
         // 订阅底层语音事件
@@ -1203,6 +1213,51 @@ public sealed class VoiceStudioWindow : Window
         _clockTimer = new DispatcherTimer { Interval = TimeSpan.FromMilliseconds(500) };
         _clockTimer.Tick += (_, _) => UpdateCallClock();
         _clockTimer.Start();
+    }
+
+    private bool PttReady => _voice.IsCallActive && _voice.IsPttMode && !_voice.IsMuted &&
+        _voice.CurrentPhase is not ("idle" or "connecting");
+    private bool CanCapturePtt => PttReady && IsActive && IsVisible && _settingsSheet.Visibility != Visibility.Visible;
+
+    private async Task BeginPttAsync(PttSource source)
+    {
+        if (_pttSource != PttSource.None || !CanCapturePtt) return;
+        if (source == PttSource.Mouse && !_pttHoldBar.CaptureMouse()) return;
+        _pttSource = source;
+        RefreshPttBar();
+        await _voice.SetPttPressedAsync(true);
+    }
+
+    private async Task ReleasePttAsync(PttSource source)
+    {
+        if (_pttSource != source) return;
+        if (!CanCapturePtt) { CancelPttCapture(); return; }
+        ResetPtt();
+        await _voice.SetPttPressedAsync(false);
+    }
+
+    private void CancelPttCapture()
+    {
+        if (_pttSource == PttSource.None) return;
+        ResetPtt();
+        _voice.CancelPttCapture();
+    }
+
+    private void ResetPtt()
+    {
+        // ReleaseMouseCapture 会同步触发 LostMouseCapture，先清除来源，避免重复结束。
+        _pttSource = PttSource.None;
+        if (_pttHoldBar.IsMouseCaptured) _pttHoldBar.ReleaseMouseCapture();
+        RefreshPttBar();
+    }
+
+    private void RefreshPttBar()
+    {
+        bool held = _pttSource != PttSource.None;
+        _pttHoldBar.Background = held ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
+        _pttHoldBar.BorderBrush = held ? UiTheme.PrimaryBtnBg : UiTheme.LineStrong;
+        _pttHoldText.Foreground = held ? UiTheme.PrimaryBtnFg : UiTheme.InkPrimary;
+        _pttHoldText.Text = held ? "正在收音…松开发送" : "按住说话（或按住空格键）";
     }
 
     private void OnThemeChanged(bool _)
@@ -1272,13 +1327,6 @@ public sealed class VoiceStudioWindow : Window
         _bargeInBar.Background = UiTheme.CardHover;
         _bargeInBar.BorderBrush = UiTheme.LineStrong;
         _bargeInText.Foreground = UiTheme.InkPrimary;
-
-        if (!_pttSpaceDown)
-        {
-            _pttHoldBar.Background = UiTheme.CardSoft;
-            _pttHoldBar.BorderBrush = UiTheme.LineStrong;
-            _pttHoldText.Foreground = UiTheme.InkPrimary;
-        }
 
         // 重染已有字幕文字颜色
         foreach (UIElement child in _captionsStack.Children)
@@ -1743,6 +1791,7 @@ public sealed class VoiceStudioWindow : Window
         sheetLayout.Children.Add(scroll);
         sheetLayout.Children.Add(saveBtn);
         overlay.Child = sheetLayout;
+        overlay.IsVisibleChanged += (_, _) => { if (overlay.IsVisible) CancelPttCapture(); };
         return overlay;
     }
 
@@ -2041,13 +2090,15 @@ public sealed class VoiceStudioWindow : Window
         bool muted = active && _voice.IsMuted;
         if (_pttHoldBar != null)
         {
-            _pttHoldBar.Visibility = (active && _pttMode) ? Visibility.Visible : Visibility.Collapsed;
+            if (_pttSource != PttSource.None && !CanCapturePtt) CancelPttCapture();
+            _pttHoldBar.Visibility = PttReady ? Visibility.Visible : Visibility.Collapsed;
+            if (PttReady) RefreshPttBar();
         }
         if (_bargeInBar != null)
         {
             bool showBargeIn = active
                 && _voice.ActiveEngineMode == "native_agent"
-                && !_pttMode
+                && !_voice.IsPttMode
                 && (_voice.CurrentPhase is "speaking" or "thinking");
             _bargeInBar.Visibility = showBargeIn ? Visibility.Visible : Visibility.Collapsed;
         }

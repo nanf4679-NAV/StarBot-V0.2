@@ -530,6 +530,12 @@ public static class UiTheme
             "key" => ("M5.6,10.4 A3.2,3.2 0 1 1 5.6,4.0 A3.2,3.2 0 1 1 5.6,10.4 Z M8.3,7.2 L14.2,7.2 M11.8,7.2 L11.8,9.6 M14.0,7.2 L14.0,9.2", false),
             "file" => ("M4,2 L9.5,2 L13,5.5 L13,13 A1,1 0 0 1 12,14 L4,14 A1,1 0 0 1 3,13 L3,3 A1,1 0 0 1 4,2 Z M9.5,2 L9.5,5.5 L13,5.5", false),
             "download" => ("M8,2.2 L8,10.5 M4.6,7.4 L8,10.8 L11.4,7.4 M2.6,13.2 L13.4,13.2", false),
+            "lock" => ("M4,7.2 L12,7.2 A1.2,1.2 0 0 1 13.2,8.4 L13.2,13 A1.2,1.2 0 0 1 12,14.2 L4,14.2 A1.2,1.2 0 0 1 2.8,13 L2.8,8.4 A1.2,1.2 0 0 1 4,7.2 Z M5.2,7.2 L5.2,5.0 A2.8,2.8 0 0 1 10.8,5.0 L10.8,7.2", false),
+            "play" => ("M4.5,2.8 L13.2,8.0 L4.5,13.2 Z", true),
+            "video" => ("M2,4.2 A1.2,1.2 0 0 1 3.2,3 L9.6,3 A1.2,1.2 0 0 1 10.8,4.2 L10.8,11.8 A1.2,1.2 0 0 1 9.6,13 L3.2,13 A1.2,1.2 0 0 1 2,11.8 Z M10.8,6.4 L14.2,4.2 L14.2,11.8 L10.8,9.6 Z", false),
+            "eye-off" => ("M2.2,2.2 L13.8,13.8 M6.4,6.4 A2.3,2.3 0 0 0 9.6,9.6 M2.0,8.0 C3.4,5.4 5.5,4.2 8.0,4.2 C9.0,4.2 9.9,4.4 10.7,4.8 M14.0,8.0 C12.8,10.2 10.8,11.8 8.0,11.8 C6.8,11.8 5.7,11.5 4.8,11.0", false),
+            "link" => ("M6.5,9.5 L9.5,6.5 M4.5,11.5 A2.6,2.6 0 0 1 4.5,7.8 L6.2,6.1 A2.6,2.6 0 0 1 9.9,6.1 M11.5,4.5 A2.6,2.6 0 0 1 11.5,8.2 L9.8,9.9 A2.6,2.6 0 0 1 6.1,9.9", false),
+            "users" => ("M5.6,7.0 A2.2,2.2 0 1 0 5.6,2.6 A2.2,2.2 0 1 0 5.6,7.0 Z M1.8,13.4 C1.8,10.9 3.4,9.6 5.6,9.6 C7.8,9.6 9.4,10.9 9.4,13.4 M11.0,7.2 A1.8,1.8 0 1 0 11.0,3.6 M10.2,9.8 C12.2,9.9 13.8,11.0 14.0,13.4", false),
             _ => ("M8,2 L9.6,6.4 L14,8 L9.6,9.6 L8,14 L6.4,9.6 L2,8 L6.4,6.4 Z", true),
         };
 
@@ -1427,10 +1433,11 @@ public static class UiMotion
     /// <summary>
     /// macOS 级 60~144fps 惯性顺滑滚轮滚动（告别 Windows WPF 生硬的 48px 阶梯跳滚，静止自动卸载回调零 CPU 占用）。
     /// </summary>
-    public static Action AttachSmoothScroll(ScrollViewer sv)
+    public static Action AttachSmoothScroll(ScrollViewer sv, Action<Action<double>>? registerShift = null)
     {
         double targetOffset = 0;
         bool active = false;
+        registerShift?.Invoke(delta => { if (active) targetOffset += delta; });
         long lastTicks = 0;
         double invFreq = 1.0 / System.Diagnostics.Stopwatch.Frequency;
         EventHandler? renderHandler = null;

@@ -15,7 +15,8 @@ import shutil
 import sys
 import threading
 
-from connectors import _dsh_health_ok, _resolve_cli_binary
+from connectors import _dsh_headless_binary, _dsh_health_ok, _dsh_token_file, _native_cli_binary, codex_binary
+from providers import ProviderError, acp_command, cli_setting, resolve_cli_command
 from machine import atomic_write
 
 
@@ -34,8 +35,8 @@ NATIVE_CODING_AGENTS = [
         'name': 'DeepSeek Harness',
         'provider': 'deepseek_harness',
         'default_model': 'default',
-        'badge': '国内最快零 Key 上手 · 登录领 2 元额度',
-        'description': 'DeepSeek 官方开源代理。装好登录后即可领取 2 元体验额度直接试用，无需手动找 API Key；保留原厂账号直连 StarBot。',
+        'badge': '本机 CLI 或本地服务',
+        'description': '使用本机的 DeepSeek Harness。请先在原工具中完成登录。',
         'download_url': 'https://github.com/deepseek-ai/deepseek-harness',
         'install_cmd': 'npm install -g @deepseek-ai/dsh',
         'login_cmd': 'npx @deepseek-ai/dsh web',
@@ -49,8 +50,8 @@ NATIVE_CODING_AGENTS = [
         'name': 'Claude Code',
         'provider': 'claude_code',
         'default_model': 'sonnet',
-        'badge': 'Claude 订阅原厂最佳搭档',
-        'description': 'Anthropic 官方终端编码代理。直接复用你本机的 Claude Pro / Max 订阅（比按量 API 更省钱且满血），支持 PreToolUse 安全拦截钩子。',
+        'badge': 'Claude Code CLI',
+        'description': '使用本机的 Claude Code 登录，可同步工具审批钩子。',
         'download_url': 'https://docs.anthropic.com/en/docs/claude-code/overview',
         'install_cmd': 'npm install -g @anthropic-ai/claude-code',
         'login_cmd': 'claude login',
@@ -85,7 +86,7 @@ NATIVE_CODING_AGENTS = [
         'install_cmd': 'agy login',
         'login_cmd': 'agy login',
         'cli_env': 'AGY_CLI',
-        'cli_names': ('agy', 'antigravity'),
+        'cli_names': ('agy',),
         'capabilities': ['skills'],
         'tier': 3,
     },
@@ -232,27 +233,51 @@ class AgentHookSyncManager:
     def _detect_agent(self, spec: dict) -> tuple[bool, bool, str]:
         """返回 (installed, service_running, status_hint)。"""
         aid = spec['id']
-        exe = _resolve_cli_binary(spec['cli_env'], *spec['cli_names'])
+        if aid == 'codex':
+            try:
+                exe = codex_binary()
+            except ProviderError:
+                exe = ''
+        elif aid == 'acp':
+            exe = resolve_cli_command(acp_command())
+        else:
+            exe = _native_cli_binary(spec['cli_env'], *spec['cli_names'])
         if aid == 'deepseek_harness':
             api_url = (os.environ.get('DSH_AGENT_API') or 'http://127.0.0.1:7880/task').strip()
-            token_ok = (self.home_dir / '.dsh' / 'agent-token.txt').is_file()
+            token = _dsh_token_file(self.home_dir)
+            try:
+                token_ok = token.is_file() and token.stat().st_size > 0
+            except OSError:
+                token_ok = False
             running = bool(token_ok and _dsh_health_ok(api_url, timeout=0.6))
-            installed = bool(exe or running or (self.home_dir / '.dsh').is_dir())
+            try:
+                headless = _dsh_headless_binary(exe)
+            except ProviderError as exc:
+                # Only plain chat via the local service can bypass an invalid override.
+                return running, running, ('已检测到本地服务。' if running else '') + str(exc)
+            installed = bool(exe or running or headless)
             if running:
-                hint = '已安装且本地服务运行中，可直接接入'
+                hint = '检测到本地服务。账号状态以实际请求为准。'
             elif installed:
-                hint = '已检测到本机 DSH，登录即可使用（新账号领 2 元额度）'
+                hint = '已找到命令行工具。请在 DeepSeek Harness 中确认登录状态。'
+            elif cli_setting('DSH_CLI'):
+                hint = 'DSH_CLI 指向的程序不可用，请检查路径。'
             else:
-                hint = '未安装 · 推荐国内新手首选，登录即送 2 元试用额度'
+                hint = '安装 DeepSeek Harness 并登录后，点「重新检测」。'
+            if installed:
+                hint += ' 工作区仅支持只读。' if headless else ' 使用指定工作区需安装兼容的官方 CLI。'
             return installed, running, hint
 
         installed = bool(exe)
-        if aid == 'claude_code':
-            hint = '已检测到本机 Claude Code，保留原厂订阅直连' if installed else '未安装 · 适合已有 Claude Pro / Max 订阅用户'
+        setting = 'AGY_CODEX_CLI' if aid == 'codex' and cli_setting('AGY_CODEX_CLI') else spec['cli_env']
+        if not installed and cli_setting(setting):
+            hint = f'{setting} 指向的程序不可用，请检查路径。'
+        elif aid == 'claude_code':
+            hint = '已找到 Claude Code。请在原工具中确认登录。接入工作区后仅可读取。' if installed else '未安装 · 适合已有 Claude Pro / Max 订阅用户'
         elif aid == 'codex':
-            hint = '已检测到本机 Codex CLI，保留 ChatGPT 原厂订阅' if installed else '未安装 · 适合重度代码工程与 ChatGPT 订阅用户'
+            hint = '已找到 Codex。请在原工具中确认登录状态。' if installed else '安装 Codex 并登录后，点「重新检测」。'
         else:
-            hint = '已检测到本机 Antigravity CLI，原生 ACP 直连' if installed else '未安装 · Google 原厂 ACP 引擎'
+            hint = '已找到 Antigravity。请在原工具中确认登录状态。' if installed else '未安装 · Google 原厂 ACP 引擎'
         return installed, False, hint
 
     def list_agents(self) -> dict:

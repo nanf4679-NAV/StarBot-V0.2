@@ -85,10 +85,13 @@ public static class StarryDialogChrome
         return card;
     }
 
-    public static (Border RootCard, StackPanel Body) WrapWindow(Window win, string title, double width, double maxHeight)
+    public static (Border RootCard, StackPanel Body) WrapWindow(Window win, string title, double width, double maxHeight,
+        FrameworkElement? footer = null)
     {
+        Rect area = SystemParameters.WorkArea;
         var dock = new DockPanel { Margin = new Thickness(20, 16, 20, 18) };
-        var card = WrapSurface(win, title, width, dock);
+        var card = WrapSurface(win, title, Math.Min(width, area.Width), dock);
+        win.MaxHeight = area.Height;
         var head = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 12), Background = Brushes.Transparent };
         head.MouseLeftButtonDown += (_, e) => { if (e.LeftButton == System.Windows.Input.MouseButtonState.Pressed) win.DragMove(); };
 
@@ -119,6 +122,11 @@ public static class StarryDialogChrome
         headWrap.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder });
         DockPanel.SetDock(headWrap, Dock.Top);
         dock.Children.Add(headWrap);
+        if (footer != null)
+        {
+            DockPanel.SetDock(footer, Dock.Bottom);
+            dock.Children.Add(footer);
+        }
 
         var body = new StackPanel();
         var scroll = new ScrollViewer
@@ -853,7 +861,8 @@ public sealed class GroupEditorDialog : Window
     public GroupEditorDialog(EngineClient engine, JsonArray roles, JsonObject? existingGroup = null)
     {
         bool editing = existingGroup != null;
-        var (_, body) = StarryDialogChrome.WrapWindow(this, editing ? "管理群聊成员" : "新建星团群聊", 460, 540);
+        var bottom = new StackPanel();
+        var (_, body) = StarryDialogChrome.WrapWindow(this, editing ? "管理群聊成员" : "新建星团群聊", 460, 540, bottom);
 
         body.Children.Add(StarryDialogChrome.Label("群聊名称（1–28 字）"));
         var nameInput = UiTheme.CreateInputBox();
@@ -899,7 +908,8 @@ public sealed class GroupEditorDialog : Window
         body.Children.Add(listPanel);
 
         var notice = new TextBlock { Foreground = UiTheme.DangerText, FontSize = 12, Visibility = Visibility.Collapsed, Margin = new Thickness(0, 0, 0, 8) };
-        body.Children.Add(notice);
+        notice.TextWrapping = TextWrapping.Wrap;
+        bottom.Children.Add(notice);
 
         var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 6, 0, 0) };
         var askLeadBtn = UiTheme.CreatePillButton("让总管帮我挑人组队");
@@ -908,12 +918,24 @@ public sealed class GroupEditorDialog : Window
 
         var saveBtn = UiTheme.CreatePillButton(editing ? "保存群聊" : "创建群聊", primary: true);
         saveBtn.HorizontalAlignment = HorizontalAlignment.Right;
+        bool saving = false;
+        Closing += (_, e) => { if (saving) e.Cancel = true; };
         saveBtn.Click += async (_, _) =>
         {
+            if (saving) return;
+            var chosen = new JsonArray();
+            foreach (var (id, cb) in checks) if (cb.IsChecked == true) chosen.Add(id);
+            if (chosen.Count == 0 || nameInput.Text.Trim().Length == 0)
+            {
+                notice.Text = chosen.Count == 0 ? "请至少选择一位群聊成员。" : "请填写群聊名称。";
+                notice.Visibility = Visibility.Visible;
+                if (chosen.Count != 0) nameInput.Focus();
+                return;
+            }
+            saving = true;
+            body.IsEnabled = bottom.IsEnabled = false;
             try
             {
-                var chosen = new JsonArray();
-                foreach (var (id, cb) in checks) if (cb.IsChecked == true) chosen.Add(id);
                 var payload = new JsonObject
                 {
                     ["name"] = nameInput.Text.Trim(),
@@ -921,6 +943,7 @@ public sealed class GroupEditorDialog : Window
                 };
                 if (editing && existingGroup?["id"] != null) payload["id"] = existingGroup["id"]!.GetValue<string>();
                 SavedGroup = await engine.PostAsync("/api/groups", payload);
+                saving = false;
                 Close();
             }
             catch (Exception ex)
@@ -928,11 +951,12 @@ public sealed class GroupEditorDialog : Window
                 notice.Text = ex.Message;
                 notice.Visibility = Visibility.Visible;
             }
+            finally { saving = false; body.IsEnabled = bottom.IsEnabled = true; }
         };
         DockPanel.SetDock(saveBtn, Dock.Right);
         footer.Children.Add(askLeadBtn);
         footer.Children.Add(saveBtn);
-        body.Children.Add(footer);
+        bottom.Children.Add(footer);
     }
 }
 
@@ -950,13 +974,15 @@ public sealed class RoleEditorDialog : Window
         string? initialRoleId,
         bool createNew = false,
         JsonArray? apiPresets = null,
-        bool preferApiMode = false)
+        bool preferApiMode = false,
+        bool preferCustomApi = false)
     {
+        var bottom = new StackPanel();
         var (_, body) = StarryDialogChrome.WrapWindow(
             this,
-            createNew ? "新建小队专员" : (preferApiMode ? "官方 API 与模型配置" : "编辑成员人设与模型连接"),
+            createNew ? "新建助手" : (preferCustomApi ? "添加自定义接口" : preferApiMode ? "API 与模型" : "编辑助手"),
             572,
-            660);
+            660, bottom);
 
         // 兜底内置常用厂商目录（优先使用后端 /api/settings 返回的权威 api_presets）
         var presetsList = new List<JsonObject>();
@@ -984,6 +1010,9 @@ public sealed class RoleEditorDialog : Window
                 ["endpoint"] = "", ["default_model"] = "", ["models"] = new JsonArray(), ["key_hint"] = "填写 API Key",
             });
         }
+        if (!presetsList.Any(p => p["id"]?.ToString() == "custom_openai"))
+            presetsList.Add(new JsonObject { ["id"] = "custom_openai", ["name"] = "自定义兼容接口",
+                ["provider"] = "openai", ["endpoint"] = "" });
 
         var roleSelector = new ComboBox { Margin = new Thickness(0, 0, 0, 8), Padding = new Thickness(8, 5, 8, 5) };
         var idInput = UiTheme.CreateInputBox();
@@ -995,7 +1024,7 @@ public sealed class RoleEditorDialog : Window
         // 顶部角色选择（或新建 ID）
         if (!createNew)
         {
-            body.Children.Add(StarryDialogChrome.Label($"配置对象（可下方勾选同步应用给全部 {roles.Count} 位成员）"));
+            body.Children.Add(StarryDialogChrome.Label("要修改的助手"));
             foreach (var item in roles)
             {
                 if (item is not JsonObject r) continue;
@@ -1024,37 +1053,18 @@ public sealed class RoleEditorDialog : Window
         };
         var connStack = new StackPanel();
 
-        // 顶部模式切换胶囊：🌐 官方 API（推荐） vs 💻 本机 CLI / 离线本地模型
-        var modeTabs = new Grid { Margin = new Thickness(0, 0, 0, 10) };
-        modeTabs.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        modeTabs.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(8) });
-        modeTabs.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-
-        var tabApiBtn = UiTheme.CreatePillButton("🌐 官方 API（选厂商填 Key 即用）", primary: true);
-        tabApiBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        Grid.SetColumn(tabApiBtn, 0);
-
-        var tabLocalBtn = UiTheme.CreatePillButton("💻 本机 CLI / 离线本地模型");
-        tabLocalBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
-        Grid.SetColumn(tabLocalBtn, 2);
-        modeTabs.Children.Add(tabApiBtn);
-        modeTabs.Children.Add(tabLocalBtn);
-        connStack.Children.Add(modeTabs);
-
         bool useOfficialApiTab = true;
         bool syncingUi = false;
 
         // -- A. 官方 API 厂商选择区 --
         var apiVendorPanel = new StackPanel();
-        apiVendorPanel.Children.Add(StarryDialogChrome.Label("1 · 选择模型厂商（自动对齐官方接口地址与常用型号）"));
+        apiVendorPanel.Children.Add(StarryDialogChrome.Label("平台"));
         var vendorCombo = new ComboBox { Padding = new Thickness(8, 6, 8, 6) };
         foreach (var p in presetsList)
         {
             string pid = p["id"]?.GetValue<string>() ?? "";
             string pname = p["name"]?.GetValue<string>() ?? pid;
-            string region = p["region"]?.GetValue<string>() ?? "";
-            string tag = region == "cn" ? "✦ " : region == "global" ? "🌐 " : "⚙️ ";
-            vendorCombo.Items.Add(new ComboBoxItem { Content = tag + pname, Tag = p });
+            vendorCombo.Items.Add(new ComboBoxItem { Content = pname, Tag = p });
         }
         apiVendorPanel.Children.Add(vendorCombo);
 
@@ -1070,29 +1080,33 @@ public sealed class RoleEditorDialog : Window
 
         // -- B. 本机 CLI / 本地模型后端选择区 --
         var localProvPanel = new StackPanel { Visibility = Visibility.Collapsed };
-        localProvPanel.Children.Add(StarryDialogChrome.Label("选择本机或本地离线后端"));
+        localProvPanel.Children.Add(StarryDialogChrome.Label("本机工具或模型服务"));
         var providerCombo = new ComboBox { Padding = new Thickness(8, 6, 8, 6) };
-        string[] localOrder = { "deepseek_harness", "claude_code", "codex", "acp", "opencode", "ollama", "lmstudio", "llamacpp", "bundled", "demo" };
+        string[] localOrder = { "deepseek_harness", "claude_code", "codex", "acp", "opencode", "ollama", "lmstudio", "llamacpp", "opencode_serve", "bundled", "demo" };
         foreach (string pKey in localOrder)
         {
-            string pLabel = providers[pKey]?["name"]?.GetValue<string>() ?? pKey;
-            providerCombo.Items.Add(new ComboBoxItem { Content = $"{pLabel} ({pKey})", Tag = pKey });
+            string pLabel = OnboardingSources.Tools.FirstOrDefault(t => t.Id == pKey)?.Name ??
+                providers[pKey]?["name"]?.GetValue<string>() ?? pKey;
+            providerCombo.Items.Add(new ComboBoxItem { Content = pLabel, Tag = pKey, ToolTip = pKey });
         }
         localProvPanel.Children.Add(providerCombo);
         connStack.Children.Add(localProvPanel);
 
         // -- 模型型号下拉 + 「🔄 获取最新模型」按钮 --
         var modelSection = new StackPanel { Margin = new Thickness(0, 4, 0, 0) };
-        modelSection.Children.Add(StarryDialogChrome.Label("2 · 选择模型型号（自带最新常用型号，填 Key 后可点右侧实时拉取）"));
+        var modelLabel = StarryDialogChrome.Label("选择模型");
+        modelSection.Children.Add(modelLabel);
         var modelFetchRow = new DockPanel();
-        var fetchModelsBtn = UiTheme.CreatePillButton("🔄 获取最新模型", lagoon: true);
+        var fetchModelsBtn = UiTheme.CreatePillButton("获取最新模型", lagoon: true);
         fetchModelsBtn.Padding = new Thickness(11, 5, 11, 5);
         fetchModelsBtn.Margin = new Thickness(8, 0, 0, 0);
         DockPanel.SetDock(fetchModelsBtn, Dock.Right);
 
         var modelCombo = new ComboBox { Padding = new Thickness(8, 6, 8, 6) };
+        var emptyModels = StarryDialogChrome.Label("也可直接填写下方的模型 ID");
+        emptyModels.VerticalAlignment = VerticalAlignment.Center;
         modelFetchRow.Children.Add(fetchModelsBtn);
-        modelFetchRow.Children.Add(modelCombo);
+        modelFetchRow.Children.Add(new Grid { Children = { modelCombo, emptyModels } });
         modelSection.Children.Add(modelFetchRow);
 
         var fetchStatusText = new TextBlock
@@ -1111,20 +1125,21 @@ public sealed class RoleEditorDialog : Window
         g2.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var mStack = new StackPanel();
-        mStack.Children.Add(StarryDialogChrome.Label("当前生效型号（跟随上方，也可手动输入）"));
+        var modelIdLabel = StarryDialogChrome.Label("模型 ID");
+        mStack.Children.Add(modelIdLabel);
         var modelInput = UiTheme.CreateInputBox();
         mStack.Children.Add(modelInput);
         Grid.SetColumn(mStack, 0);
 
         var tStack = new StackPanel();
-        tStack.Children.Add(StarryDialogChrome.Label("思考强度（可选：low / high）"));
+        var thinkingLabel = StarryDialogChrome.Label("思考强度（可选）");
+        tStack.Children.Add(thinkingLabel);
         var thinkingInput = UiTheme.CreateInputBox();
         tStack.Children.Add(thinkingInput);
         Grid.SetColumn(tStack, 2);
         g2.Children.Add(mStack);
         g2.Children.Add(tStack);
         modelSection.Children.Add(g2);
-        connStack.Children.Add(modelSection);
 
         // -- 接口地址（选官方厂商已自动对齐；选择自定义或本地模型时可自由修改） --
         var endpointBoxStack = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
@@ -1136,7 +1151,7 @@ public sealed class RoleEditorDialog : Window
 
         // -- API Key（直接粘贴保存） --
         var keyBoxStack = new StackPanel { Margin = new Thickness(0, 2, 0, 0) };
-        var keyLabel = StarryDialogChrome.Label("3 · API Key（直接填写，Windows DPAPI 本机加密保存）");
+        var keyLabel = StarryDialogChrome.Label("API Key");
         var keyInput = new PasswordBox
         {
             Background = UiTheme.InputBg,
@@ -1155,11 +1170,12 @@ public sealed class RoleEditorDialog : Window
         keyBoxStack.Children.Add(keyInput);
         keyBoxStack.Children.Add(keyHintText);
         connStack.Children.Add(keyBoxStack);
+        connStack.Children.Add(modelSection);
 
         // -- 应用范围（绝不默认勾选全队覆盖，避免改一个助手意外把全队全部覆写） --
         var applyAllCheck = new CheckBox
         {
-            Content = $"同时覆写全部 {roles.Count} 位小队成员（不勾选则仅修改当前这一位助手）",
+            Content = $"将此模型连接应用给全部 {roles.Count} 位助手",
             Foreground = UiTheme.InkSecondary,
             FontWeight = FontWeights.Medium,
             FontSize = 11.8,
@@ -1168,15 +1184,6 @@ public sealed class RoleEditorDialog : Window
             Visibility = createNew ? Visibility.Collapsed : Visibility.Visible,
         };
         connStack.Children.Add(applyAllCheck);
-
-        connStack.Children.Add(new TextBlock
-        {
-            Text = "✨ 纯 API Key 同样自带完整内置 Agent 工具链（联网搜索、网页读取、计算器、工作区读写、PowerShell 与 Windows Computer Use 电脑操控），无需外部 CLI 即可干活。",
-            FontSize = 11.2,
-            Foreground = UiTheme.InkSecondary,
-            TextWrapping = TextWrapping.Wrap,
-            Margin = new Thickness(0, 6, 0, 0),
-        });
 
         connCard.Child = connStack;
         body.Children.Add(connCard);
@@ -1227,10 +1234,70 @@ public sealed class RoleEditorDialog : Window
         // 交互逻辑：模式切换、厂商预设自动对齐、型号下拉同步与实时拉取 /api/provider-models
         // =====================================================================
         JsonObject? SelectedPreset() => (vendorCombo.SelectedItem as ComboBoxItem)?.Tag as JsonObject;
-        string SelectedLocalProvider() => (providerCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "acp";
+        string SelectedLocalProvider() => (providerCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "";
+        string SelectedProvider() => useOfficialApiTab ? SelectedPreset()?["provider"]?.ToString() ?? "" : SelectedLocalProvider();
+        bool HasEndpoint(string provider) => provider is "openai" or "ollama" or "lmstudio" or "llamacpp" or "opencode_serve";
+        string? Endpoint(string provider) => HasEndpoint(provider) && !string.IsNullOrWhiteSpace(endpointInput.Text)
+            ? endpointInput.Text.Trim() : null;
+        bool MatchesRole(string provider) => roleSelector.SelectedItem is ComboBoxItem { Tag: JsonObject r }
+            && provider == r["provider"]?.ToString() && (!HasEndpoint(provider) ||
+                (Endpoint(provider) ?? "").TrimEnd('/') == (r["endpoint"]?.ToString() ?? "").TrimEnd('/'));
+        string? KeyEnv(string provider)
+        {
+            if (OnboardingSources.Tools.Any(t => t.Id == provider)) return null;
+            if (MatchesRole(provider) && roleSelector.SelectedItem is ComboBoxItem { Tag: JsonObject r }
+                && r["api_key_env"]?.ToString() is { Length: > 0 } original) return original;
+            return MatchingPreset()?["key_env"]?.ToString() is { Length: > 0 } env ? env : null;
+        }
+        JsonObject? MatchingPreset() => useOfficialApiTab && SelectedPreset() is { } p &&
+            p["endpoint"]?.ToString() is { Length: > 0 } endpoint &&
+            endpoint.TrimEnd('/') == endpointInput.Text.Trim().TrimEnd('/') ? p : null;
+        static IEnumerable<string> Models(JsonObject? data) =>
+            (data?["models"] as JsonArray ?? new JsonArray()).Select(x => x?.ToString() ?? "");
+        int lookupRevision = 0;
+        string? modelBeforeLookup = null;
+        void ResetLookup()
+        {
+            ++lookupRevision;
+            fetchStatusText.Visibility = Visibility.Collapsed;
+            fetchModelsBtn.IsEnabled = true;
+        }
+        void ForgetFetchedModels()
+        {
+            ResetLookup();
+            if (modelBeforeLookup is not { } before) return;
+            modelBeforeLookup = null;
+            if (syncingUi) return;
+            // Drop picks from the previous account, keeping any manually typed ID.
+            if (modelCombo.Items.OfType<ComboBoxItem>().Any(i => i.Tag?.ToString() == modelInput.Text))
+                modelInput.Text = before;
+            PopulateModelDropdown(Models(MatchingPreset()), modelInput.Text.Trim());
+        }
+        Closed += (_, _) => ResetLookup();
+        keyInput.PasswordChanged += (_, _) => ForgetFetchedModels();
+        endpointInput.TextChanged += (_, _) =>
+        {
+            ForgetFetchedModels();
+            if (syncingUi) return;
+            keyInput.Clear();
+            if (useOfficialApiTab && !endpointInput.IsReadOnly)
+            {
+                keyHintText.Text = "请填写这个接口的密钥。";
+                keyHintText.Foreground = UiTheme.InkMuted;
+            }
+        };
+        modelInput.TextChanged += (_, _) => ResetLookup();
+        idInput.TextChanged += (_, _) => ResetLookup();
+
+        Action<int>? selectMode = null;
+        var modeTabs = OptionControls.ChoiceBar(new[] { "API 平台", "本机 CLI / 本地模型" }, 0,
+            index => SwitchMode(index == 0), out selectMode);
+        modeTabs.Margin = new Thickness(0, 0, 0, 10);
+        connStack.Children.Insert(0, modeTabs);
 
         void PopulateModelDropdown(IEnumerable<string> models, string preferModel)
         {
+            bool previous = syncingUi;
             syncingUi = true;
             try
             {
@@ -1253,22 +1320,30 @@ public sealed class RoleEditorDialog : Window
                     if (ci.Tag?.ToString() == preferModel) { modelCombo.SelectedItem = ci; break; }
                 }
                 if (modelCombo.SelectedItem == null && modelCombo.Items.Count > 0) modelCombo.SelectedIndex = 0;
+                modelCombo.Visibility = modelCombo.Items.Count == 0 ? Visibility.Collapsed : Visibility.Visible;
+                emptyModels.Visibility = modelCombo.Items.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
             }
             finally
             {
-                syncingUi = false;
+                syncingUi = previous;
             }
         }
 
         void RefreshModeVisuals()
         {
-            tabApiBtn.Background = useOfficialApiTab ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
-            tabApiBtn.Foreground = useOfficialApiTab ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
-            tabLocalBtn.Background = !useOfficialApiTab ? UiTheme.PrimaryBtnBg : UiTheme.CardSoft;
-            tabLocalBtn.Foreground = !useOfficialApiTab ? UiTheme.PrimaryBtnFg : UiTheme.InkSecondary;
-
+            selectMode?.Invoke(useOfficialApiTab ? 0 : 1);
             apiVendorPanel.Visibility = useOfficialApiTab ? Visibility.Visible : Visibility.Collapsed;
             localProvPanel.Visibility = !useOfficialApiTab ? Visibility.Visible : Visibility.Collapsed;
+            string provider = SelectedProvider();
+            bool cli = OnboardingSources.Tools.Any(t => t.Id == provider);
+            modelSection.Visibility = provider.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
+            modelLabel.Visibility = modelFetchRow.Visibility = cli || provider is "" or "demo" or "bundled"
+                ? Visibility.Collapsed : Visibility.Visible;
+            modelIdLabel.Text = cli ? "模型 ID（留空沿用工具默认值）" : "模型 ID";
+            modelInput.IsReadOnly = provider == "deepseek_harness";
+            if (modelInput.IsReadOnly) modelIdLabel.Text = "模型（跟随 DeepSeek Harness 设置）";
+            thinkingLabel.Text = provider == "ollama" ? "思考（true / false）" : "思考强度（可选）";
+            tStack.Visibility = provider is "lmstudio" or "deepseek_harness" ? Visibility.Collapsed : Visibility.Visible;
 
             if (useOfficialApiTab)
             {
@@ -1276,13 +1351,11 @@ public sealed class RoleEditorDialog : Window
                 string pid = p?["id"]?.GetValue<string>() ?? "custom_openai";
                 string ep = p?["endpoint"]?.GetValue<string>() ?? "";
                 bool isCustom = pid == "custom_openai" || string.IsNullOrEmpty(ep);
-                endpointLabel.Text = isCustom
-                    ? "兼容 API 基础地址（HTTPS，如 https://your-proxy.com/v1）"
-                    : "官方接口地址（已自动对齐，无需手填）";
-                endpointAlignBanner.Text = isCustom
-                    ? "⚙️ 自定义模式：填入你的 HTTPS 兼容地址与 API Key，点「获取最新模型」可自动拉取型号。"
-                    : $"✓ 已自动对齐官方地址：{ep}";
-                endpointAlignBanner.Foreground = isCustom ? UiTheme.InkSecondary : UiTheme.Lagoon;
+                endpointLabel.Text = isCustom ? "HTTPS 接口地址" : "平台接口地址";
+                endpointInput.IsReadOnly = !isCustom;
+                endpointAlignBanner.Text = isCustom ? "修改接口地址后，请重新填写密钥。" : "";
+                endpointAlignBanner.Visibility = isCustom ? Visibility.Visible : Visibility.Collapsed;
+                endpointAlignBanner.Foreground = UiTheme.InkSecondary;
                 endpointBoxStack.Visibility = Visibility.Visible;
                 keyBoxStack.Visibility = Visibility.Visible;
                 fetchModelsBtn.Visibility = Visibility.Visible;
@@ -1290,91 +1363,90 @@ public sealed class RoleEditorDialog : Window
             else
             {
                 string lp = SelectedLocalProvider();
-                bool needsEndpoint = lp is "ollama" or "lmstudio" or "llamacpp";
+                bool needsEndpoint = HasEndpoint(lp);
                 bool needsKey = lp is "opencode";
                 bool canFetch = lp is "ollama" or "lmstudio" or "llamacpp" or "opencode";
-                endpointLabel.Text = lp == "ollama"
-                    ? "Ollama 本机地址（默认 http://127.0.0.1:11434）"
-                    : lp == "lmstudio"
-                        ? "LM Studio 本机地址（默认 http://127.0.0.1:1234）"
-                        : "本机服务地址（如 http://127.0.0.1:8080）";
+                endpointInput.IsReadOnly = false;
+                endpointLabel.Text = "本机服务地址";
+                keyHintText.Text = "使用 OpenCode Go 的 API Key。";
+                keyHintText.Foreground = UiTheme.InkMuted;
                 endpointBoxStack.Visibility = needsEndpoint ? Visibility.Visible : Visibility.Collapsed;
                 keyBoxStack.Visibility = needsKey ? Visibility.Visible : Visibility.Collapsed;
                 fetchModelsBtn.Visibility = canFetch ? Visibility.Visible : Visibility.Collapsed;
-                fetchModelsBtn.Content = lp is "ollama" or "lmstudio" or "llamacpp" ? "🔄 获取本地模型" : "🔄 获取最新模型";
+                fetchModelsBtn.Content = lp is "ollama" or "lmstudio" or "llamacpp" ? "获取本地模型" : "获取最新模型";
             }
-            if (useOfficialApiTab) fetchModelsBtn.Content = "🔄 获取最新模型";
+            if (useOfficialApiTab) fetchModelsBtn.Content = "获取最新模型";
         }
 
-        void ApplyVendorPreset(JsonObject preset, bool preserveExistingModel = false)
+        void ApplyVendorPreset(JsonObject preset)
         {
+            ResetLookup();
+            modelBeforeLookup = null;
+            keyInput.Clear();
             string ep = preset["endpoint"]?.GetValue<string>() ?? "";
             string defModel = preset["default_model"]?.GetValue<string>() ?? "";
             string hint = preset["key_hint"]?.GetValue<string>() ?? "sk-...";
             string pname = preset["name"]?.GetValue<string>() ?? "";
-            var builtIn = (preset["models"]?.AsArray() ?? new JsonArray())
-                .Select(x => x?.GetValue<string>() ?? "")
-                .Where(x => !string.IsNullOrEmpty(x))
-                .ToList();
-
-            if (!string.IsNullOrEmpty(ep))
-            {
-                endpointInput.Text = ep;
-            }
-            else if (!preserveExistingModel)
-            {
-                endpointInput.Text = "";
-            }
-
-            string targetModel = preserveExistingModel && !string.IsNullOrWhiteSpace(modelInput.Text)
-                ? modelInput.Text.Trim()
-                : defModel;
-            if (!preserveExistingModel)
-            {
-                modelInput.Text = targetModel;
-                // 切换官方 API 厂商时默认清空思考强度，避免向不支持 reasoning_effort 参数的兼容接口报错
-                thinkingInput.Text = "";
-            }
-            PopulateModelDropdown(builtIn, targetModel);
-            keyHintText.Text = $"直接粘贴你的 {pname} API Key（格式如 {hint}）；本机 DPAPI 加密保存，已保存过可留空。";
+            endpointInput.Text = ep;
+            modelInput.Text = defModel;
+            thinkingInput.Clear();
+            PopulateModelDropdown(Models(preset), defModel);
+            keyHintText.Text = preset["key_configured"]?.GetValue<bool>() == true
+                ? "已配置此平台的密钥。留空沿用，填写新密钥可更新。"
+                : $"填写 {pname} 的密钥（如 {hint}），仅在本机加密保存。";
             keyHintText.Foreground = UiTheme.InkMuted;
             fetchStatusText.Visibility = Visibility.Collapsed;
             RefreshModeVisuals();
         }
 
-        tabApiBtn.Click += (_, _) =>
+        void ApplyLocalProvider()
         {
-            useOfficialApiTab = true;
-            if (vendorCombo.SelectedItem == null && vendorCombo.Items.Count > 0)
+            ResetLookup();
+            modelBeforeLookup = null;
+            keyInput.Clear();
+            string provider = SelectedLocalProvider();
+            endpointInput.Text = providers[provider]?["endpoint"]?.ToString() ?? (provider switch
+            {
+                "ollama" => OnboardingSources.OllamaEndpoint,
+                "lmstudio" => "http://127.0.0.1:1234",
+                "opencode_serve" => "http://127.0.0.1:4096",
+                _ => "",
+            });
+            modelInput.Text = provider switch
+            {
+                "opencode" => presetsList.FirstOrDefault(p => p["provider"]?.ToString() == provider)?["default_model"]?.ToString() ?? "",
+                "deepseek_harness" => "default",
+                _ => "",
+            };
+            thinkingInput.Clear();
+            PopulateModelDropdown(Array.Empty<string>(), modelInput.Text);
+            RefreshModeVisuals();
+        }
+
+        void SwitchMode(bool api)
+        {
+            if (useOfficialApiTab == api) return;
+            useOfficialApiTab = api;
+            if (!api) ApplyLocalProvider();
+            else if (vendorCombo.SelectedItem == null && vendorCombo.Items.Count > 0)
                 vendorCombo.SelectedIndex = 0;
             else if (SelectedPreset() is JsonObject p)
-                ApplyVendorPreset(p, preserveExistingModel: false);
-            RefreshModeVisuals();
-        };
-        tabLocalBtn.Click += (_, _) =>
-        {
-            useOfficialApiTab = false;
-            if (providerCombo.SelectedItem == null && providerCombo.Items.Count > 0)
-                providerCombo.SelectedIndex = 0;
-            RefreshModeVisuals();
-        };
+                ApplyVendorPreset(p);
+        }
 
         vendorCombo.SelectionChanged += (_, _) =>
         {
             if (syncingUi) return;
             if (SelectedPreset() is JsonObject p)
             {
-                ApplyVendorPreset(p, preserveExistingModel: false);
+                ApplyVendorPreset(p);
             }
         };
 
         providerCombo.SelectionChanged += (_, _) =>
         {
             if (syncingUi) return;
-            string lp = SelectedLocalProvider();
-            if (lp == "ollama" && string.IsNullOrWhiteSpace(endpointInput.Text)) endpointInput.Text = "http://127.0.0.1:11434";
-            else if (lp == "lmstudio" && string.IsNullOrWhiteSpace(endpointInput.Text)) endpointInput.Text = "http://127.0.0.1:1234";
-            RefreshModeVisuals();
+            ApplyLocalProvider();
         };
 
         modelCombo.SelectionChanged += (_, _) =>
@@ -1388,48 +1460,50 @@ public sealed class RoleEditorDialog : Window
 
         fetchModelsBtn.Click += async (_, _) =>
         {
+            int revision = ++lookupRevision;
             fetchModelsBtn.IsEnabled = false;
             fetchStatusText.Foreground = UiTheme.InkSecondary;
-            fetchStatusText.Text = "⏳ 正在连接接口实时拉取可用模型列表…";
+            fetchStatusText.Text = "正在读取可用模型…";
             fetchStatusText.Visibility = Visibility.Visible;
             try
             {
-                string activeProv = useOfficialApiTab
-                    ? (SelectedPreset()?["provider"]?.GetValue<string>() ?? "openai")
-                    : SelectedLocalProvider();
-                string presetId = useOfficialApiTab ? (SelectedPreset()?["id"]?.GetValue<string>() ?? "") : "";
+                string activeProv = SelectedProvider();
                 var res = await engine.PostAsync("/api/provider-models", new JsonObject
                 {
-                    ["preset"] = presetId,
+                    ["preset"] = MatchingPreset()?["id"]?.ToString(),
                     ["provider"] = activeProv,
                     ["endpoint"] = endpointInput.Text.Trim(),
                     ["key"] = keyInput.Password.Trim(),
-                    ["role_id"] = idInput.Text.Trim(),
+                    ["role_id"] = MatchesRole(activeProv) ? idInput.Text.Trim() : null,
                 });
-                var fetched = (res["models"]?.AsArray() ?? new JsonArray())
-                    .Select(x => x?.GetValue<string>() ?? "")
-                    .Where(x => !string.IsNullOrEmpty(x))
-                    .ToList();
+                if (revision != lookupRevision) return;
+                var fetched = Models(res).Where(x => !string.IsNullOrWhiteSpace(x)).Distinct().ToList();
                 string cur = modelInput.Text.Trim();
+                modelBeforeLookup ??= cur;
                 string pick = fetched.Contains(cur) ? cur : (fetched.FirstOrDefault() ?? cur);
                 PopulateModelDropdown(fetched, pick);
                 if (!string.IsNullOrEmpty(pick)) modelInput.Text = pick;
+                fetchStatusText.Visibility = Visibility.Visible;
                 fetchStatusText.Foreground = UiTheme.Lagoon;
-                fetchStatusText.Text = $"✓ 已从接口实时获取到 {fetched.Count} 个可用模型，可在上方下拉框直接切换！";
+                fetchStatusText.Text = fetched.Count == 0 ? "未返回模型，可手动填写模型 ID。" : $"已读取 {fetched.Count} 个模型。";
             }
             catch (Exception ex)
             {
+                if (revision != lookupRevision) return;
                 fetchStatusText.Foreground = UiTheme.DangerText;
                 fetchStatusText.Text = ex.Message;
             }
             finally
             {
-                fetchModelsBtn.IsEnabled = true;
+                if (revision == lookupRevision) fetchModelsBtn.IsEnabled = true;
             }
         };
 
         void PopulateFromRole(JsonObject r, bool forceApiTab)
         {
+            ResetLookup();
+            modelBeforeLookup = null;
+            applyAllCheck.IsChecked = false;
             syncingUi = true;
             try
             {
@@ -1447,10 +1521,12 @@ public sealed class RoleEditorDialog : Window
                 bool keySaved = r["key_configured"]?.GetValue<bool>() == true;
                 bool isApiProv = prov is "openai" or "grok" or "opencode";
 
-                useOfficialApiTab = forceApiTab || isApiProv;
+                useOfficialApiTab = forceApiTab || preferCustomApi || isApiProv;
                 if (useOfficialApiTab)
                 {
-                    string targetPresetId = !string.IsNullOrEmpty(presetId) ? presetId : (prov == "opencode" ? "opencode_go" : "deepseek");
+                    string targetPresetId = preferCustomApi ? "custom_openai" : !string.IsNullOrEmpty(presetId)
+                        ? presetId : prov switch { "opencode" => "opencode_go", "grok" => "grok_official",
+                                                  "openai" => "custom_openai", _ => "deepseek" };
                     ComboBoxItem? matchedItem = null;
                     foreach (ComboBoxItem item in vendorCombo.Items)
                     {
@@ -1463,37 +1539,35 @@ public sealed class RoleEditorDialog : Window
                     vendorCombo.SelectedItem = matchedItem ?? (vendorCombo.Items.Count > 0 ? vendorCombo.Items[0] : null);
                     if (SelectedPreset() is JsonObject chosenPreset)
                     {
-                        if (!isApiProv)
+                        if (!isApiProv || (preferCustomApi && presetId != "custom_openai"))
                         {
                             // 用户从非 API 角色点击「官方 API 快速配置」，自动切到首个厂商的官方地址与默认型号，并清空旧后端思考强度避免参数冲突
                             endpointInput.Text = chosenPreset["endpoint"]?.GetValue<string>() ?? "";
                             modelInput.Text = chosenPreset["default_model"]?.GetValue<string>() ?? "";
                             thinkingInput.Text = "";
+                            keySaved = false;
                         }
                         else if (string.IsNullOrWhiteSpace(endpointInput.Text))
                         {
                             endpointInput.Text = chosenPreset["endpoint"]?.GetValue<string>() ?? "";
                         }
-                        var builtIn = (chosenPreset["models"]?.AsArray() ?? new JsonArray())
-                            .Select(x => x?.GetValue<string>() ?? "")
-                            .Where(x => !string.IsNullOrEmpty(x))
-                            .ToList();
-                        PopulateModelDropdown(builtIn, modelInput.Text.Trim());
+                        PopulateModelDropdown(Models(chosenPreset), modelInput.Text.Trim());
                         if (isApiProv && keySaved)
                         {
-                            keyHintText.Text = "✓ 已通过 Windows DPAPI 安全保存该厂商 API Key（留空沿用，填新密钥将自动覆盖）";
+                            keyHintText.Text = "已配置密钥。留空沿用，填写新密钥可更新。";
                             keyHintText.Foreground = UiTheme.Lagoon;
                         }
                         else
                         {
                             string hint = chosenPreset["key_hint"]?.GetValue<string>() ?? "sk-...";
-                            keyHintText.Text = $"直接粘贴你的 {chosenPreset["name"]?.GetValue<string>()} API Key（如 {hint}），本机加密保存。";
+                            keyHintText.Text = $"填写平台密钥（如 {hint}），仅在本机加密保存。";
                             keyHintText.Foreground = UiTheme.InkMuted;
                         }
                     }
                 }
                 else
                 {
+                    providerCombo.SelectedIndex = -1;
                     foreach (ComboBoxItem item in providerCombo.Items)
                     {
                         if (item.Tag?.ToString() == prov) { providerCombo.SelectedItem = item; break; }
@@ -1531,7 +1605,6 @@ public sealed class RoleEditorDialog : Window
         {
             useOfficialApiTab = true;
             if (vendorCombo.Items.Count > 0) vendorCombo.SelectedIndex = 0;
-            if (SelectedPreset() is JsonObject p0) ApplyVendorPreset(p0, preserveExistingModel: false);
             sysInput.Text = "你是一位专业可靠的小队成员。使用简体中文清晰回答与交付。";
         }
 
@@ -1543,7 +1616,7 @@ public sealed class RoleEditorDialog : Window
             Visibility = Visibility.Collapsed,
             Margin = new Thickness(0, 6, 0, 0),
         };
-        body.Children.Add(notice);
+        bottom.Children.Add(notice);
 
         var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 10, 0, 0) };
         var openJsonBtn = UiTheme.CreatePillButton("打开 roles.json");
@@ -1562,33 +1635,51 @@ public sealed class RoleEditorDialog : Window
 
         var saveBtn = UiTheme.CreatePillButton(createNew ? "创建成员" : "保存并生效", primary: true);
         saveBtn.HorizontalAlignment = HorizontalAlignment.Right;
+        bool saving = false;
+        Closing += (_, e) => { if (saving) e.Cancel = true; };
         saveBtn.Click += async (_, _) =>
         {
+            if (saving) return;
+            string prov = SelectedProvider();
+            if (prov.Length == 0 || (!createNew && roleSelector.SelectedItem == null))
+            {
+                notice.Foreground = UiTheme.DangerText;
+                notice.Text = "请先选择助手和模型来源。";
+                notice.Visibility = Visibility.Visible;
+                notice.BringIntoView();
+                return;
+            }
+            bool applyAll = !createNew && applyAllCheck.IsChecked == true;
+            if (applyAll && !StarryDialogChrome.Confirm(this, "更换全部助手的模型连接？",
+                $"全部 {roles.Count} 位助手将改用此连接，已有配置会被覆盖。名称和人设只修改当前助手。", "全部更换")) return;
+            ResetLookup();
+            saving = true;
+            body.IsEnabled = bottom.IsEnabled = false;
             try
             {
-                string prov = useOfficialApiTab
-                    ? (SelectedPreset()?["provider"]?.GetValue<string>() ?? "openai")
-                    : SelectedLocalProvider();
-                string? thinkVal = string.IsNullOrWhiteSpace(thinkingInput.Text) ? null : thinkingInput.Text.Trim();
-                string? epVal = string.IsNullOrWhiteSpace(endpointInput.Text) ? null : endpointInput.Text.Trim();
-                if (prov is "grok" or "opencode") epVal = null; // grok / opencode 内置使用各自官方订阅地址
+                string think = thinkingInput.Text.Trim();
+                JsonNode? level = think.Length == 0 || prov is "lmstudio" or "deepseek_harness" ? null
+                    : prov == "ollama" && bool.TryParse(think, out bool enabled) ? JsonValue.Create(enabled)
+                    : JsonValue.Create(think);
 
                 var payload = new JsonObject
                 {
                     ["id"] = idInput.Text.Trim(),
                     ["create"] = createNew,
-                    ["apply_to_all"] = !createNew && applyAllCheck.IsChecked == true,
+                    ["apply_scope"] = applyAll ? "all" : "single",
                     ["name"] = nameInput.Text.Trim(),
                     ["description"] = descInput.Text.Trim(),
                     ["provider"] = prov,
                     ["model"] = string.IsNullOrWhiteSpace(modelInput.Text) ? null : modelInput.Text.Trim(),
-                    ["thinking"] = thinkVal,
-                    ["endpoint"] = epVal,
+                    ["thinking"] = level,
+                    ["endpoint"] = Endpoint(prov),
+                    ["api_key_env"] = KeyEnv(prov),
                     ["system"] = sysInput.Text.Trim(),
-                    ["key"] = keyInput.Password.Trim(),
+                    ["key"] = prov is "openai" or "grok" or "opencode" ? keyInput.Password.Trim() : "",
                 };
                 var res = await engine.PostAsync("/api/connections", payload);
-                UpdatedRoles = res["roles"] as JsonArray;
+                UpdatedRoles = res["roles"] as JsonArray ?? throw new InvalidOperationException("未收到保存结果，请重新检查设置。");
+                saving = false;
                 Close();
             }
             catch (Exception ex)
@@ -1596,12 +1687,14 @@ public sealed class RoleEditorDialog : Window
                 notice.Foreground = UiTheme.DangerText;
                 notice.Text = ex.Message;
                 notice.Visibility = Visibility.Visible;
+                notice.BringIntoView();
             }
+            finally { saving = false; body.IsEnabled = bottom.IsEnabled = true; }
         };
         DockPanel.SetDock(saveBtn, Dock.Right);
         footer.Children.Add(openJsonBtn);
         footer.Children.Add(saveBtn);
-        body.Children.Add(footer);
+        bottom.Children.Add(footer);
     }
 }
 

@@ -289,8 +289,7 @@ class RelaySync:
                 'avatar': r.avatar,
                 'tools': list(r.tools),
                 'provider': r.provider,
-                'model': r.model,
-                'thinking': r.thinking,
+                **{key: value for key, value in r.public().items() if key in ('model', 'thinking')},
             }
             for r in self.workbench.roles.values()
         ]

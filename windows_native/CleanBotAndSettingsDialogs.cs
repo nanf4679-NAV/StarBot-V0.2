@@ -11,21 +11,29 @@ using System.Windows.Media;
 namespace AgyWorkbench;
 
 /// <summary>
-/// 极简化「新建 Bot」对话框：
-/// 自动识别并复用已导入的订阅/API 与本机就绪引擎，用户只需填名称、选人设与模型即可 3 秒建好新 Bot，
-/// 不再强迫填写英文 ID、接口地址与 API Key。
+/// 新建助手，复用已有模型连接。命令行工具的安装状态与登录状态分开处理。
 /// </summary>
 public sealed class QuickCreateBotDialog : Window
 {
     private sealed record ModelSourceOption(
-        string Label,
         string SubscriptionName,
         string Provider,
         string? Endpoint,
         string DefaultModel,
-        string? Thinking,
+        JsonNode? Thinking,
         List<string> Models,
-        bool IsImportedSub);
+        bool IsImportedSub,
+        string? KeyEnv = null)
+    {
+        public bool IsCli => OnboardingSources.Tools.Any(t => t.Id == Provider);
+        public bool? Installed { get; set; }
+        public string Label => !IsCli ? SubscriptionName : Installed switch
+        {
+            true => SubscriptionName + " · 已检测到",
+            false => SubscriptionName + " · 未检测到",
+            null => SubscriptionName + " · 检测中",
+        };
+    }
 
     public JsonArray? UpdatedRoles { get; private set; }
     public string? CreatedRoleId { get; private set; }
@@ -37,7 +45,8 @@ public sealed class QuickCreateBotDialog : Window
         JsonObject providers,
         JsonArray? apiPresets = null)
     {
-        var (_, body) = StarryDialogChrome.WrapWindow(this, "新建 Bot", 548, 748);
+        var bottom = new StackPanel();
+        var (_, body) = StarryDialogChrome.WrapWindow(this, "新建 Bot", 548, 748, bottom);
 
         var sources = BuildAvailableSources(roles, providers, apiPresets);
 
@@ -91,7 +100,6 @@ public sealed class QuickCreateBotDialog : Window
         {
             VerticalAlignment = VerticalAlignment.Bottom,
             Margin = new Thickness(0, 0, 12, 0),
-            Child = new AvatarControl(selectedAvatarKey, 56, previewColorHex: selectedColorHex),
         };
 
         var topRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -107,7 +115,8 @@ public sealed class QuickCreateBotDialog : Window
         body.Children.Add(topRow);
 
         // 2b. 可视化雕塑小伴形象 + 专属陶瓷色选择器（实时跟随鼠标转眼睛）
-        body.Children.Add(StarryDialogChrome.Label("选择雕塑形象与专属配色（60fps 跟随鼠标转眼睛）"));
+        var profile = new StackPanel();
+        profile.Children.Add(StarryDialogChrome.Label("头像与配色"));
         var avatarGrid = new UniformGrid { Columns = 6, Margin = new Thickness(0, 2, 0, 6) };
         var avatarTiles = new Dictionary<string, (Border Tile, Border AvHost)>(StringComparer.Ordinal);
         var colorRings = new List<(string Token, Border Ring)>();
@@ -117,6 +126,7 @@ public sealed class QuickCreateBotDialog : Window
         customHexInput.FontSize = 11.2;
         customHexInput.ToolTip = "可输入任意 #HEX 十六进制色值，例如 #FF6B8B";
         bool syncingColorText = false;
+        string? renderedColor = null;
 
         void RefreshAvatarSelection()
         {
@@ -126,11 +136,13 @@ public sealed class QuickCreateBotDialog : Window
                 bool active = kv.Key == selectedAvatarKey;
                 kv.Value.Tile.Background = active ? UiTheme.CardHover : UiTheme.CardSoft;
                 kv.Value.Tile.BorderBrush = active ? UiTheme.InkPrimary : UiTheme.LineBorder;
-                kv.Value.AvHost.Child = new AvatarControl(kv.Key, 40, previewColorHex: selectedColorHex)
-                {
-                    HorizontalAlignment = HorizontalAlignment.Center,
-                };
+                if (renderedColor != selectedColorHex)
+                    kv.Value.AvHost.Child = new AvatarControl(kv.Key, 40, previewColorHex: selectedColorHex)
+                    {
+                        HorizontalAlignment = HorizontalAlignment.Center,
+                    };
             }
+            renderedColor = selectedColorHex;
             foreach (var (tok, ring) in colorRings)
             {
                 bool active = string.Equals(tok, selectedColorHex, StringComparison.OrdinalIgnoreCase);
@@ -147,6 +159,7 @@ public sealed class QuickCreateBotDialog : Window
 
         void SelectAvatar(string key)
         {
+            if (selectedAvatarKey == key) return;
             selectedAvatarKey = key;
             RefreshAvatarSelection();
         }
@@ -179,7 +192,7 @@ public sealed class QuickCreateBotDialog : Window
             avatarTiles[capKey] = (tile, avHost);
             avatarGrid.Children.Add(tile);
         }
-        body.Children.Add(avatarGrid);
+        profile.Children.Add(avatarGrid);
 
         // 2c. 专属陶瓷色圆点条 + 自定义 HEX 输入
         var colorRow = new DockPanel { Margin = new Thickness(0, 0, 0, 10) };
@@ -233,7 +246,7 @@ public sealed class QuickCreateBotDialog : Window
             swatchPanel.Children.Add(ring);
         }
         colorRow.Children.Add(swatchPanel);
-        body.Children.Add(colorRow);
+        profile.Children.Add(colorRow);
 
         customHexInput.TextChanged += (_, _) =>
         {
@@ -259,7 +272,7 @@ public sealed class QuickCreateBotDialog : Window
         RefreshAvatarSelection();
 
         // 3. 快捷人设模板胶囊（一键填入简介与提示词）
-        body.Children.Add(StarryDialogChrome.Label("快捷定位模板（点选即可，也可自由修改）"));
+        body.Children.Add(StarryDialogChrome.Label("角色模板"));
         var tplWrap = new WrapPanel { Margin = new Thickness(0, 2, 0, 8) };
         var descInput = UiTheme.CreateInputBox();
         var sysInput = UiTheme.CreateInputBox(multiline: true);
@@ -298,7 +311,7 @@ public sealed class QuickCreateBotDialog : Window
         descInput.Margin = new Thickness(0, 0, 0, 8);
         body.Children.Add(descInput);
 
-        body.Children.Add(StarryDialogChrome.Label("系统人设提示词（告诉这个 Bot 怎么干活）"));
+        body.Children.Add(StarryDialogChrome.Label("角色指令"));
         sysInput.Text = "你是用户的专属 AI 助手，回答清晰可靠、直接给结论，默认使用简体中文。";
         sysInput.Margin = new Thickness(0, 0, 0, 12);
         body.Children.Add(sysInput);
@@ -319,7 +332,7 @@ public sealed class QuickCreateBotDialog : Window
         modelGrid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
 
         var srcStack = new StackPanel();
-        srcStack.Children.Add(StarryDialogChrome.Label("使用已导入订阅 / 引擎"));
+        srcStack.Children.Add(StarryDialogChrome.Label("模型来源"));
         var sourceCombo = new ComboBox { Padding = new Thickness(8, 5, 8, 5) };
         foreach (var s in sources)
         {
@@ -337,13 +350,32 @@ public sealed class QuickCreateBotDialog : Window
         modelGrid.Children.Add(srcStack);
         modelGrid.Children.Add(mdlStack);
         modelCard.Child = modelGrid;
-        body.Children.Add(modelCard);
+        body.Children.Insert(body.Children.IndexOf(topRow) + 1, modelCard);
+        body.Children.Add(profile);
+
+        void ShowSourceHint()
+        {
+            var opt = (sourceCombo.SelectedItem as ComboBoxItem)?.Tag as ModelSourceOption;
+            readyHintDot.Fill = opt?.IsImportedSub == true ? UiTheme.Emerald : UiTheme.InkMuted;
+            readyHintText.Text = opt switch
+            {
+                null => "请选择模型来源，或先在「管理订阅」里接入平台。",
+                { IsImportedSub: true } => $"沿用「{opt.SubscriptionName}」的密钥。",
+                { IsCli: true, Installed: false } => $"未检测到 {opt.SubscriptionName}。可先创建，使用前请安装并登录。",
+                { IsCli: true, Installed: true } => $"已找到 {opt.SubscriptionName}，首次发言时确认登录是否可用。",
+                { IsCli: true } => "正在检测本机工具…",
+                _ => $"已配置 {opt.SubscriptionName}，请确认本机服务已启动。",
+            };
+        }
 
         void SyncSelectedSource()
         {
-            if (sourceCombo.SelectedItem is not ComboBoxItem { Tag: ModelSourceOption opt }) return;
             modelCombo.Items.Clear();
+            ShowSourceHint();
+            if (sourceCombo.SelectedItem is not ComboBoxItem { Tag: ModelSourceOption opt }) return;
             var seenModels = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            if (string.IsNullOrWhiteSpace(opt.DefaultModel) && opt.IsCli)
+                modelCombo.Items.Add(new ComboBoxItem { Content = "工具默认模型", Tag = "" });
             if (!string.IsNullOrWhiteSpace(opt.DefaultModel) && seenModels.Add(opt.DefaultModel))
             {
                 modelCombo.Items.Add(new ComboBoxItem { Content = opt.DefaultModel, Tag = opt.DefaultModel });
@@ -359,22 +391,28 @@ public sealed class QuickCreateBotDialog : Window
             {
                 modelCombo.SelectedIndex = 0;
             }
-            if (opt.IsImportedSub)
-            {
-                readyHintDot.Fill = UiTheme.Emerald;
-                readyHintText.Foreground = UiTheme.InkPrimary;
-                readyHintText.Text = $"已复用「{opt.SubscriptionName}」，无需再填 API Key";
-            }
-            else
-            {
-                readyHintDot.Fill = UiTheme.InkMuted;
-                readyHintText.Foreground = UiTheme.InkSecondary;
-                readyHintText.Text = $"当前使用「{opt.SubscriptionName}」，如需换其他订阅可点右侧管理";
-            }
         }
 
         sourceCombo.SelectionChanged += (_, _) => SyncSelectedSource();
-        if (sourceCombo.Items.Count > 0) sourceCombo.SelectedIndex = 0;
+        ShowSourceHint();
+        sourceCombo.SelectedIndex = sources.FindIndex(s => !s.IsCli);
+        bool selectionChanged = false;
+        sourceCombo.SelectionChanged += (_, _) => selectionChanged = true;
+        Loaded += async (_, _) =>
+        {
+            var installed = await Task.Run(() => OnboardingSources.Tools.Where(t => OnboardingSources.IsInstalled(t.Id))
+                .Select(t => t.Id).ToHashSet());
+            if (!IsVisible) return;
+            foreach (ComboBoxItem item in sourceCombo.Items)
+            {
+                if (item.Tag is not ModelSourceOption { IsCli: true } option) continue;
+                option.Installed = installed.Contains(option.Provider);
+                item.Content = option.Label;
+            }
+            if (!selectionChanged && sourceCombo.SelectedItem == null)
+                sourceCombo.SelectedIndex = sources.FindIndex(s => s.Installed == true);
+            ShowSourceHint();
+        };
 
         var notice = new TextBlock
         {
@@ -384,7 +422,7 @@ public sealed class QuickCreateBotDialog : Window
             Visibility = Visibility.Collapsed,
             Margin = new Thickness(0, 4, 0, 0),
         };
-        body.Children.Add(notice);
+        bottom.Children.Add(notice);
 
         var footer = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 12, 0, 0) };
         var cancelBtn = UiTheme.CreatePillButton("取消", quiet: true);
@@ -392,8 +430,11 @@ public sealed class QuickCreateBotDialog : Window
         DockPanel.SetDock(cancelBtn, Dock.Left);
 
         var createBtn = UiTheme.CreatePillButton("立即创建 Bot", primary: true);
+        bool saving = false;
+        Closing += (_, e) => { if (saving) e.Cancel = true; };
         createBtn.Click += async (_, _) =>
         {
+            if (saving) return;
             string botName = nameInput.Text.Trim();
             if (string.IsNullOrEmpty(botName))
             {
@@ -408,9 +449,15 @@ public sealed class QuickCreateBotDialog : Window
             string sys = sysInput.Text.Trim();
             if (string.IsNullOrEmpty(sys)) sys = $"你是{botName}，用户的专属 AI 助手。使用简体中文清晰回答。";
 
-            var opt = (sourceCombo.SelectedItem as ComboBoxItem)?.Tag as ModelSourceOption ?? sources[0];
+            if (sourceCombo.SelectedItem is not ComboBoxItem { Tag: ModelSourceOption opt } ||
+                (modelCombo.Items.Count > 0 && modelCombo.SelectedItem == null))
+            {
+                notice.Text = "请选择模型来源和型号。";
+                notice.Visibility = Visibility.Visible;
+                notice.BringIntoView();
+                return;
+            }
             string chosenModel = ((modelCombo.SelectedItem as ComboBoxItem)?.Tag?.ToString() ?? "").Trim();
-            if (string.IsNullOrEmpty(chosenModel)) chosenModel = opt.DefaultModel;
 
             // 自动生成符合 [a-z][a-z0-9_-]{0,23} 规则且不冲突的内部 ID，无需用户操心英文 ID
             var existingIds = new HashSet<string>(
@@ -427,7 +474,8 @@ public sealed class QuickCreateBotDialog : Window
 
             string? avatarVal = selectedAvatarKey;
 
-            createBtn.IsEnabled = false;
+            saving = true;
+            body.IsEnabled = bottom.IsEnabled = false;
             try
             {
                 var payload = new JsonObject
@@ -438,8 +486,9 @@ public sealed class QuickCreateBotDialog : Window
                     ["description"] = desc,
                     ["provider"] = opt.Provider,
                     ["model"] = string.IsNullOrWhiteSpace(chosenModel) ? null : chosenModel,
-                    ["thinking"] = string.IsNullOrWhiteSpace(opt.Thinking) ? null : opt.Thinking,
+                    ["thinking"] = opt.Thinking?.DeepClone(),
                     ["endpoint"] = epVal,
+                    ["api_key_env"] = opt.KeyEnv,
                     ["system"] = sys,
                     ["avatar"] = avatarVal,
                     ["key"] = "",
@@ -449,8 +498,9 @@ public sealed class QuickCreateBotDialog : Window
                 {
                     AvatarAppearanceStore.SetRoleAppearance(autoId, selectedColorHex, null);
                 }
-                UpdatedRoles = res["roles"] as JsonArray;
+                UpdatedRoles = res["roles"] as JsonArray ?? throw new InvalidOperationException("未收到保存结果，请重新检查设置。");
                 CreatedRoleId = autoId;
+                saving = false;
                 Close();
             }
             catch (Exception ex)
@@ -460,13 +510,14 @@ public sealed class QuickCreateBotDialog : Window
             }
             finally
             {
-                createBtn.IsEnabled = true;
+                saving = false;
+                body.IsEnabled = bottom.IsEnabled = true;
             }
         };
         DockPanel.SetDock(createBtn, Dock.Right);
         footer.Children.Add(cancelBtn);
         footer.Children.Add(createBtn);
-        body.Children.Add(footer);
+        bottom.Children.Add(footer);
 
         Loaded += (_, _) => nameInput.Focus();
     }
@@ -474,101 +525,61 @@ public sealed class QuickCreateBotDialog : Window
     private static List<ModelSourceOption> BuildAvailableSources(JsonArray roles, JsonObject providers, JsonArray? apiPresets)
     {
         var list = new List<ModelSourceOption>();
-        var seenKey = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-        void TryAdd(ModelSourceOption opt)
+        void Add(ModelSourceOption source)
         {
-            string k = $"{opt.Provider}|{opt.Endpoint ?? ""}|{opt.SubscriptionName}";
-            if (seenKey.Add(k)) list.Add(opt);
+            var prior = list.FirstOrDefault(item => item.Provider == source.Provider &&
+                (item.Endpoint ?? "").TrimEnd('/') == (source.Endpoint ?? "").TrimEnd('/'));
+            if (prior == null) list.Add(source);
+            else foreach (var model in source.Models)
+                if (!prior.Models.Contains(model)) prior.Models.Add(model);
+        }
+        static List<string> Models(JsonObject? data) => data?["models"] is JsonArray models
+            ? models.Select(m => m?.ToString() ?? "").Where(m => m.Length > 0).ToList() : new();
+        static string? Env(JsonObject? data, string field) =>
+            data?[field]?.ToString() is { Length: > 0 } env ? env : null;
+
+        foreach (var p in (apiPresets ?? new JsonArray()).OfType<JsonObject>())
+        {
+            if (p["key_configured"]?.GetValue<bool>() != true || p["id"]?.ToString() == "custom_openai") continue;
+            string provider = p["provider"]?.ToString() ?? "openai";
+            string? endpoint = provider is "grok" or "opencode" ? null : p["endpoint"]?.ToString();
+            Add(new(p["name"]?.ToString() ?? provider, provider, endpoint,
+                p["default_model"]?.ToString() ?? "", null, Models(p), true, Env(p, "key_env")));
         }
 
-        // 1. 优先收录后端检测到 key_configured=true 的已导入官方订阅 / API
-        if (apiPresets != null)
-        {
-            foreach (var p in apiPresets.OfType<JsonObject>())
-            {
-                if (p["key_configured"]?.GetValue<bool>() != true) continue;
-                string prov = p["provider"]?.GetValue<string>() ?? "openai";
-                string pname = p["name"]?.GetValue<string>() ?? prov;
-                string ep = p["endpoint"]?.GetValue<string>() ?? "";
-                string defM = p["default_model"]?.GetValue<string>() ?? "";
-                var mdls = (p["models"]?.AsArray() ?? new JsonArray())
-                    .Select(x => x?.GetValue<string>() ?? "")
-                    .Where(x => !string.IsNullOrEmpty(x))
-                    .ToList();
-                TryAdd(new ModelSourceOption($"✓ {pname}（已导入）", pname, prov, ep, defM, null, mdls, true));
-            }
-        }
-
-        // 2. 自动收录现有角色已配置好的模型来源（例如用户已经给总管/成员绑好的订阅或本机 Antigravity / Codex）
         foreach (var r in roles.OfType<JsonObject>())
         {
-            string prov = r["provider"]?.GetValue<string>() ?? "";
-            if (string.IsNullOrEmpty(prov) || prov == "demo") continue;
-            bool keyOk = r["key_configured"]?.GetValue<bool>() == true;
-            bool isLocalReady = prov is "acp" or "codex" or "claude_code" or "deepseek_harness" or "opencode_serve" or "ollama" or "lmstudio" or "llamacpp";
-            if (!keyOk && !isLocalReady) continue;
-
-            string ep = r["endpoint"]?.GetValue<string>() ?? "";
-            string mdl = r["model"]?.GetValue<string>() ?? "";
-            string? think = r["thinking"]?.GetValue<string>();
-            string provLabel = providers[prov]?["name"]?.GetValue<string>() ?? prov;
-            var presetMatch = apiPresets?.OfType<JsonObject>().FirstOrDefault(p =>
-                p["id"]?.GetValue<string>() == r["preset_id"]?.GetValue<string>());
-            if (presetMatch != null)
-            {
-                provLabel = presetMatch["name"]?.GetValue<string>() ?? provLabel;
-            }
-            var mdls = presetMatch != null
-                ? (presetMatch["models"]?.AsArray() ?? new JsonArray())
-                    .Select(x => x?.GetValue<string>() ?? "")
-                    .Where(x => !string.IsNullOrEmpty(x))
-                    .ToList()
-                : new List<string>();
-            if (!string.IsNullOrWhiteSpace(mdl) && !mdls.Contains(mdl)) mdls.Insert(0, mdl);
-            string badge = keyOk ? $"✓ {provLabel}（已导入）" : $"💻 {provLabel}（本机就绪）";
-            TryAdd(new ModelSourceOption(badge, provLabel, prov, ep, mdl, think, mdls, keyOk));
+            string provider = r["provider"]?.ToString() ?? "";
+            var cli = OnboardingSources.Tools.FirstOrDefault(t => t.Id == provider);
+            bool key = r["key_configured"]?.GetValue<bool>() == true;
+            if (!key && cli == null && provider is not ("ollama" or "lmstudio" or "llamacpp" or "opencode_serve" or "bundled"))
+                continue;
+            string? endpoint = cli != null || provider is "grok" or "opencode" ? null : r["endpoint"]?.ToString();
+            var preset = apiPresets?.OfType<JsonObject>().FirstOrDefault(p =>
+                p["id"]?.ToString() == r["preset_id"]?.ToString() && p["provider"]?.ToString() == provider &&
+                (provider is "grok" or "opencode" || p["endpoint"]?.ToString()?.TrimEnd('/') == endpoint?.TrimEnd('/')));
+            string name = cli?.Name ?? preset?["name"]?.ToString() ?? providers[provider]?["name"]?.ToString() ?? provider;
+            if (provider == "openai" && preset == null && Uri.TryCreate(endpoint, UriKind.Absolute, out var custom))
+                name = custom.Host;
+            string model = r["model"]?.ToString() ?? "";
+            var models = Models(preset);
+            if (model.Length > 0 && !models.Contains(model)) models.Insert(0, model);
+            string? env = cli == null ? Env(r, "api_key_env") ?? Env(preset, "key_env") : null;
+            Add(new(name, provider, endpoint, model, r["thinking"], models, key, env));
         }
 
-        // 3. 兜底本机默认选项（保证即使全新安装也能立刻建 Bot）
-        if (list.Count == 0)
+        // Keep all four tools discoverable. A missing tool is never auto-selected.
+        foreach (var tool in OnboardingSources.Tools)
         {
-            TryAdd(new ModelSourceOption(
-                "💻 DeepSeek Harness（原厂账号 · 登录领 2 元额度）",
-                "DeepSeek Harness",
-                "deepseek_harness",
-                null,
-                "default",
-                null,
-                new List<string> { "default", "deepseek-chat", "deepseek-reasoner" },
-                false));
-            TryAdd(new ModelSourceOption(
-                "💻 Claude Code（Claude 原厂订阅）",
-                "Claude Code",
-                "claude_code",
-                null,
-                "sonnet",
-                "high",
-                new List<string> { "sonnet", "opus", "haiku" },
-                false));
-            TryAdd(new ModelSourceOption(
-                "💻 Codex CLI（ChatGPT 原厂订阅）",
-                "Codex CLI",
-                "codex",
-                null,
-                "gpt-6.2-sol",
-                null,
-                new List<string> { "gpt-6.2-sol", "gpt-6.2-astra" },
-                false));
-            TryAdd(new ModelSourceOption(
-                "💻 Antigravity CLI（本机登录）",
-                "Antigravity CLI",
-                "acp",
-                null,
-                "gemini-4-neon",
-                "high",
-                new List<string> { "gemini-4-neon", "gemini-4-carbon" },
-                false));
+            if (list.Any(s => s.Provider == tool.Id)) continue;
+            var models = tool.Id switch
+            {
+                "claude_code" => new List<string> { "sonnet", "opus", "haiku" },
+                "acp" => new List<string> { "gemini-4-neon", "gemini-4-carbon" },
+                "codex" => new List<string> { "gpt-6.2-sol", "gpt-6.2-astra" },
+                _ => new List<string> { "default" },
+            };
+            Add(new(tool.Name, tool.Id, null, tool.Id == "deepseek_harness" ? "default" : "", null, models, false));
         }
 
         return list;
@@ -590,6 +601,7 @@ public sealed partial class UnifiedSettingsDialog : Window
         public required Action OpenRelayAndTablet { get; init; }
         public Action? OpenCloudPcConfig { get; init; }
         public Action? OpenCloudPcPane { get; init; }
+        public Action? OpenP2pChat { get; init; }
         public required Action OpenExtensions { get; init; }
         public Action? OpenPluginImporter { get; init; }
         public Action? OpenSessionImporter { get; init; }
@@ -1067,7 +1079,8 @@ public sealed class ImportProviderKeyDialog : Window
         string defaultModel = preset["default_model"]?.GetValue<string>() ?? "";
         bool hasSaved = preset["key_configured"]?.GetValue<bool>() == true;
 
-        var (_, body) = StarryDialogChrome.WrapWindow(this, $"导入 {pname}", 520, 445);
+        var bottom = new StackPanel();
+        var (_, body) = StarryDialogChrome.WrapWindow(this, $"导入 {pname}", 520, 445, bottom);
 
         var stack = new StackPanel();
 
@@ -1102,7 +1115,7 @@ public sealed class ImportProviderKeyDialog : Window
         {
             stack.Children.Add(new TextBlock
             {
-                Text = "提示：上方链接含作者邀请码，新用户注册双方均可获赠官方免费额度（完全自愿，也可自行前往官网）。",
+                Text = "上方链接含作者邀请码。也可以自行前往官网。",
                 FontSize = 11,
                 Foreground = UiTheme.InkMuted,
                 TextWrapping = TextWrapping.Wrap,
@@ -1127,7 +1140,7 @@ public sealed class ImportProviderKeyDialog : Window
         {
             stack.Children.Add(new TextBlock
             {
-                Text = "✓ 本机已加密保存该平台 Key；如需替换请粘贴新 Key，留空可直接分配模型。",
+                Text = "已配置密钥。留空沿用，填写新密钥会影响使用此平台的助手。",
                 FontSize = 11.2,
                 Foreground = UiTheme.Emerald,
                 TextWrapping = TextWrapping.Wrap,
@@ -1164,7 +1177,7 @@ public sealed class ImportProviderKeyDialog : Window
         var scopeStack = new StackPanel();
         var rbVault = new RadioButton
         {
-            Content = "仅保存到模型池（不改动现有助手，之后可给任意助手单独选用）",
+            Content = "仅保存密钥，保留现有助手的模型设置",
             GroupName = "import_scope",
             Foreground = UiTheme.InkPrimary,
             FontSize = 11.8,
@@ -1173,7 +1186,7 @@ public sealed class ImportProviderKeyDialog : Window
         };
         var rbUnconf = new RadioButton
         {
-            Content = "只填补尚未配置可用的助手（不覆盖已配好其他模型的助手）",
+            Content = "仅应用给未配置的助手",
             GroupName = "import_scope",
             Foreground = UiTheme.InkSecondary,
             FontSize = 11.8,
@@ -1199,8 +1212,25 @@ public sealed class ImportProviderKeyDialog : Window
             Margin = new Thickness(0, 0, 0, 8),
             Visibility = Visibility.Collapsed,
         };
-        stack.Children.Add(notice);
+        bottom.Children.Add(notice);
 
+        int lookupRevision = 0;
+        (string Before, string Picked)? fetchedModel = null;
+        void ResetLookup()
+        {
+            ++lookupRevision;
+            notice.Visibility = Visibility.Collapsed;
+            fetchModelsBtn.IsEnabled = true;
+            fetchModelsBtn.Content = "读取可用模型";
+        }
+        keyBox.PasswordChanged += (_, _) =>
+        {
+            ResetLookup();
+            if (fetchedModel is { } saved && modelInput.Text == saved.Picked) modelInput.Text = saved.Before;
+            fetchedModel = null;
+        };
+        modelInput.TextChanged += (_, _) => ResetLookup();
+        Closed += (_, _) => ResetLookup();
         fetchModelsBtn.Click += async (_, _) =>
         {
             string k = keyBox.Password.Trim();
@@ -1211,6 +1241,7 @@ public sealed class ImportProviderKeyDialog : Window
                 notice.Visibility = Visibility.Visible;
                 return;
             }
+            int revision = ++lookupRevision;
             fetchModelsBtn.IsEnabled = false;
             fetchModelsBtn.Content = "读取中…";
             try
@@ -1222,25 +1253,39 @@ public sealed class ImportProviderKeyDialog : Window
                     ["endpoint"] = endpoint,
                     ["key"] = k,
                 });
+                if (revision != lookupRevision) return;
                 var list = res["models"]?.AsArray()?.Select(x => x?.GetValue<string>() ?? "").Where(s => !string.IsNullOrEmpty(s)).ToList() ?? new List<string>();
                 if (list.Count > 0)
                 {
-                    modelInput.Text = list[0];
+                    if (!list.Contains(modelInput.Text.Trim()))
+                    {
+                        fetchedModel = (fetchedModel?.Before ?? modelInput.Text, list[0]);
+                        modelInput.Text = list[0];
+                    }
                     notice.Foreground = UiTheme.Emerald;
-                    notice.Text = $"✓ 验证连通！拉取到 {list.Count} 个可用模型（首推：{list[0]}）。";
-                    notice.Visibility = Visibility.Visible;
+                    notice.Text = $"已读取 {list.Count} 个模型。首次发言时确认模型是否可用。";
                 }
+                else
+                {
+                    notice.Foreground = UiTheme.InkSecondary;
+                    notice.Text = "未返回模型，可手动填写模型 ID。";
+                }
+                notice.Visibility = Visibility.Visible;
             }
             catch (Exception ex)
             {
+                if (revision != lookupRevision) return;
                 notice.Foreground = UiTheme.DangerText;
                 notice.Text = "读取模型失败：" + ex.Message;
                 notice.Visibility = Visibility.Visible;
             }
             finally
             {
-                fetchModelsBtn.IsEnabled = true;
-                fetchModelsBtn.Content = "读取可用模型";
+                if (revision == lookupRevision)
+                {
+                    fetchModelsBtn.IsEnabled = true;
+                    fetchModelsBtn.Content = "读取可用模型";
+                }
             }
         };
 
@@ -1251,8 +1296,11 @@ public sealed class ImportProviderKeyDialog : Window
 
         var saveBtn = UiTheme.CreatePillButton("保存", primary: true);
         saveBtn.Padding = new Thickness(18, 6.5, 18, 6.5);
+        bool saving = false;
+        Closing += (_, e) => { if (saving) e.Cancel = true; };
         saveBtn.Click += async (_, _) =>
         {
+            if (saving) return;
             string k = keyBox.Password.Trim();
             string scope = rbAll.IsChecked == true ? "all" : (rbUnconf.IsChecked == true ? "unconfigured" : "vault_only");
             if (scope == "vault_only" && string.IsNullOrEmpty(k))
@@ -1270,7 +1318,11 @@ public sealed class ImportProviderKeyDialog : Window
                 return;
             }
 
-            saveBtn.IsEnabled = false;
+            if (scope == "all" && !StarryDialogChrome.Confirm(this, "更换全部助手的模型连接？",
+                $"包括总管在内的 {roles.Count} 位助手将改用「{pname}」，原有模型连接会被覆盖。", "全部更换")) return;
+            ResetLookup();
+            saving = true;
+            body.IsEnabled = bottom.IsEnabled = false;
             saveBtn.Content = "保存中…";
             try
             {
@@ -1279,16 +1331,20 @@ public sealed class ImportProviderKeyDialog : Window
                     ["id"] = "lead",
                     ["create"] = false,
                     ["apply_scope"] = scope,
+                    ["only_unconfigured"] = scope == "unconfigured",
                     ["save_key_only"] = scope == "vault_only",
                     ["provider"] = prov,
                     ["endpoint"] = string.IsNullOrWhiteSpace(endpoint) ? null : endpoint,
+                    ["api_key_env"] = preset["key_env"]?.ToString() is { Length: > 0 } env ? env : null,
                     ["model"] = string.IsNullOrWhiteSpace(modelInput.Text) ? defaultModel : modelInput.Text.Trim(),
+                    ["thinking"] = null,
                     ["key"] = k,
                 };
                 var res = await engine.PostAsync("/api/connections", payload);
-                UpdatedRoles = res["roles"] as JsonArray;
+                UpdatedRoles = res["roles"] as JsonArray ?? throw new InvalidOperationException("未收到保存结果，请重新检查设置。");
                 UpdatedPresets = res["api_presets"] as JsonArray;
                 Saved = true;
+                saving = false;
                 Close();
             }
             catch (Exception ex)
@@ -1299,14 +1355,15 @@ public sealed class ImportProviderKeyDialog : Window
             }
             finally
             {
-                saveBtn.IsEnabled = true;
+                saving = false;
+                body.IsEnabled = bottom.IsEnabled = true;
                 saveBtn.Content = "保存";
             }
         };
         DockPanel.SetDock(saveBtn, Dock.Right);
         footer.Children.Add(cancelBtn);
         footer.Children.Add(saveBtn);
-        stack.Children.Add(footer);
+        bottom.Children.Add(footer);
 
         body.Children.Add(stack);
     }

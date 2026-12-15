@@ -286,28 +286,40 @@ window.startNativeVoice = async (token, members, opts) => {
     if (call === c) hangUp(err.message || '无法建立语音连接。');
   }
 };
+window.cancelNativeVoicePtt = () => {
+  if (!call?.pttMode || !call.pttPressed) return;
+  call.pttPressed = false;
+  call.speaking = false;
+  call.mic?.getAudioTracks().forEach(t => { t.enabled = false; });
+  // Focus loss is not a key-up. Never commit the unfinished turn.
+  try {
+    sendEvt(call, {type:'input_audio_buffer.clear'});
+    emit('phase', {phase:'connected', message:'已取消本次录音'});
+  } catch { hangUp('无法清空语音缓存，已结束通话。'); }
+};
 window.setNativeVoiceMute = (muted) => {
   micMuted = !!muted;
+  if (micMuted) window.cancelNativeVoicePtt();
   if (call?.mic && !call.pttMode) {
     call.mic.getAudioTracks().forEach(t => { t.enabled = !micMuted; });
   }
 };
 window.setNativeVoicePtt = (pressed) => {
-  if (!call || !call.pttMode || !call.mic) return;
+  if (!call?.pttMode || !call.mic || micMuted) return;
   const active = !!pressed;
+  if (active === !!call.pttPressed) return;
+  if (active && call.eventChannel?.readyState !== 'open') return;
+  call.pttPressed = active;
+  call.speaking = active;
   call.mic.getAudioTracks().forEach(t => { t.enabled = active; });
   if (active) {
-    call.speaking = true;
     emit('phase', {phase:'listening', message:'按住说话中…松开即发送'});
   } else {
-    call.speaking = false;
-    emit('phase', {phase:'connected', message:'已发送，小伴思考中…'});
-    if (call.eventChannel?.readyState === 'open') {
-      try {
-        sendEvt(call, {type:'input_audio_buffer.commit'});
-        sendEvt(call, {type:'response.create'});
-      } catch {}
-    }
+    try {
+      sendEvt(call, {type:'input_audio_buffer.commit'});
+      sendEvt(call, {type:'response.create'});
+      emit('phase', {phase:'connected', message:'已发送，小伴思考中…'});
+    } catch { hangUp('语音发送状态未确认，请检查通话记录。'); }
   }
 };
 window.stopNativeVoice = () => hangUp('通话已结束');
@@ -445,6 +457,8 @@ def main():
     finally:
         server.workbench.automations.stop()
         server.workbench.browser_agent.close()
+        if getattr(server, 'p2p', None):
+            server.p2p.shutdown()
         if server.relay:
             server.relay.close()
         tablets.close()

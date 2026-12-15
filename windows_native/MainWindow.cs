@@ -17,7 +17,7 @@ using Microsoft.Win32;
 
 namespace AgyWorkbench;
 
-public sealed class MainWindow : Window
+public sealed partial class MainWindow : Window
 {
     public EngineClient Engine { get; }
     public HeadlessVoiceEngine VoiceEngine { get; }
@@ -111,6 +111,11 @@ public sealed class MainWindow : Window
     private readonly ColumnDefinition _cloudPcDockCol;
     private readonly GridSplitter _cloudPcSplitter;
     private readonly Grid _stageGrid;
+    private readonly P2pWorkstationView _p2pView;
+    private bool _p2pViewActive;
+    private bool _p2pHasRoom;
+    private int _p2pOnlineCount = 1;
+    private string _p2pSandboxTag = "轻量沙箱";
     private readonly CloudPcWorkstationView _cloudPcView;
     private bool _cloudPcMode;
     private bool _cloudPcOnline;
@@ -197,6 +202,9 @@ public sealed class MainWindow : Window
     private readonly Button _voiceSendBtn;
     private readonly NativeMicRecorder _micRecorder = new();
     private bool _voiceTranscribing;
+    private string _voiceDraftKey = "";
+    private int _voiceDraftGeneration;
+    private List<PendingAttachment>? _voiceDraftFiles;
     private double _voiceSmoothLevel;
     private readonly TextBlock _scopeFootText;
 
@@ -242,7 +250,10 @@ public sealed class MainWindow : Window
         bool WebSearch,
         bool ComputerUse,
         bool LeadRouting,
-        List<PendingAttachment> Attachments);
+        List<PendingAttachment> Attachments,
+        string? PauseReason = null,
+        bool ReceiptUncertain = false,
+        string? Workspace = null);
 
     private readonly Dictionary<string, List<QueuedMessage>> _queuedByConv = new();
     private readonly HashSet<string> _flushingConvKeys = new();
@@ -262,7 +273,6 @@ public sealed class MainWindow : Window
     private bool _meterShowModel = true;
     private int _meterModelRenderGen;
     private readonly Dictionary<string, JsonObject> _modelChoicesCache = new();
-    private readonly HashSet<string> _modelChoicesPrefetching = new();
 
     // Brand Crest Starry Command Hub (左上角星穹中枢浮层 · 点击或 Ctrl+K 呼出)
     private Border? _brandCrest;
@@ -330,6 +340,9 @@ public sealed class MainWindow : Window
 
     // 自动化验收诊断计数（验证流式吐字期间零全量重建、零闪烁）
     public int SidebarRendersForTest { get; private set; }
+    internal int RenderedTurnCountForTest => _renderedTurnNodes.Count;
+    internal int LoadedTurnCountForTest => _conversationRuns.Count;
+    internal bool IsInboxReadyForTest => _drawerKind == "inbox" && !_inboxBusy && _lastInboxPage != null;
     public int FullMessageRebuildCountForTest { get; private set; }
     public int InPlaceStreamUpdateCountForTest { get; private set; }
     public int TypewriterTickAdvanceCountForTest { get; private set; }
@@ -649,17 +662,30 @@ public sealed class MainWindow : Window
             m1.Click += (_, _) => OpenQuickCreateBot();
             var m2 = new MenuItem { Header = "＋ 新建群聊", Foreground = UiTheme.InkPrimary };
             m2.Click += (_, _) => OpenGroupEditor(null);
+            var mP2p = new MenuItem { Header = "＋ P2P 加密群聊（匹配码直连）", Foreground = UiTheme.InkPrimary };
+            mP2p.Click += (_, _) => OpenP2pChatDialog();
             var m3 = new MenuItem { Header = "设置…", Foreground = UiTheme.InkSecondary };
             m3.Click += (_, _) => OpenUnifiedSettings("general");
             cm.Items.Add(m0);
             cm.Items.Add(m1);
             cm.Items.Add(m2);
+            cm.Items.Add(mP2p);
             cm.Items.Add(new Separator());
             cm.Items.Add(m3);
             cm.PlacementTarget = addMenuBtn;
             cm.IsOpen = true;
         };
         WindowChrome.SetIsHitTestVisibleInChrome(addMenuBtn, true);
+        var progressBtn = UiTheme.CreatePillButton("", quiet: true);
+        progressBtn.Content = UiTheme.CreateVectorIcon("list", UiTheme.InkMuted, 13);
+        progressBtn.Width = progressBtn.Height = 26;
+        progressBtn.Padding = new Thickness(0);
+        progressBtn.Margin = new Thickness(0, 0, 2, 0);
+        progressBtn.ToolTip = "任务进度 (Ctrl+J)";
+        System.Windows.Automation.AutomationProperties.SetName(progressBtn, "任务进度");
+        progressBtn.Click += (_, _) => SetDrawer(_drawerKind == "inbox" ? "" : "inbox");
+        WindowChrome.SetIsHitTestVisibleInChrome(progressBtn, true);
+        sideHeadActions.Children.Add(progressBtn);
         sideHeadActions.Children.Add(quickSearchIconBtn);
         sideHeadActions.Children.Add(addMenuBtn);
         DockPanel.SetDock(sideHeadActions, Dock.Right);
@@ -787,7 +813,7 @@ public sealed class MainWindow : Window
         var quickGuideBtn = UiTheme.CreatePillButton("", quiet: true);
         quickGuideBtn.Content = UiTheme.CreateIconText("sparkles", "引导", UiTheme.InkMuted, UiTheme.InkMuted, 11.4, 11.2);
         quickGuideBtn.Padding = new Thickness(7, 3.5, 7, 3.5);
-        quickGuideBtn.ToolTip = "打开新手引导与 AI 大脑接入向导";
+        quickGuideBtn.ToolTip = "查看新手引导与模型连接";
         quickGuideBtn.Click += (_, _) => OpenOnboardingWizard(0);
         DockPanel.SetDock(quickGuideBtn, Dock.Left);
         footerDock.Children.Add(quickGuideBtn);
@@ -1137,7 +1163,7 @@ public sealed class MainWindow : Window
             VerticalScrollBarVisibility = ScrollBarVisibility.Auto,
             Content = _messagesPanel,
         };
-        var stopScroll = UiMotion.AttachSmoothScroll(_messagesScroll);
+        var stopScroll = UiMotion.AttachSmoothScroll(_messagesScroll, shift => _shiftScrollTarget = shift);
         Grid.SetRow(_messagesScroll, 2);
         stageGrid.Children.Add(_messagesScroll);
         var latest = UiTheme.CreatePillButton("↓  回到最新");
@@ -1155,6 +1181,9 @@ public sealed class MainWindow : Window
         _messagesScroll.ScrollChanged += (_, e) =>
         {
             if (e.OriginalSource != _messagesScroll) return;
+            if (_deferredTurns != 0 && e.VerticalChange < 0 && Math.Abs(e.ExtentHeightChange) < .5 &&
+                e.VerticalOffset <= e.ViewportHeight * 2.5)
+                _ = RevealHistoryOnScrollAsync();
             latest.Visibility = _conversationRuns.Count > 0 && !IsMessagesNearBottom() ? Visibility.Visible : Visibility.Collapsed;
         };
         Grid.SetRow(latest, 2);
@@ -1815,12 +1844,13 @@ public sealed class MainWindow : Window
                 mi.Click += (_, _) => act();
                 return mi;
             }
+            cm.Items.Add(AddM("P2P 加密群聊（零账号直连 + AI 共享）…", OpenP2pChatDialog));
             cm.Items.Add(AddM("导入其他 AI 会话（Codex / Claude / DSH）…", OpenSessionImportDialog));
             cm.Items.Add(AddM("扩展工具、技能与本地知识库…", () => OpenExtensionsCenter("knowledge")));
             cm.Items.Add(AddM("定时自动化与文件夹值守…", OpenAutomationCenter));
             cm.Items.Add(AddM("文件修改 Diff 与一键回滚…", () => OpenSafetyCenter("diff")));
             cm.Items.Add(new Separator());
-            cm.Items.Add(AddM("打开新手引导与接入 AI 大脑…", () => OpenOnboardingWizard(0)));
+            cm.Items.Add(AddM("新手引导与模型连接…", () => OpenOnboardingWizard(0)));
             cm.PlacementTarget = moreChipsBtn;
             cm.Placement = PlacementMode.Bottom;
             cm.IsOpen = true;
@@ -1876,6 +1906,29 @@ public sealed class MainWindow : Window
 
         Grid.SetColumn(stageGrid, 0);
         _splitStageGrid.Children.Add(stageGrid);
+
+        _p2pView = new P2pWorkstationView(
+            Engine,
+            (msg, kind) => ShowNotice(msg, kind),
+            () => this,
+            () =>
+            {
+                _sidebarVisible = !_sidebarVisible;
+                if (ShellMode == "main") AnimateSidebarWidth(_sidebarVisible ? 216 : 0);
+            })
+        {
+            Visibility = Visibility.Collapsed,
+        };
+        _p2pView.ConnectionSummaryChanged += (hasRoom, onlineCount, sbxTag) => Dispatcher.Invoke(() =>
+        {
+            bool changed = _p2pHasRoom != hasRoom || _p2pOnlineCount != onlineCount || _p2pSandboxTag != sbxTag;
+            _p2pHasRoom = hasRoom;
+            _p2pOnlineCount = onlineCount;
+            _p2pSandboxTag = sbxTag;
+            if (changed) RenderContacts();
+        });
+        Grid.SetColumn(_p2pView, 0);
+        _splitStageGrid.Children.Add(_p2pView);
 
         // 1px 建筑级极细分隔线（保留 5px 易拖热区，彻底告别传统 5px 粗灰条）
         var splitterTpl = new ControlTemplate(typeof(GridSplitter));
@@ -2098,12 +2151,22 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(_drawerTabsRow, Dock.Top);
         drawerDock.Children.Add(_drawerTabsRow);
 
+        _inboxFilter = OptionControls.ChoiceBar(new[] { "最近", "进行中", "需处理" }, 0, index =>
+        {
+            _inboxTab = index;
+            RenderDrawer();
+        }, out _);
+        _inboxFilter.Visibility = Visibility.Collapsed;
+        _inboxFilter.Margin = new Thickness(0, 0, 0, 8);
+        DockPanel.SetDock(_inboxFilter, Dock.Top);
+        drawerDock.Children.Add(_inboxFilter);
         _drawerContent = new StackPanel();
         _drawerScroll = new ScrollViewer { VerticalScrollBarVisibility = ScrollBarVisibility.Auto, Content = _drawerContent };
         drawerDock.Children.Add(_drawerScroll);
         _rightDrawer.Child = drawerDock;
         Grid.SetColumn(_rightDrawer, 3);
         rootGrid.Children.Add(_rightDrawer);
+        SizeChanged += (_, _) => FitDrawer();
 
         var appShellGrid = new Grid();
         _topBarRowDef = new RowDefinition { Height = new GridLength(30) };
@@ -2173,7 +2236,7 @@ public sealed class MainWindow : Window
         SourceInitialized += (_, _) => TrayService.Attach();
         PreviewKeyDown += async (_, e) =>
         {
-            if (e.IsRepeat && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.N or Key.K or Key.OemComma or Key.M)
+            if (e.IsRepeat && Keyboard.Modifiers == ModifierKeys.Control && e.Key is Key.N or Key.K or Key.J or Key.OemComma or Key.M)
             {
                 e.Handled = true;
                 return;
@@ -2182,6 +2245,12 @@ public sealed class MainWindow : Window
             {
                 e.Handled = true;
                 await OpenCommandPaletteAsync();
+                return;
+            }
+            if (e.Key == Key.J && Keyboard.Modifiers == ModifierKeys.Control)
+            {
+                e.Handled = true;
+                SetDrawer(_drawerKind == "inbox" ? "" : "inbox");
                 return;
             }
             if (e.Key == Key.OemComma && Keyboard.Modifiers == ModifierKeys.Control)
@@ -2212,6 +2281,12 @@ public sealed class MainWindow : Window
                 e.Handled = true;
                 CancelVoiceInput();
             }
+            else if (e.Key == Key.Escape && !string.IsNullOrEmpty(_drawerKind))
+            {
+                e.Handled = true;
+                SetDrawer("");
+                _promptInput.Focus();
+            }
         };
         Loaded += async (_, _) =>
         {
@@ -2226,6 +2301,12 @@ public sealed class MainWindow : Window
                 e.Cancel = true;
                 Hide();
                 TrayService.ShowFirstHideBalloonIfNeeded();
+                return;
+            }
+            if (!_isAutoTest && !ConfirmExitWithPendingMessages())
+            {
+                e.Cancel = true;
+                TrayService.AllowRealClose = false;
             }
         };
         Closed += (_, _) =>
@@ -2237,6 +2318,7 @@ public sealed class MainWindow : Window
             _typewriterTimer.Stop();
             _searchDebounceTimer.Stop();
             _micRecorder.Dispose();
+            _p2pView.DisposeResources();
             TrayService.Dispose();
             try { VoiceWindow?.Close(); } catch { }
             try { Pet.Close(); } catch { }
@@ -2755,8 +2837,8 @@ public sealed class MainWindow : Window
         });
         root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(8,12,8,5) });
         Option("离线本地模型", "只使用本机模型，暂停联网搜索。", () => _localModelCheck.IsChecked == true, v => _localModelCheck.IsChecked = v);
-        Option("允许读写工作目录", "允许修改文件和执行命令。", () => _allowEditsCheck.IsChecked == true,
-            v => { _allowEditsCheck.IsChecked = v; if (v) _cloudToolsCheck.IsChecked = true; });
+        Option("允许读写工作目录", "可修改文件、执行命令，并把工具结果发给当前模型。", () => _allowEditsCheck.IsChecked == true,
+            v => _allowEditsCheck.IsChecked = v);
         // 4. 底部直达完整设置中心与工作目录
         root.Children.Add(new Border { Height = 1, Background = UiTheme.LineBorder, Margin = new Thickness(4, 6, 4, 6) });
         var footDock = new DockPanel { LastChildFill = false, Margin = new Thickness(4, 0, 4, 0) };
@@ -3125,21 +3207,6 @@ public sealed class MainWindow : Window
         }
     }
 
-    private async Task PrefetchModelChoicesAsync(string roleId)
-    {
-        if (string.IsNullOrWhiteSpace(roleId) || !_modelChoicesPrefetching.Add(roleId)) return;
-        try
-        {
-            var info = await Engine.GetAsync($"/api/models?role={Uri.EscapeDataString(roleId)}");
-            _modelChoicesCache[roleId] = info;
-        }
-        catch { }
-        finally
-        {
-            _modelChoicesPrefetching.Remove(roleId);
-        }
-    }
-
     // =====================================================================
     // Three-Mode Native Window Switching (Main / Compact / Pet)
     // =====================================================================
@@ -3242,6 +3309,7 @@ public sealed class MainWindow : Window
     // =====================================================================
     private async Task InitializeWorkbenchAsync()
     {
+        int gen = _openConversationGen;
         try
         {
             var settings = await Engine.GetAsync("/api/settings");
@@ -3255,7 +3323,7 @@ public sealed class MainWindow : Window
 
             PopulateDispatchRoleCombo();
             await RefreshSidebarAsync();
-            await OpenConversationAsync("role:lead");
+            if (gen == _openConversationGen) await OpenConversationAsync("role:lead");
         }
         catch (Exception ex)
         {
@@ -3440,8 +3508,12 @@ public sealed class MainWindow : Window
         }
     }
 
-    public async Task OpenConversationAsync(string roomOrView, string? sessionId = null)
+    public Task OpenConversationAsync(string roomOrView, string? sessionId = null) =>
+        TryOpenConversationAsync(roomOrView, sessionId);
+
+    private async Task<bool> TryOpenConversationAsync(string roomOrView, string? sessionId = null)
     {
+        if (_p2pViewActive) ExitP2pView(renderSidebar: false);
         int gen = ++_openConversationGen;
         _openRequest?.Cancel();
         using var request = new CancellationTokenSource();
@@ -3453,11 +3525,13 @@ public sealed class MainWindow : Window
             string url = machine ? "/api/runs?detail=machine"
                 : $"/api/runs?detail=page&room={Uri.EscapeDataString(roomOrView)}&session={Uri.EscapeDataString(sessionId ?? "latest")}";
             var page = await Engine.GetAsync(url, request.Token);
-            if (gen != _openConversationGen) return;
+            if (gen != _openConversationGen) return false;
             var rows = page["runs"]!.AsArray();
             var loadedRuns = rows.OfType<JsonObject>().Reverse().ToList();
 
             // Commit the view, session and draft together. Stale requests never own a new room.
+            _meterModelRenderGen++;
+            if (_meterPopup.IsOpen) _meterPopup.IsOpen = false;
             CurrentView = roomOrView;
             ActiveMode = machine ? "machine" : roomOrView.StartsWith("group:") ? "group" : "chat";
             _hasMoreHistory = !machine && rows.Count >= 30;
@@ -3486,7 +3560,8 @@ public sealed class MainWindow : Window
             RenderMessages(animateStage: true);
             RenderContacts();
             if (!string.IsNullOrEmpty(_drawerKind)) RenderDrawer();
-            if (roomOrView.StartsWith("role:")) _ = PrefetchModelChoicesAsync(roomOrView[5..]);
+            return gen == _openConversationGen && CurrentView == roomOrView &&
+                (sessionId is null or "latest" || CurrentSession == sessionId);
         }
         catch (OperationCanceledException) when (request.IsCancellationRequested) { }
         catch (Exception ex)
@@ -3497,6 +3572,7 @@ public sealed class MainWindow : Window
         {
             if (_openRequest == request) _openRequest = null;
         }
+        return false;
     }
 
     private async Task LoadOlderMessagesAsync()
@@ -3509,31 +3585,12 @@ public sealed class MainWindow : Window
         _loadingMoreHistory = true;
         try
         {
-            double prevExtent = _messagesScroll.ExtentHeight;
-            double prevOffset = _messagesScroll.VerticalOffset;
-
             var page = await Engine.GetAsync(
                 $"/api/runs?detail=page&room={Uri.EscapeDataString(CurrentView)}&session={Uri.EscapeDataString(CurrentSession)}&before={Uri.EscapeDataString(oldestId)}");
             if (gen != _openConversationGen || _conversationRuns.FirstOrDefault()?["id"]?.GetValue<string>() != oldestId) return;
             var rawOlder = page["runs"]?.AsArray() ?? new JsonArray();
-            _hasMoreHistory = rawOlder.Count >= 30;
-
             var fetched = rawOlder.OfType<JsonObject>().Reverse().ToList();
-            if (fetched.Count > 0)
-            {
-                _conversationRuns.InsertRange(0, fetched);
-                ResetMessageStreamCache(clearAnimated: false);
-                RenderMessages(animateStage: false, scrollToBottom: false);
-                _messagesScroll.UpdateLayout();
-                double addedHeight = Math.Max(0, _messagesScroll.ExtentHeight - prevExtent);
-                _messagesScroll.ScrollToVerticalOffset(prevOffset + addedHeight);
-            }
-            else
-            {
-                _hasMoreHistory = false;
-                ResetMessageStreamCache(clearAnimated: false);
-                RenderMessages(animateStage: false, scrollToBottom: false);
-            }
+            AddEarlierPage(fetched, rawOlder.Count >= 30, keepAnchor: true);
         }
         catch (Exception ex) { if (gen == _openConversationGen) ShowNotice(ex.Message); }
         finally { _loadingMoreHistory = false; }
@@ -3723,10 +3780,10 @@ public sealed class MainWindow : Window
         string next = CurrentConvKey();
         if (!Equals(_mentionsBar.Tag, next))
         {
-            if (_mentionsBar.Tag is string previous && _selectedMentions.Count != 0 && _drafts.ContainsKey(previous))
+            if (_mentionsBar.Tag is string previous && _selectedMentions.Count != 0)
                 _mentionDrafts[previous] = _selectedMentions.ToArray();
             _selectedMentions.Clear();
-            if (_mentionDrafts.Remove(next, out var selected) && _drafts.ContainsKey(next))
+            if (_mentionDrafts.Remove(next, out var selected))
                 _selectedMentions.UnionWith(selected);
             _mentionsBar.Tag = next;
         }
@@ -3870,7 +3927,8 @@ public sealed class MainWindow : Window
                 AddActiveChip("sparkles", mLbl, UiTheme.CardSoft, UiTheme.InkPrimary, () => ActiveMode = "chat");
             }
             if (locMod) AddActiveChip("shield", "离线本地", UiTheme.CardSoft, UiTheme.Emerald, () => _localModelCheck.IsChecked = false);
-            else if (allowEdit) AddActiveChip("folder", "可编辑目录", UiTheme.CardSoft, UiTheme.InkPrimary, () => _allowEditsCheck.IsChecked = false);
+            if (allowEdit) AddActiveChip("folder", "可编辑目录", UiTheme.CardSoft, UiTheme.InkPrimary, () => _allowEditsCheck.IsChecked = false);
+            else if (cloudTool) AddActiveChip("folder", "可读取目录", UiTheme.CardSoft, UiTheme.InkPrimary, () => _cloudToolsCheck.IsChecked = false);
         }
 
         if (_dispatchRoleCombo.Visibility == Visibility.Visible) _activeCapsRow.Children.Add(_dispatchRoleCombo);
@@ -3932,7 +3990,9 @@ public sealed class MainWindow : Window
             int qCount = CurrentQueueCount();
             bool willQueue = busyInRoom || qCount > 0;
             _interruptSendBtn.Visibility = (willQueue && hasContent) ? Visibility.Visible : Visibility.Collapsed;
-            _sendBtn.IsEnabled = hasContent;
+            bool ready = !_uploadsInFlight.ContainsKey(PendingAttachments) && !_submitting.Contains(CurrentConvKey());
+            _sendBtn.IsEnabled = ready && hasContent;
+            _interruptSendBtn.IsEnabled = ready;
             string desiredTag = willQueue ? $"queue:{qCount}" : "send";
             if (_sendBtnVisualTag != desiredTag)
             {
@@ -4041,7 +4101,7 @@ public sealed class MainWindow : Window
             if (leadRole != null && MatchesQuery(leadRole))
             {
                 string leadName = leadRole["name"]?.GetValue<string>() ?? "总管";
-                bool leadActive = CurrentView == "role:lead";
+                bool leadActive = !_p2pViewActive && CurrentView == "role:lead";
                 bool leadRunning = _activeRuns.Any(a => a?["room"]?.GetValue<string>() == "role:lead");
                 string leadSub = leadRunning ? "正在处理任务…" : "你的主理助手";
                 _contactsList.Children.Add(CreateLeadHeroCard(
@@ -4203,7 +4263,7 @@ public sealed class MainWindow : Window
                 {
                     string rid = r["id"]?.GetValue<string>() ?? "";
                     string roomKey = "role:" + rid;
-                    bool active = CurrentView == roomKey;
+                    bool active = !_p2pViewActive && CurrentView == roomKey;
                     bool running = _activeRuns.Any(a => a?["room"]?.GetValue<string>() == roomKey);
                     if (!showAllSpecs && !active && !running) continue;
 
@@ -4246,6 +4306,12 @@ public sealed class MainWindow : Window
                     }
                 }
             }
+
+            // 原生融入侧栏的「P2P 加密群」入口（与总管/专业团队同款极简设计，无割裂弹窗）
+            if (string.IsNullOrEmpty(q) || "p2p 加密群聊 直连 共享".Contains(q, StringComparison.OrdinalIgnoreCase))
+            {
+                _contactsList.Children.Add(CreateP2pSidebarCard());
+            }
         }
         else
         {
@@ -4259,7 +4325,7 @@ public sealed class MainWindow : Window
 
                 string roomKey = "group:" + gid;
                 string snippet = LatestSnippetForRoom(roomKey) ?? $"{cnt} 位成员协作群组";
-                bool active = CurrentView == roomKey;
+                bool active = !_p2pViewActive && CurrentView == roomKey;
                 bool running = _activeRuns.Any(a => a?["room"]?.GetValue<string>() == roomKey);
 
                 var card = CreateContactCard("group", gName, snippet, active, running, async () => await OpenConversationAsync(roomKey));
@@ -4422,7 +4488,7 @@ public sealed class MainWindow : Window
                 var miColor = new MenuItem { Header = "自定义颜色与造型…", Foreground = UiTheme.InkPrimary };
                 miColor.Click += (_, _) => OpenAvatarCustomizer(capRid);
                 var miNew = new MenuItem { Header = "开启新话题", Foreground = UiTheme.InkPrimary };
-                miNew.Click += async (_, _) => { await OpenConversationAsync("role:" + capRid); await ChangeSessionAsync("new"); };
+                miNew.Click += async (_, _) => { if (await TryOpenConversationAsync("role:" + capRid)) await ChangeSessionAsync("new"); };
                 var miEdit = new MenuItem { Header = "编辑助手人设与模型…", Foreground = UiTheme.InkPrimary };
                 miEdit.Click += (_, _) => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: capRid);
                 cm.Items.Add(miColor);
@@ -4544,7 +4610,7 @@ public sealed class MainWindow : Window
             var miColor = new MenuItem { Header = "自定义总管颜色与造型…", Foreground = UiTheme.InkPrimary };
             miColor.Click += (_, _) => OpenAvatarCustomizer("lead");
             var miNew = new MenuItem { Header = "开启新话题", Foreground = UiTheme.InkPrimary };
-            miNew.Click += async (_, _) => { await OpenConversationAsync("role:lead"); await ChangeSessionAsync("new"); };
+            miNew.Click += async (_, _) => { if (await TryOpenConversationAsync("role:lead")) await ChangeSessionAsync("new"); };
             var miEdit = new MenuItem { Header = "自定义总管人设与模型…", Foreground = UiTheme.InkPrimary };
             miEdit.Click += (_, _) => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: "lead");
             cm.Items.Add(miColor);
@@ -4713,6 +4779,7 @@ public sealed class MainWindow : Window
         _renderedTurns.Clear();
         _renderedTurnOrder.Clear();
         if (clearAnimated) _animatedTurnIds.Clear();
+        ClearHistoryLayout();
         _renderedStageHeaderSig = "";
         _trailingEpochDivider = null;
     }
@@ -4830,7 +4897,7 @@ public sealed class MainWindow : Window
         {
             string er = ev["role"]?.GetValue<string>() ?? "";
             string ep = ev["phase"]?.GetValue<string>() ?? "";
-            if (ep is "thought" or "subagent_summary" or "todo_plan" or "image_generated") continue;
+            if (ep is "thought" or "subagent_summary" or "todo_plan" or "image_generated" or "member_recovered") continue;
             if (er == "user" && ep is not ("tool_approved" or "tool_denied")) continue;
             cnt++;
         }
@@ -4865,10 +4932,15 @@ public sealed class MainWindow : Window
 
     private static Border CreateSubagentCard(JsonObject snap, bool isLive)
     {
-        var tasks = snap["tasks"]?.AsArray()?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
+        // Streaming snapshots use tasks, saved summaries use items (older ones only include ok).
+        var rows = snap["tasks"] as JsonArray ?? snap["items"] as JsonArray;
+        var tasks = rows?.OfType<JsonObject>().ToList() ?? new List<JsonObject>();
+        static string State(JsonObject item) => item["status"]?.ToString() ??
+            (item["ok"]?.GetValue<bool>() switch { true => "done", false => "error", _ => "queued" });
         int total = snap["total"]?.GetValue<int>() ?? tasks.Count;
-        int okN = snap["succeeded"]?.GetValue<int>() ?? tasks.Count(t => t["status"]?.GetValue<string>() == "done");
-        int errN = snap["failed"]?.GetValue<int>() ?? tasks.Count(t => t["status"]?.GetValue<string>() == "error");
+        int okN = snap["succeeded"]?.GetValue<int>() ?? tasks.Count(t => State(t) == "done");
+        int errN = snap["failed"]?.GetValue<int>() ?? tasks.Count(t => State(t) == "error");
+        int stopped = snap["cancelled"]?.GetValue<int>() ?? tasks.Count(t => State(t) == "cancelled");
         int conc = snap["concurrency"]?.GetValue<int>() ?? 0;
         string model = snap["model"]?.GetValue<string>() ?? "";
         double wall = snap["wall_seconds"]?.GetValue<double>() ?? 0;
@@ -4900,10 +4972,10 @@ public sealed class MainWindow : Window
         DockPanel.SetDock(rightMeta, Dock.Right);
         headDock.Children.Add(rightMeta);
 
-        string headTitle = isLive
-            ? $"子智能体并行执行中（已完成 {okN + errN}/{total}）"
-            : $"子智能体并行完成（成功 {okN}/{total}" + (errN > 0 ? $" · 失败 {errN}" : "") + "）";
-        var titleRow = UiTheme.CreateStatusDotLabel(headTitle, isLive ? UiTheme.AmberText : (errN > 0 ? UiTheme.DangerText : UiTheme.Emerald), UiTheme.InkPrimary, 11.8);
+        string headTitle = (isLive ? $"执行中  {okN + errN + stopped}/{total}" : $"成功 {okN}/{total}")
+            + (errN > 0 ? $" · 失败 {errN}" : "") + (stopped > 0 ? $" · 已停止 {stopped}" : "");
+        var titleRow = UiTheme.CreateStatusDotLabel(headTitle,
+            isLive || stopped > 0 ? UiTheme.AmberText : errN > 0 ? UiTheme.DangerText : UiTheme.Emerald, UiTheme.InkPrimary, 11.8);
         titleRow.Cursor = Cursors.Hand;
         headDock.Children.Add(titleRow);
         root.Children.Add(headDock);
@@ -4924,7 +4996,7 @@ public sealed class MainWindow : Window
 
         foreach (var t in tasks)
         {
-            string st = t["status"]?.GetValue<string>() ?? "queued";
+            string st = State(t);
             string title = t["title"]?.GetValue<string>() ?? $"子任务 #{t["index"]?.GetValue<int>() ?? 0}";
             string preview = t["preview"]?.GetValue<string>() ?? "";
             double dur = t["duration_s"]?.GetValue<double>() ?? 0;
@@ -4934,6 +5006,7 @@ public sealed class MainWindow : Window
                 "done" => ("✓", UiTheme.Emerald),
                 "error" => ("✕", UiTheme.DangerText),
                 "running" => ("◉", UiTheme.InkPrimary),
+                "cancelled" => ("–", UiTheme.AmberText),
                 _ => ("○", UiTheme.InkMuted),
             };
             var row = new DockPanel { Margin = new Thickness(0, 2, 0, 2) };
@@ -5827,6 +5900,7 @@ public sealed class MainWindow : Window
             _renderedTurns.Clear();
             _renderedTurnOrder.Clear();
             _trailingEpochDivider = null;
+            ClearHistoryLayout();
             _renderedStageHeaderSig = $"{CurrentView}|{CurrentSession}|{CurrentEpoch}|{_hasMoreHistory}|empty";
             _messagesPanel.Children.Clear();
             ApplyStageHeroMode(CurrentView != "machine");
@@ -5838,7 +5912,7 @@ public sealed class MainWindow : Window
         _heroMascotAvatar = null;
         ApplyStageHeroMode(false);
 
-        string headerSig = $"{CurrentView}|{CurrentSession}|{_hasMoreHistory}|nonempty";
+        string headerSig = TimelineKey();
         bool orderMatches = _renderedTurnOrder.Count <= _conversationRuns.Count;
         if (orderMatches)
         {
@@ -5869,17 +5943,12 @@ public sealed class MainWindow : Window
             _messagesPanel.Children.Clear();
             FullMessageRebuildCountForTest++;
 
-            if (_hasMoreHistory && CurrentView != "machine")
-            {
-                var moreBtn = UiTheme.CreatePillButton("↑ 加载更早的历史消息", lagoon: true);
-                moreBtn.HorizontalAlignment = HorizontalAlignment.Center;
-                moreBtn.Margin = new Thickness(0, 2, 0, 14);
-                moreBtn.Click += async (_, _) => await LoadOlderMessagesAsync();
-                _messagesPanel.Children.Add(moreBtn);
-            }
+            InitializeHistoryLayout(animateStage);
+            for (int i = 0; i < _deferredTurns; i++)
+                _renderedTurnOrder.Add(_conversationRuns[i]["id"]!.ToString());
 
-            int prevEpoch = _conversationRuns[0]["epoch"]?.GetValue<int>() ?? 0;
-            for (int idx = 0; idx < _conversationRuns.Count; idx++)
+            int prevEpoch = _conversationRuns[_deferredTurns]["epoch"]?.GetValue<int>() ?? 0;
+            for (int idx = _deferredTurns; idx < _conversationRuns.Count; idx++)
             {
                 var run = _conversationRuns[idx];
                 string rid = run["id"]?.GetValue<string>() ?? $"idx_{idx}";
@@ -5917,13 +5986,13 @@ public sealed class MainWindow : Window
         }
 
         // 零闪烁增量路径：不清空 _messagesPanel、不重建历史气泡、不重复触发淡入动画！
-        for (int idx = 0; idx < _conversationRuns.Count; idx++)
+        for (int idx = _deferredTurns; idx < _conversationRuns.Count; idx++)
         {
             var run = _conversationRuns[idx];
             string rid = run["id"]?.GetValue<string>() ?? $"idx_{idx}";
             bool isLast = idx == _conversationRuns.Count - 1;
 
-            // Runs are immutable snapshots. Only the changed snapshot needs inspection.
+            // A running turn with new live fields is removed from this cache before rendering.
             if (_renderedTurns.TryGetValue(rid, out var drawn) && ReferenceEquals(run, drawn)) continue;
             if (rid == _streamRunId && TryUpdateActiveStreamInPlace(run))
             {
@@ -6544,8 +6613,8 @@ public sealed class MainWindow : Window
                 {
                     var fileChip = new Border
                     {
-                        Background = new SolidColorBrush(Color.FromArgb(52, 255, 255, 255)),
-                        BorderBrush = new SolidColorBrush(Color.FromArgb(95, 255, 255, 255)),
+                        Background = UiTheme.CardWhite,
+                        BorderBrush = UiTheme.LineBorder,
                         BorderThickness = new Thickness(1),
                         CornerRadius = new CornerRadius(10),
                         Padding = new Thickness(9, 4, 9, 4),
@@ -6553,9 +6622,9 @@ public sealed class MainWindow : Window
                         VerticalAlignment = VerticalAlignment.Center,
                         Child = new TextBlock
                         {
-                            Text = $"📄 {attName}" + (string.IsNullOrEmpty(attSize) ? "" : $" · {attSize}"),
+                            Text = $"{attName}" + (string.IsNullOrEmpty(attSize) ? "" : $" · {attSize}"),
                             FontSize = 11.8,
-                            Foreground = Brushes.White,
+                            Foreground = UiTheme.InkPrimary,
                             TextTrimming = TextTrimming.CharacterEllipsis,
                             MaxWidth = 280,
                         },
@@ -6592,23 +6661,23 @@ public sealed class MainWindow : Window
             Orientation = Orientation.Horizontal,
             HorizontalAlignment = HorizontalAlignment.Right,
             Margin = new Thickness(0, 4, 2, 0),
-            Opacity = 0.42,
+            Opacity = 0.82,
         };
+        string? onlyMember = (run["deferred_payload"] as JsonObject)?["retry_member"]?.ToString();
+        if (!string.IsNullOrEmpty(onlyMember))
+            userActs.Children.Add(new TextBlock { Text = "仅重试 · " + FriendlyRoleName(onlyMember), FontSize = 12,
+                Foreground = UiTheme.InkSecondary, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(0, 0, 8, 0) });
         userActs.Children.Add(CreateCopyActionChip("复制", prompt));
-        if (CurrentView != "machine" && !string.IsNullOrWhiteSpace(prompt))
+        if (InCurrentContext(run) && (!string.IsNullOrWhiteSpace(prompt) || run["attachments"] is JsonArray { Count: > 0 }))
         {
-            var editChip = CreateMicroActionChip("edit", "编辑重发", "把这条消息放回输入框，改几个字立刻重发", () =>
-            {
-                _promptInput.Text = prompt;
-                _promptInput.CaretIndex = prompt.Length;
-                _promptInput.Focus();
-            });
+            var editChip = CreateMicroActionChip("edit", WasInterrupted(run) || status == "failed" ? "恢复到输入框" : "编辑重发",
+                "恢复原消息和附件，检查后再发送", () => RestoreTurnDraft(run));
             editChip.Margin = new Thickness(4, 0, 0, 0);
             userActs.Children.Add(editChip);
         }
         userBlockWrap.Children.Add(userActs);
         userBlockWrap.MouseEnter += (_, _) => userActs.Opacity = 1.0;
-        userBlockWrap.MouseLeave += (_, _) => userActs.Opacity = 0.42;
+        userBlockWrap.MouseLeave += (_, _) => userActs.Opacity = 0.82;
         container.Children.Add(userBlockWrap);
 
         // 2. Waiting-for-PC Starlight Gold Card
@@ -6668,7 +6737,7 @@ public sealed class MainWindow : Window
             };
             var trWrap = new WrapPanel { VerticalAlignment = VerticalAlignment.Center };
             trWrap.Children.Add(UiTheme.CreateBadge(
-                status == "running" ? "✦ 小队协作中" : "✦ 小队已完成",
+                status switch { "running" => "小队协作中", "done" => "小队已完成", "partial" => "部分完成", "failed" => "任务中断", _ => "已停止" },
                 UiTheme.TerracottaSoft, UiTheme.Terracotta));
             if (!string.IsNullOrEmpty(execLabel))
             {
@@ -6719,6 +6788,17 @@ public sealed class MainWindow : Window
             for (int gi = 0; gi < groupBubbles.Count; gi++)
             {
                 var gb = groupBubbles[gi];
+                string? replyId = gb.IsError ? events.OfType<JsonObject>().LastOrDefault(ev =>
+                    ev["phase"]?.ToString() == "member_recovered" && ev["role"]?.ToString() == gb.RoleId)?["text"]?.ToString() : null;
+                if (!string.IsNullOrEmpty(replyId))
+                {
+                    var link = CreateMicroActionChip("check", gb.RoleName + " 已补答，查看回复", "跳转到补答的消息",
+                        () => _ = OpenResultAsync(CurrentView, CurrentSession, replyId));
+                    link.Margin = new Thickness(43, 0, 0, 8);
+                    link.HorizontalAlignment = HorizontalAlignment.Left;
+                    container.Children.Add(link);
+                    continue;
+                }
                 var memberRow = new DockPanel { Margin = new Thickness(0, 2, 8, gi == groupBubbles.Count - 1 ? 6 : 16) };
                 var memberAv = new AvatarControl(gb.AvatarKey, 34, roleId: gb.RoleId)
                 {
@@ -6730,8 +6810,8 @@ public sealed class MainWindow : Window
 
                 var memberCard = new Border
                 {
-                    Background = gb.IsError ? UiTheme.DangerCardBg : Brushes.Transparent,
-                    BorderBrush = gb.IsError ? UiTheme.DangerCardBorder : Brushes.Transparent,
+                    Background = gb.IsError ? UiTheme.CardSoft : Brushes.Transparent,
+                    BorderBrush = gb.IsError ? UiTheme.LineBorder : Brushes.Transparent,
                     BorderThickness = gb.IsError ? new Thickness(1) : new Thickness(0),
                     CornerRadius = gb.IsError ? new CornerRadius(10) : new CornerRadius(0),
                     Padding = gb.IsError ? new Thickness(14, 10, 14, 10) : new Thickness(0, 1, 0, 2),
@@ -6739,7 +6819,7 @@ public sealed class MainWindow : Window
                 var memberStack = new StackPanel();
 
                 var memberMeta = new DockPanel { LastChildFill = false, Margin = new Thickness(0, 0, 0, 7) };
-                var roleBadge = CreateRoleProvenanceBadge(run, gb.RoleId);
+                var roleBadge = WasInterrupted(run) && run["usage"]?["roles"] == null ? null : CreateRoleProvenanceBadge(run, gb.RoleId);
                 if (roleBadge != null)
                 {
                     DockPanel.SetDock(roleBadge, Dock.Right);
@@ -6754,7 +6834,7 @@ public sealed class MainWindow : Window
                     VerticalAlignment = VerticalAlignment.Center,
                 });
 
-                bool bindGroupMemberStream = bindLiveStream && status == "running" && gi == groupBubbles.Count - 1 && gb.IsLive;
+                bool bindGroupMemberStream = bindLiveStream && status == "running" && run["approval"] == null && gi == groupBubbles.Count - 1 && gb.IsLive;
                 if (bindGroupMemberStream)
                 {
                     var liveBadge = UiTheme.CreateBadge("✦ 实时输出中", UiTheme.LagoonSoft, UiTheme.Lagoon);
@@ -6819,7 +6899,7 @@ public sealed class MainWindow : Window
                     }
                     memberStack.Children.Add(UiTheme.CreateMarkdownElement(
                         gb.Body,
-                        gb.IsError ? UiTheme.DangerText : UiTheme.InkPrimary,
+                        gb.IsError ? UiTheme.InkSecondary : UiTheme.InkPrimary,
                         13.8));
                 }
 
@@ -6830,10 +6910,18 @@ public sealed class MainWindow : Window
                     {
                         mActs.Children.Add(CreateCopyActionChip("复制", gb.Body));
                     }
-                    if (gi == groupBubbles.Count - 1)
+                    bool canRetry = gb.IsError && status is "partial" or "failed" && InCurrentContext(run)
+                        && run["roles"] is JsonArray participants && participants.Any(role => role?.ToString() == gb.RoleId);
+                    if (canRetry)
                     {
-                        var regenBtn = CreateMicroActionChip("refresh", gb.IsError ? "重试本轮" : "重答本轮", "让群里伙伴按原上下文重新回答一次", () => _ = RegenerateRunAsync(run));
-                        regenBtn.Margin = new Thickness(gb.IsError ? 0 : 4, 0, 0, 0);
+                        var retry = CreateMicroActionChip("refresh", "只重试这位",
+                            $"只让{gb.RoleName}回复，保留其他成员的回答", () => _ = RegenerateRunAsync(run, retryMember: gb.RoleId));
+                        mActs.Children.Add(retry);
+                    }
+                    if (gi == groupBubbles.Count - 1 && InCurrentContext(run) && (onlyMember == null || !canRetry))
+                    {
+                        var regenBtn = CreateMicroActionChip("refresh", "按原消息重答", "按原消息重新发起本轮群聊", () => _ = RegenerateRunAsync(run));
+                        regenBtn.Margin = new Thickness(mActs.Children.Count == 0 ? 0 : 4, 0, 0, 0);
                         mActs.Children.Add(regenBtn);
                     }
                     if (mActs.Children.Count > 0) memberStack.Children.Add(mActs);
@@ -7082,11 +7170,23 @@ public sealed class MainWindow : Window
                         replyRow.MouseEnter += (_, _) => UiMotion.AnimateOpacity(ctaRow, 1.0, 140);
                         replyRow.MouseLeave += (_, _) => UiMotion.AnimateOpacity(ctaRow, 0.0, 180);
                     }
-                    bool isMissingEngineErr = isErrCard && (
+                    bool isRuntimeAbortOrTimeout = isErrCard && (
+                        error.Contains("超时", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("提前退出", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("主动停止", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("手动停止", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("已安全中止", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("未完成该回合", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("电脑操控", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("拒绝", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("429", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("502", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("503", StringComparison.OrdinalIgnoreCase));
+                    bool isMissingEngineErr = isErrCard && !isRuntimeAbortOrTimeout && (
                         error.Contains("找不到", StringComparison.OrdinalIgnoreCase)
-                        || error.Contains("Antigravity", StringComparison.OrdinalIgnoreCase)
-                        || error.Contains("Codex", StringComparison.OrdinalIgnoreCase)
-                        || error.Contains("CLI", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("未安装", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("无法启动", StringComparison.OrdinalIgnoreCase)
+                        || error.Contains("需要登录", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("API Key", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("密钥", StringComparison.OrdinalIgnoreCase)
                         || error.Contains("未配置", StringComparison.OrdinalIgnoreCase)
@@ -7096,19 +7196,30 @@ public sealed class MainWindow : Window
                     {
                         cardStack.Children.Add(new TextBlock
                         {
-                            Text = "提示：这台电脑尚未连接可用的 AI 大脑。点下方按钮 1 分钟填个免费 Key 或接入本机模型，配置完会自动帮你重发刚才的话。",
+                            Text = "请检查这位助手的模型和登录状态。保存后可选择重新发送。",
                             FontSize = 11.8,
                             Foreground = UiTheme.InkSecondary,
                             TextWrapping = TextWrapping.Wrap,
                             Margin = new Thickness(0, 8, 0, 2),
                         });
-                        var setupBrainBtn = UiTheme.CreatePillButton("一键接入 AI 大脑（1 分钟）→", primary: true);
+                        var setupBrainBtn = UiTheme.CreatePillButton("检查模型连接", primary: true);
                         setupBrainBtn.Padding = new Thickness(13, 5.5, 13, 5.5);
                         setupBrainBtn.FontSize = 12;
                         setupBrainBtn.Margin = new Thickness(0, 0, 8, 0);
                         var capErrRun = run;
                         setupBrainBtn.Click += (_, _) => OpenOnboardingWizard(initialStep: 1, retryRun: capErrRun);
                         ctaRow.Children.Add(setupBrainBtn);
+                    }
+                    else if (isErrCard && error.Contains("超时", StringComparison.OrdinalIgnoreCase))
+                    {
+                        cardStack.Children.Add(new TextBlock
+                        {
+                            Text = "提示：本次任务耗时较长或单步生成内容过大导致等待中断，上方的思考与工具记录已保留；点下方「重试本轮」即可继续，或将超大任务拆成两步执行更稳。",
+                            FontSize = 11.8,
+                            Foreground = UiTheme.InkSecondary,
+                            TextWrapping = TextWrapping.Wrap,
+                            Margin = new Thickness(0, 8, 0, 2),
+                        });
                     }
                     if (status != "running" && string.IsNullOrEmpty(error) && !string.IsNullOrWhiteSpace(bodyText))
                     {
@@ -7245,16 +7356,45 @@ public sealed class MainWindow : Window
                     Child = new TextBlock { Text = preview, FontFamily = UiTheme.MonoFont, FontSize = 11.5, Foreground = UiTheme.InkSecondary, TextWrapping = TextWrapping.Wrap },
                 });
             }
-            var abtns = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
+            var abtns = new WrapPanel
+            {
+                HorizontalAlignment = HorizontalAlignment.Right,
+                IsEnabled = !_pendingApprovals.ContainsKey((runId, appId))
+            };
+            if (!abtns.IsEnabled) _pendingApprovals[(runId, appId)] = abtns;
+            async Task DecideAsync(bool allow, bool approveAll = false)
+            {
+                if (!abtns.IsEnabled || !_pendingApprovals.TryAdd((runId, appId), abtns)) return;
+                abtns.IsEnabled = false;
+                try
+                {
+                    await Engine.PostAsync("/api/approval", new JsonObject
+                    {
+                        ["run"] = runId, ["id"] = appId, ["allow"] = allow, ["approve_all"] = approveAll,
+                    });
+                    await PollLiveUpdatesAsync();
+                }
+                catch (Exception ex)
+                {
+                    // A live update can replace the card while the decision is in flight.
+                    if (_pendingApprovals.TryGetValue((runId, appId), out var current))
+                        current.IsEnabled = true;
+                    ShowNotice(ex.Message, "error");
+                }
+                finally
+                {
+                    _pendingApprovals.Remove((runId, appId));
+                }
+            }
             var denyB = UiTheme.CreatePillButton("拒绝");
             denyB.Margin = new Thickness(0, 0, 8, 0);
-            denyB.Click += async (_, _) => await SubmitApprovalAsync(runId, appId, false, false);
+            denyB.Click += async (_, _) => await DecideAsync(false);
             var allowAllB = UiTheme.CreatePillButton("⚡ 本次任务全部放行", lagoon: true);
             allowAllB.Margin = new Thickness(0, 0, 8, 0);
             allowAllB.ToolTip = "批准本次操作，且本轮后续步骤自动放行（随时可点右下角「⏹ 停止」中止）";
-            allowAllB.Click += async (_, _) => await SubmitApprovalAsync(runId, appId, true, true);
+            allowAllB.Click += async (_, _) => await DecideAsync(true, true);
             var allowB = UiTheme.CreatePillButton("批准一次", primary: true);
-            allowB.Click += async (_, _) => await SubmitApprovalAsync(runId, appId, true, false);
+            allowB.Click += async (_, _) => await DecideAsync(true);
             abtns.Children.Add(denyB);
             abtns.Children.Add(allowAllB);
             abtns.Children.Add(allowB);
@@ -7322,7 +7462,7 @@ public sealed class MainWindow : Window
                 bubbles.Add(new GroupSpeakerBubble(er, rName, avKey, et, false, verifyRoles.Contains(er)));
                 spokenRoles.Add(er);
             }
-            else if (ep is "error" or "verification_required" && !hasGroupReply.Contains(er) && !spokenRoles.Contains(er))
+            else if (ep is "error" or "verification_required" or "verification_skipped" && !hasGroupReply.Contains(er) && !spokenRoles.Contains(er))
             {
                 var rObj = FindRole(er);
                 string rName = rObj?["name"]?.GetValue<string>() ?? er;
@@ -7375,6 +7515,13 @@ public sealed class MainWindow : Window
                     verifyRoles.Contains(rid)));
                 spokenRoles.Add(rid);
             }
+        }
+
+        if (status is "partial" or "failed" && WasInterrupted(run))
+        {
+            foreach (string id in runRoles.Where(id => !spokenRoles.Contains(id)))
+                bubbles.Add(new GroupSpeakerBubble(id, FriendlyRoleName(id), FindRole(id)?["avatar"]?.ToString() ?? id,
+                    "任务中断，未收到完整回复。重试前请核对已执行的操作。", true, false));
         }
 
         // Live streaming bubbles per speaking member while running
@@ -7435,6 +7582,13 @@ public sealed class MainWindow : Window
                         IsPlaceholder: true));
                 }
             }
+        }
+
+        if (status is "failed" or "partial" && !WasInterrupted(run) && runRoles.Count > 1)
+        {
+            foreach (string id in runRoles.Where(id => !spokenRoles.Contains(id)))
+                bubbles.Add(new GroupSpeakerBubble(id, FriendlyRoleName(id), FindRole(id)?["avatar"]?.ToString() ?? id,
+                    string.IsNullOrEmpty(error) ? "未收到这位成员的回复。" : error, true, verifyRoles.Contains(id)));
         }
 
         if (bubbles.Count == 0 && !string.IsNullOrEmpty(error))
@@ -7506,7 +7660,7 @@ public sealed class MainWindow : Window
             }
         }
 
-        if (string.IsNullOrEmpty(modelName) && !string.IsNullOrEmpty(execLabel))
+        if (string.IsNullOrEmpty(modelName) && !string.IsNullOrEmpty(execLabel) && !WasInterrupted(run))
         {
             modelName = execLabel
                 .Replace("本机电脑 · ", "")
@@ -7539,7 +7693,7 @@ public sealed class MainWindow : Window
             string er = ev["role"]?.GetValue<string>() ?? "";
             string ep = ev["phase"]?.GetValue<string>() ?? "";
             string et = ev["text"]?.GetValue<string>() ?? "";
-            if (ep is "thought" or "subagent_summary" or "todo_plan" or "image_generated") continue;
+            if (ep is "thought" or "subagent_summary" or "todo_plan" or "image_generated" or "member_recovered") continue;
             if (er == "user" && ep is not ("tool_approved" or "tool_denied")) continue;
             count++;
 
@@ -7729,14 +7883,16 @@ public sealed class MainWindow : Window
         _drawerKind = kind;
         if (string.IsNullOrEmpty(kind))
         {
+            ResetInbox();
+            _drawerContent.Children.Clear();
             _drawerCol.Width = new GridLength(0);
             _rightDrawer.Visibility = Visibility.Collapsed;
             SpatialGlass.SetDepthRecede(_stageHost, false);
             return;
         }
-        _drawerCol.Width = new GridLength(364);
+        FitDrawer();
         _rightDrawer.Visibility = Visibility.Visible;
-        SpatialGlass.SetDepthRecede(_stageHost, true);
+        SpatialGlass.SetDepthRecede(_stageHost, kind != "inbox");
         RenderDrawer();
         UiMotion.SlideFadeIn(_rightDrawer, fromY: 0, fromX: 26, durationMs: 220);
     }
@@ -7744,54 +7900,12 @@ public sealed class MainWindow : Window
     private void RenderDrawer()
     {
         _drawerContent.Children.Clear();
+        ResetInbox();
         if (_drawerKind == "inbox")
         {
-            _drawerTitle.Text = "星轨任务看板";
+            _drawerTitle.Text = "任务进度";
             _drawerTabsRow.Visibility = Visibility.Collapsed;
-
-            if (_recentRuns.Count == 0)
-            {
-                _drawerContent.Children.Add(new TextBlock { Text = "暂无任务记录。", Foreground = UiTheme.InkMuted, Margin = new Thickness(0, 12, 0, 0) });
-                return;
-            }
-
-            foreach (var r in _recentRuns.OfType<JsonObject>())
-            {
-                string rid = r["id"]?.GetValue<string>() ?? "";
-                string room = r["room"]?.GetValue<string>() ?? "role:lead";
-                string sess = r["session"]?.GetValue<string>() ?? "main";
-                string st = r["status"]?.GetValue<string>() ?? "";
-                string pr = r["prompt"]?.GetValue<string>() ?? "";
-                string execLbl = r["execution_label"]?.GetValue<string>() ?? "";
-
-                var itemCard = new Border
-                {
-                    Background = UiTheme.CardWhite,
-                    BorderBrush = UiTheme.LineBorder,
-                    BorderThickness = new Thickness(1),
-                    CornerRadius = new CornerRadius(12),
-                    Padding = new Thickness(12, 9, 12, 9),
-                    Margin = new Thickness(0, 0, 0, 8),
-                    Cursor = Cursors.Hand,
-                };
-                var sp = new StackPanel();
-                var top = new DockPanel { LastChildFill = false };
-                top.Children.Add(UiTheme.CreateBadge(st, UiTheme.SpruceSoft, UiTheme.Lagoon));
-                if (!string.IsNullOrEmpty(execLbl))
-                {
-                    var eb = new TextBlock { Text = execLbl, FontSize = 10.5, Foreground = UiTheme.InkMuted, HorizontalAlignment = HorizontalAlignment.Right, VerticalAlignment = VerticalAlignment.Center };
-                    DockPanel.SetDock(eb, Dock.Right);
-                    top.Children.Add(eb);
-                }
-                sp.Children.Add(top);
-                sp.Children.Add(new TextBlock { Text = pr, FontSize = 12.5, FontWeight = FontWeights.SemiBold, Foreground = UiTheme.InkPrimary, TextTrimming = TextTrimming.CharacterEllipsis, Margin = new Thickness(0, 5, 0, 2) });
-                itemCard.Child = sp;
-                itemCard.MouseLeftButtonUp += async (_, _) =>
-                {
-                    await OpenConversationAsync(room, sess);
-                };
-                _drawerContent.Children.Add(itemCard);
-            }
+            _ = LoadInboxAsync();
             return;
         }
 
@@ -8214,8 +8328,14 @@ public sealed class MainWindow : Window
         string roleId = CurrentView.StartsWith("role:") ? CurrentView[5..] : "lead";
         int gen = ++_meterModelRenderGen;
 
-        // 1. 0ms 瞬时渲染：优先使用内存缓存；首次未命中时用当前角色信息先绘出完整结构，绝不空白抖动
-        if (_modelChoicesCache.TryGetValue(roleId, out var cachedInfo))
+        // Listing models may start a local CLI. Do this only for an explicit model-picker action.
+        var active = FindRole(roleId);
+        if (_modelChoicesCache.TryGetValue(roleId, out var cachedInfo) &&
+            (cachedInfo["provider"]?.ToString() != active?["provider"]?.ToString() ||
+             cachedInfo["model"]?.ToString() != active?["model"]?.ToString() ||
+             !JsonNode.DeepEquals(cachedInfo["thinking"], active?["thinking"])))
+            _modelChoicesCache.Remove(roleId);
+        if (_modelChoicesCache.TryGetValue(roleId, out cachedInfo))
         {
             RenderMeterModelContent(roleId, cachedInfo, isSyncing: false);
         }
@@ -8253,8 +8373,8 @@ public sealed class MainWindow : Window
         {
             string prevSig = _modelChoicesCache.TryGetValue(roleId, out var prev) ? prev.ToJsonString() : "";
             var info = await Engine.GetAsync($"/api/models?role={Uri.EscapeDataString(roleId)}");
-            _modelChoicesCache[roleId] = info;
             if (gen != _meterModelRenderGen) return;
+            _modelChoicesCache[roleId] = info;
             if (string.Equals(prevSig, info.ToJsonString(), StringComparison.Ordinal)) return;
             RenderMeterModelContent(roleId, info, isSyncing: false);
         }
@@ -8275,8 +8395,8 @@ public sealed class MainWindow : Window
         try
         {
             var info = await Engine.GetAsync($"/api/models?role={Uri.EscapeDataString(roleId)}");
-            _modelChoicesCache[roleId] = info;
             if (gen != _meterModelRenderGen) return;
+            _modelChoicesCache[roleId] = info;
             RenderMeterModelContent(roleId, info, isSyncing: false);
         }
         catch (Exception ex)
@@ -8391,6 +8511,7 @@ public sealed class MainWindow : Window
         thinkSection.Children.Add(thinkPillsWrap);
 
         bool applying = false;
+        int renderGen = _meterModelRenderGen;
         JsonObject? selectedModelObj = models.OfType<JsonObject>()
             .FirstOrDefault(m => string.Equals(m["id"]?.GetValue<string>() ?? "", curModel, StringComparison.Ordinal))
             ?? models.OfType<JsonObject>().FirstOrDefault();
@@ -8421,7 +8542,10 @@ public sealed class MainWindow : Window
             {
                 return;
             }
+            if (renderGen != _meterModelRenderGen) return;
+            renderGen = ++_meterModelRenderGen; // Ignore any model-list request launched before this change.
             applying = true;
+            modelListBorder.IsEnabled = thinkSection.IsEnabled = false;
             statusChip.Foreground = UiTheme.Lagoon;
             statusChip.Text = "正在切换…";
             try
@@ -8435,6 +8559,7 @@ public sealed class MainWindow : Window
                     ["model"] = targetModel,
                     ["thinking"] = targetThink?.DeepClone(),
                 });
+                if (renderGen != _meterModelRenderGen) return;
                 curModel = targetModel;
                 curThinkNode = targetThink?.DeepClone();
                 curThink = curThinkNode?.ToString() ?? "";
@@ -8456,6 +8581,11 @@ public sealed class MainWindow : Window
             }
             catch (Exception ex)
             {
+                if (renderGen != _meterModelRenderGen) return;
+                selectedModelObj = models.OfType<JsonObject>().FirstOrDefault(obj => obj["id"]?.ToString() == curModel);
+                selectedThinkNode = curThinkNode?.DeepClone();
+                StyleModelRows(curModel);
+                RebuildThinkingPills(triggerApplyIfChanged: false);
                 statusChip.Foreground = UiTheme.DangerText;
                 statusChip.Text = "切换失败";
                 ShowNotice(ex.Message, "warning");
@@ -8463,6 +8593,7 @@ public sealed class MainWindow : Window
             finally
             {
                 applying = false;
+                modelListBorder.IsEnabled = thinkSection.IsEnabled = true;
             }
         }
 
@@ -8516,6 +8647,7 @@ public sealed class MainWindow : Window
                 pb.ToolTip = $"思考强度：{rawStr}";
                 pb.Click += (_, _) =>
                 {
+                    if (applying || renderGen != _meterModelRenderGen) return;
                     selectedThinkNode = capNode?.DeepClone();
                     StylePills(rawStr);
                     string mid = selectedModelObj?["id"]?.GetValue<string>() ?? curModel;
@@ -8583,6 +8715,7 @@ public sealed class MainWindow : Window
             };
             row.MouseLeftButtonUp += (_, _) =>
             {
+                if (applying || renderGen != _meterModelRenderGen) return;
                 selectedModelObj = capObj;
                 StyleModelRows(mid);
                 RebuildThinkingPills(triggerApplyIfChanged: true);
@@ -8811,6 +8944,17 @@ public sealed class MainWindow : Window
         string convKey = CurrentConvKey();
         string original = _promptInput.Text;
         string text = original.Trim();
+        if (_uploadsInFlight.ContainsKey(PendingAttachments))
+        {
+            ShowNotice("正在添加附件，请稍后再发送。");
+            return;
+        }
+        string[] submittedMentions = _selectedMentions.ToArray();
+        if (!_submitting.Add(convKey))
+        {
+            ShowNotice("上一条消息正在提交，请稍后再发。");
+            return;
+        }
         // A slow POST may finish after more typing, an upload, or a switch to another chat.
         void ClearSubmittedDraft(List<PendingAttachment>? sent = null)
         {
@@ -8818,14 +8962,23 @@ public sealed class MainWindow : Window
                 staged.RemoveAll(a => sent.Contains(a));
             if (convKey != CurrentConvKey())
             {
-                if (_drafts.GetValueOrDefault(convKey) == original)
+                if ((_drafts.GetValueOrDefault(convKey) ?? "") == original)
                 {
                     _drafts.Remove(convKey);
-                    _mentionDrafts.Remove(convKey);
+                    if (_mentionDrafts.TryGetValue(convKey, out var saved) && submittedMentions.ToHashSet().SetEquals(saved))
+                        _mentionDrafts.Remove(convKey);
                 }
                 return;
             }
-            if (_promptInput.Text == original) _promptInput.Clear();
+            if (_promptInput.Text == original)
+            {
+                _promptInput.Clear();
+                if (submittedMentions.Length != 0 && _selectedMentions.SetEquals(submittedMentions))
+                {
+                    _selectedMentions.Clear();
+                    UpdateHeaderAndMentions();
+                }
+            }
             if (sent is { Count: > 0 }) RenderPendingAttachments();
             UpdateSendEnabled();
         }
@@ -8889,7 +9042,7 @@ public sealed class MainWindow : Window
                 : (attSnapshot.Count == 1 ? $"[附件] {attSnapshot[0].Name}" : $"[{attSnapshot.Count} 个附件]");
 
             var item = new QueuedMessage(
-                Id: "q_" + Guid.NewGuid().ToString("N")[..8],
+                Id: "q_" + Guid.NewGuid().ToString("N"),
                 Room: CurrentView,
                 Session: CurrentSession,
                 Epoch: CurrentEpoch,
@@ -8898,15 +9051,21 @@ public sealed class MainWindow : Window
                 Prompt: sendText,
                 DisplayText: displayTxt,
                 Local: _localModelCheck.IsChecked == true,
-                AllowCloudTools: _cloudToolsCheck.IsChecked == true || _computerUseEnabled,
+                AllowCloudTools: AllowToolResults,
                 AllowWorkspaceEdits: _allowEditsCheck.IsChecked == true || _computerUseEnabled,
                 WebSearch: _webSearchEnabled && _localModelCheck.IsChecked != true,
                 ComputerUse: _computerUseEnabled,
                 LeadRouting: CurrentView == "role:lead" && mode == "chat",
-                Attachments: attSnapshot);
+                Attachments: attSnapshot,
+                Workspace: _workspacePath);
 
             if (interrupt || IsCurrentRoomBusy() || CurrentQueueCount() > 0 || _flushingConvKeys.Contains(convKey))
             {
+                if (interrupt && _flushingConvKeys.Contains(convKey))
+                {
+                    ShowNotice("待发消息正在提交，输入框的草稿已保留。");
+                    return;
+                }
                 if (!interrupt) EnqueueMessage(item, announce: true);
                 ClearSubmittedDraft(attSnapshot);
                 _promptInput.Focus();
@@ -8916,33 +9075,25 @@ public sealed class MainWindow : Window
 
             _sendBtn.IsEnabled = false;
             _starfield.TriggerWarp(1.1);
-            string started;
-            try
-            {
-                started = await DispatchQueuedItemAsync(item, useCurrentRoomState: true);
-            }
-            catch (Exception ex) when (ex.Message.Contains("上一回合包含本机工具结果"))
-            {
-                if (convKey != CurrentConvKey() || !PromptEnableCloudToolsContinuation())
-                {
-                    UpdateSendEnabled();
-                    return;
-                }
-                started = await DispatchQueuedItemAsync(item with { AllowCloudTools = true }, useCurrentRoomState: true);
-            }
-            catch (Exception ex) when (ex.Message.Contains("对方还在回复"))
-            {
-                EnqueueMessage(item, announce: true);
-                ClearSubmittedDraft(attSnapshot);
-                return;
-            }
+            string? started = await SubmitDirectMessageAsync(item);
+            if (started == null) return;
             ClearSubmittedDraft(attSnapshot);
-            await AttachNewlyStartedRunAsync(started);
+            if (started.Length == 0) return; // Moved to the pending queue.
+            try { await AttachNewlyStartedRunAsync(started); }
+            catch
+            {
+                if (convKey == CurrentConvKey()) ShowNotice("消息已发送，暂时无法刷新。请重新打开话题。", "warning");
+            }
         }
         catch (Exception ex)
         {
-            ShowNotice(ex.Message);
+            ShowNotice(ex.Message, "error");
             UpdateSendEnabled();
+        }
+        finally
+        {
+            _submitting.Remove(convKey);
+            if (convKey == CurrentConvKey()) UpdateSendEnabled();
         }
     }
 
@@ -8962,13 +9113,19 @@ public sealed class MainWindow : Window
         }
         if (announce)
         {
-            ShowNotice($"⏳ 已加入待发队列（第 {list.Count} 条），当前回复结束后自动发送。", "info");
+            if (convKey == CurrentConvKey())
+                ShowNotice(list[0].PauseReason == null ? $"已加入待发队列，第 {list.Count} 条。" : "已排队，请先处理首条待发消息。", "info");
         }
     }
 
     private void ClearCurrentQueue()
     {
         string convKey = CurrentConvKey();
+        if (_flushingConvKeys.Contains(convKey))
+        {
+            ShowNotice("正在提交，请稍后再清空队列。");
+            return;
+        }
         if (_queuedByConv.Remove(convKey))
         {
             RenderQueueBar();
@@ -8988,9 +9145,11 @@ public sealed class MainWindow : Window
         }
 
         bool busy = IsCurrentRoomBusy();
-        _queueTitleText.Text = busy
-            ? $"待发队列（{list.Count} 条）· 点「插队发」立即打断当前回复，或等待顺序自动发"
-            : $"待发队列（{list.Count} 条）· 正在准备发送下一条…";
+        bool submitting = _flushingConvKeys.Contains(convKey);
+        bool paused = list[0].PauseReason != null;
+        _queueTitleText.Text = $"待发 {list.Count} 条  ·  " + (submitting ? "正在提交" :
+            paused ? "已暂停，请重试或编辑" : busy ? "回复结束后按顺序发送" : "准备发送");
+        _queueTitleText.ToolTip = list[0].PauseReason;
         _queueItemsStack.Children.Clear();
 
         for (int i = 0; i < list.Count; i++)
@@ -9005,7 +9164,7 @@ public sealed class MainWindow : Window
                 CornerRadius = new CornerRadius(9),
                 Padding = new Thickness(8, 4.5, 6, 4.5),
                 Margin = new Thickness(0, 0, 0, i < list.Count - 1 ? 4 : 0),
-                ToolTip = qItem.DisplayText,
+                ToolTip = qItem.PauseReason ?? qItem.DisplayText,
             };
             var dock = new DockPanel { LastChildFill = true };
 
@@ -9031,13 +9190,15 @@ public sealed class MainWindow : Window
             dock.Children.Add(numPill);
 
             var actions = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
-            var sendNowBtn = UiTheme.CreatePillButton(busy ? "插队发" : "立即发");
+            actions.IsEnabled = !submitting;
+            var sendNowBtn = UiTheme.CreatePillButton(qItem.PauseReason != null ? "重试" : busy ? "插队发" : "立即发");
             sendNowBtn.Padding = new Thickness(8, 1.5, 8, 1.5);
             sendNowBtn.FontSize = 10.6;
             sendNowBtn.Margin = new Thickness(4, 0, 3, 0);
             sendNowBtn.ToolTip = busy
                 ? "立即打断当前正在执行的回复，并马上发送这一条消息"
                 : "立即发送这一条消息";
+            if (qItem.PauseReason != null) sendNowBtn.ToolTip = qItem.PauseReason;
             sendNowBtn.Click += async (_, _) => await InterruptAndSendItemAsync(qItem);
             actions.Children.Add(sendNowBtn);
 
@@ -9049,6 +9210,20 @@ public sealed class MainWindow : Window
             recallBtn.ToolTip = "撤回到输入框修改后再发";
             recallBtn.Click += (_, _) =>
             {
+                if (_flushingConvKeys.Contains(convKey) || convKey != CurrentConvKey()) return;
+                if (_uploadsInFlight.ContainsKey(PendingAttachments) || _submitting.Contains(convKey))
+                {
+                    ShowNotice("输入框还在处理消息或附件，请稍后再试。");
+                    return;
+                }
+                if (qItem.ReceiptUncertain && !StarryDialogChrome.Confirm(this, "将消息移回输入框？",
+                    "这条消息可能已经发出。编辑后再发会创建新任务。直接点重试可以沿用原来的任务编号。", confirmLabel: "移回输入框", isDanger: false))
+                    return;
+                if (PendingAttachments.Concat(qItem.Attachments).Select(a => a.Id).Distinct().Count() > 4)
+                {
+                    ShowNotice("合并后会超过 4 个附件。请先处理输入框里的附件。");
+                    return;
+                }
                 if (_queuedByConv.TryGetValue(convKey, out var cur))
                 {
                     cur.RemoveAll(x => x.Id == qItem.Id);
@@ -9082,6 +9257,7 @@ public sealed class MainWindow : Window
             delBtn.ToolTip = "移除这条待发消息";
             delBtn.Click += (_, _) =>
             {
+                if (_flushingConvKeys.Contains(convKey)) return;
                 if (_queuedByConv.TryGetValue(convKey, out var cur))
                 {
                     cur.RemoveAll(x => x.Id == qItem.Id);
@@ -9116,128 +9292,7 @@ public sealed class MainWindow : Window
         _queueBar.Visibility = Visibility.Visible;
     }
 
-    private async Task InterruptAndSendItemAsync(QueuedMessage item)
-    {
-        string convKey = item.Room + "::" + item.Session;
-        if (_flushingConvKeys.Contains(convKey)) return;
-        _flushingConvKeys.Add(convKey);
-
-        // 1. 先从队列中摘出该条（若原本就在待发队列中），保留队列里其余条目顺序不动
-        if (_queuedByConv.TryGetValue(convKey, out var list))
-        {
-            list.RemoveAll(x => x.Id == item.Id);
-            if (list.Count == 0) _queuedByConv.Remove(convKey);
-        }
-        if (convKey == CurrentConvKey())
-        {
-            RenderQueueBar();
-            UpdateSendEnabled();
-        }
-
-        try
-        {
-            bool wasBusy = IsCurrentRoomBusy();
-            if (wasBusy)
-            {
-                ShowNotice("⚡ 正在打断当前回复并立即插队发送…", "info");
-                var cancelPayload = new JsonObject
-                {
-                    ["room"] = item.Room,
-                    ["session"] = item.Session,
-                };
-                string? rid = _currentRun?["id"]?.GetValue<string>();
-                if (!string.IsNullOrEmpty(rid) && _currentRun?["status"]?.GetValue<string>() is "running" or "waiting_pc")
-                {
-                    cancelPayload["run"] = rid;
-                }
-                try { await Engine.PostAsync("/api/cancel", cancelPayload); } catch { }
-                // 若前面传了 run，顺带再按 room+session 兜底清一次，确保绝无遗漏
-                if (cancelPayload.ContainsKey("run"))
-                {
-                    try { await Engine.PostAsync("/api/cancel", new JsonObject { ["room"] = item.Room, ["session"] = item.Session }); } catch { }
-                }
-            }
-
-            // 2. 极速轮询等待旧 run 释放房间锁（最多 4.5s，每 140ms 尝试一次）并秒发插队消息
-            string sentRunId = "";
-            Exception? lastErr = null;
-            var deadline = DateTime.UtcNow.AddSeconds(4.5);
-            while (DateTime.UtcNow < deadline)
-            {
-                try
-                {
-                    sentRunId = await DispatchQueuedItemAsync(item, useCurrentRoomState: convKey == CurrentConvKey());
-                    lastErr = null;
-                    break;
-                }
-                catch (Exception ex) when (ex.Message.Contains("对方还在回复"))
-                {
-                    lastErr = ex;
-                    await Task.Delay(140);
-                }
-                catch (Exception ex) when (ex.Message.Contains("上一回合包含本机工具结果"))
-                {
-                    if (convKey == CurrentConvKey() && PromptEnableCloudToolsContinuation())
-                    {
-                        var allowed = item with { AllowCloudTools = true };
-                        sentRunId = await DispatchQueuedItemAsync(allowed, useCurrentRoomState: true);
-                        lastErr = null;
-                        break;
-                    }
-                    lastErr = ex;
-                    break;
-                }
-            }
-
-            if (!string.IsNullOrEmpty(sentRunId))
-            {
-                if (convKey == CurrentConvKey())
-                {
-                    _starfield.TriggerWarp(1.05);
-                    await AttachNewlyStartedRunAsync(sentRunId);
-                    await PollLiveUpdatesAsync();
-                }
-                else
-                {
-                    await RefreshSidebarAsync();
-                }
-                if (wasBusy) ShowNotice("⚡ 已打断上一轮，插队消息已立即发出。", "success");
-            }
-            else
-            {
-                // 若极端情况旧进程尚未在 4.5s 内退出，优雅放回队首不丢消息，释放后自动第一时间发出
-                if (!_queuedByConv.TryGetValue(convKey, out var curList))
-                {
-                    curList = new List<QueuedMessage>();
-                    _queuedByConv[convKey] = curList;
-                }
-                curList.Insert(0, item);
-                if (convKey == CurrentConvKey())
-                {
-                    RenderQueueBar();
-                    UpdateSendEnabled();
-                }
-                ShowNotice(lastErr != null && !lastErr.Message.Contains("对方还在回复")
-                    ? $"插队发送失败：{lastErr.Message}"
-                    : "⚡ 已下达急停，原任务收尾后将第一时间发出此插队消息。", "info");
-            }
-        }
-        catch (Exception ex)
-        {
-            ShowNotice($"插队发送失败：{ex.Message}", "warning");
-        }
-        finally
-        {
-            _flushingConvKeys.Remove(convKey);
-            if (convKey == CurrentConvKey())
-            {
-                RenderQueueBar();
-                UpdateSendEnabled();
-            }
-        }
-    }
-
-    private async Task<string> DispatchQueuedItemAsync(QueuedMessage item, bool useCurrentRoomState)
+    private async Task<string> DispatchQueuedItemAsync(QueuedMessage item, bool useCurrentRoomState, bool queued = false)
     {
         int epoch = item.Epoch;
         string? prevId = null;
@@ -9258,9 +9313,13 @@ public sealed class MainWindow : Window
                     && (r["status"]?.GetValue<string>() is "done" or "partial"))?["id"]?.GetValue<string>();
         }
 
+        if (queued && PermissionsWithdrawn(item))
+            throw new InvalidOperationException("权限或工作目录已改变，请用「改字」移回输入框。");
+        if (epoch != item.Epoch)
+            throw new InvalidOperationException("话题的上下文已更换，请先将待发消息移回输入框。");
         var payload = new JsonObject
         {
-            ["request_id"] = "req_" + Guid.NewGuid().ToString("N"),
+            ["request_id"] = "req_" + item.Id,
             ["mode"] = item.Mode,
             ["room"] = item.Room,
             ["role"] = item.RoleId,
@@ -9287,10 +9346,13 @@ public sealed class MainWindow : Window
         }
 
         var res = await Engine.PostAsync("/api/runs", payload);
-        return res["id"]?.GetValue<string>() ?? "";
+        string? acknowledged = res["id"]?.GetValue<string>();
+        if (string.IsNullOrWhiteSpace(acknowledged))
+            throw new IOException("本地服务没有返回任务编号。");
+        return acknowledged;
     }
 
-    private async Task AttachNewlyStartedRunAsync(string runId)
+    private async Task AttachNewlyStartedRunAsync(string runId, bool preserveReadingPosition = false)
     {
         if (!string.IsNullOrEmpty(runId))
         {
@@ -9309,103 +9371,15 @@ public sealed class MainWindow : Window
             _justSentRunId = runId;
             _conversationRuns.Add(created);
             _currentRun = created;
+            ReflectCompletedRetry(created);
             _pollTimer.Interval = TimeSpan.FromMilliseconds(100);
-            RenderMessages();
+            RenderMessages(scrollToBottom: !preserveReadingPosition || IsMessagesNearBottom());
             RenderQueueBar();
             UpdateSendEnabled();
         }
         if (_currentRun?["status"]?.GetValue<string>() is not ("running" or "waiting_pc"))
         {
             await RefreshSidebarAsync();
-        }
-    }
-
-    private async Task TryFlushQueuedMessagesAsync()
-    {
-        if (_queuedByConv.Count == 0) return;
-        foreach (string convKey in _queuedByConv.Keys.ToList())
-        {
-            if (_flushingConvKeys.Contains(convKey)) continue;
-            if (!_queuedByConv.TryGetValue(convKey, out var list) || list.Count == 0)
-            {
-                _queuedByConv.Remove(convKey);
-                continue;
-            }
-            var next = list[0];
-            bool isCurrent = convKey == CurrentConvKey();
-            if (isCurrent)
-            {
-                if (IsCurrentRoomBusy()) continue;
-                // 若上一条回复正处于最后几百毫秒的丝滑收尾吐字期，等它吐完再无缝接发下一条
-                if (_streamFinalizing && _streamRunId != null) continue;
-            }
-            else
-            {
-                bool bgBusy = _activeRuns.OfType<JsonObject>().Any(r =>
-                    r["room"]?.GetValue<string>() == next.Room
-                    && (r["session"]?.GetValue<string>() ?? "main") == next.Session
-                    && r["status"]?.GetValue<string>() is "running" or "waiting_pc");
-                if (bgBusy) continue;
-            }
-
-            _flushingConvKeys.Add(convKey);
-            try
-            {
-                string runId = await DispatchQueuedItemAsync(next, useCurrentRoomState: isCurrent);
-                list.Remove(next);
-                if (list.Count == 0) _queuedByConv.Remove(convKey);
-                if (convKey == CurrentConvKey())
-                {
-                    _starfield.TriggerWarp(0.85);
-                    await AttachNewlyStartedRunAsync(runId);
-                }
-                else
-                {
-                    await RefreshSidebarAsync();
-                }
-            }
-            catch (Exception ex) when (ex.Message.Contains("上一回合包含本机工具结果"))
-            {
-                if (convKey == CurrentConvKey() && PromptEnableCloudToolsContinuation())
-                {
-                    var allowedNext = next with { AllowCloudTools = true };
-                    string runId = await DispatchQueuedItemAsync(allowedNext, useCurrentRoomState: true);
-                    list.Remove(next);
-                    if (list.Count == 0) _queuedByConv.Remove(convKey);
-                    _starfield.TriggerWarp(0.85);
-                    await AttachNewlyStartedRunAsync(runId);
-                }
-                else
-                {
-                    list.Remove(next);
-                    if (list.Count == 0) _queuedByConv.Remove(convKey);
-                    if (convKey == CurrentConvKey())
-                    {
-                        RenderQueueBar();
-                        UpdateSendEnabled();
-                    }
-                    ShowNotice(ex.Message, "warning");
-                }
-            }
-            catch (Exception ex) when (ex.Message.Contains("对方还在回复"))
-            {
-                // 后端尚未彻底释放上一轮状态，留待下个 100ms 轮询自动重试
-            }
-            catch (Exception ex)
-            {
-                list.Remove(next);
-                if (list.Count == 0) _queuedByConv.Remove(convKey);
-                if (convKey == CurrentConvKey())
-                {
-                    RenderQueueBar();
-                    UpdateSendEnabled();
-                }
-                ShowNotice($"排队消息发送失败：{ex.Message}", "error");
-            }
-            finally
-            {
-                _flushingConvKeys.Remove(convKey);
-            }
         }
     }
 
@@ -9478,6 +9452,14 @@ public sealed class MainWindow : Window
             chip.BorderBrush = Brushes.Transparent;
             tb.Foreground = UiTheme.InkMuted;
             icoHost.Child = UiTheme.CreateVectorIcon(iconKey, UiTheme.InkMuted, 11.5);
+        };
+        chip.Focusable = true;
+        System.Windows.Automation.AutomationProperties.SetName(chip, label);
+        chip.PreviewKeyDown += (_, e) =>
+        {
+            if (e.Key is not (Key.Enter or Key.Space) || Keyboard.Modifiers != ModifierKeys.None) return;
+            e.Handled = true;
+            if (!e.IsRepeat) onClick();
         };
         chip.MouseLeftButtonUp += (_, e) =>
         {
@@ -9560,21 +9542,17 @@ public sealed class MainWindow : Window
         return chip;
     }
 
-    private bool PromptEnableCloudToolsContinuation()
-    {
-        bool ok = StarryDialogChrome.Confirm(
-            this,
-            "延续本机工具上下文",
-            "这个会话上一轮开过「电脑操控」或本机工具，历史记录里带有本机目录结果。\n\n是否允许本轮继续携带这段上下文（自动打开「允许云端回传本机结果」），并立即发送？",
-            confirmLabel: "允许并立即发送",
-            isDanger: false);
-        if (!ok) return false;
-        _cloudToolsCheck.IsChecked = true;
-        UpdateScopeUi();
-        return true;
-    }
+    private bool AllowToolResults => _cloudToolsCheck.IsChecked == true || _allowEditsCheck.IsChecked == true || _computerUseEnabled;
 
-    private async Task RegenerateRunAsync(JsonObject sourceRun, bool retriedWithAuth = false, bool forceFlagship = false)
+    private bool PromptEnableCloudToolsContinuation() =>
+        StarryDialogChrome.Confirm(
+            this,
+            "这次发送要带上本机工具结果吗？",
+            "上一轮对话中包含本机文件或工具的结果。继续后，当前模型可以看到这些内容，也可以读取你指定的工作目录。\n\n这次授权只对这条消息生效。",
+            confirmLabel: "仅允许这次发送",
+            isDanger: false);
+
+    private async Task SubmitRetryAsync(JsonObject sourceRun, bool retriedWithAuth, bool forceFlagship, string? retryMember)
     {
         if (CurrentView == "machine") return;
         string convKey = CurrentConvKey();
@@ -9587,7 +9565,7 @@ public sealed class MainWindow : Window
         try
         {
             string prompt = sourceRun["prompt"]?.GetValue<string>() ?? "";
-            if (string.IsNullOrWhiteSpace(prompt)) return;
+            if (string.IsNullOrWhiteSpace(prompt) && sourceRun["attachments"] is not JsonArray { Count: > 0 }) return;
             string mode = sourceRun["mode"]?.GetValue<string>() ?? (CurrentView.StartsWith("group:") ? "group" : "chat");
             string roleId = sourceRun["roles"]?.AsArray()?.FirstOrDefault()?.GetValue<string>()
                 ?? (CurrentView.StartsWith("role:") ? CurrentView[5..] : "lead");
@@ -9604,7 +9582,7 @@ public sealed class MainWindow : Window
                 ["epoch"] = CurrentEpoch,
                 ["runtime"] = runtime,
                 ["local"] = _localModelCheck.IsChecked == true,
-                ["allow_cloud_tools"] = _cloudToolsCheck.IsChecked == true || _computerUseEnabled,
+                ["allow_cloud_tools"] = retriedWithAuth || AllowToolResults,
                 ["allow_workspace_edits"] = _allowEditsCheck.IsChecked == true || _computerUseEnabled,
                 ["web_search"] = _webSearchEnabled && _localModelCheck.IsChecked != true,
                 ["computer_use"] = _computerUseEnabled,
@@ -9612,6 +9590,11 @@ public sealed class MainWindow : Window
                 ["force_flagship"] = forceFlagship,
                 ["prompt"] = prompt,
             };
+            if (!string.IsNullOrWhiteSpace(retryMember))
+            {
+                payload["retry_of"] = sourceRun["id"]?.ToString();
+                payload["retry_member"] = retryMember;
+            }
             if (sourceRun["attachments"] is JsonArray srcAtts && srcAtts.Count > 0)
             {
                 var ids = new JsonArray();
@@ -9636,7 +9619,7 @@ public sealed class MainWindow : Window
         {
             if (convKey == CurrentConvKey() && PromptEnableCloudToolsContinuation())
             {
-                await RegenerateRunAsync(sourceRun, retriedWithAuth: true, forceFlagship: forceFlagship);
+                if (InCurrentContext(sourceRun)) await SubmitRetryAsync(sourceRun, true, forceFlagship, retryMember);
             }
         }
         catch (Exception ex)
@@ -9657,8 +9640,11 @@ public sealed class MainWindow : Window
         }
     }
 
+    private static readonly string[] LiveFields = { "live", "approval", "artifacts" };
+
     private async Task PollLiveUpdatesAsync()
     {
+        MaybeRefreshInbox();
         if (_pollInFlight) return;
         _pollInFlight = true;
         int gen = _openConversationGen;
@@ -9669,8 +9655,8 @@ public sealed class MainWindow : Window
                 || _currentRun?["status"]?.GetValue<string>() is "running" or "waiting_pc"
                 || _activeRuns.Count > 0;
 
-            // 正在流式输出时切换到 100ms 极速就地轮询，且暂停左侧栏整表刷新避免闪烁；空闲回落 1300ms 省资源
-            if (roomHasActive)
+            // Only live output needs frequent polling, not a task waiting for another device.
+            if (_conversationRuns.Any(r => r["status"]?.GetValue<string>() == "running"))
             {
                 if (_pollTimer.Interval.TotalMilliseconds > 150) _pollTimer.Interval = TimeSpan.FromMilliseconds(100);
             }
@@ -9692,7 +9678,10 @@ public sealed class MainWindow : Window
                 foreach (var old in pending)
                 {
                     string rid = old["id"]!.GetValue<string>();
-                    var updated = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(rid)}&markers_since={_lastPointerMarkerSeq}");
+                    string poll = $"/api/run?id={Uri.EscapeDataString(rid)}&markers_since={_lastPointerMarkerSeq}";
+                    if (old["status"]?.ToString() == "running" && old["sync_rev"] is JsonValue rev)
+                        poll += "&if_running_rev=" + Uri.EscapeDataString(rev.ToString());
+                    var updated = await Engine.GetAsync(poll);
                     if (gen != _openConversationGen) return;
                     if (updated["pointer_markers"] is JsonObject markers)
                     {
@@ -9701,8 +9690,24 @@ public sealed class MainWindow : Window
                     }
                     // Pagination and room switches can move or replace a turn during await.
                     int idx = _conversationRuns.IndexOf(old);
-                    if (idx < 0 || JsonNode.DeepEquals(old, updated)) continue;
+                    if (idx < 0) continue;
+                    if (updated["tick"]?.GetValue<bool>() == true)
+                    {
+                        if (updated["id"]?.ToString() != rid || old["status"]?.ToString() != "running") continue;
+                        foreach (var key in LiveFields)
+                        {
+                            if (!updated.TryGetPropertyValue(key, out var value) || JsonNode.DeepEquals(old[key], value)) continue;
+                            updated.Remove(key);
+                            old[key] = value;
+                            // Live deltas mutate only the pending turn. Invalidate the reference fast path.
+                            _renderedTurns.Remove(rid);
+                            changed = true;
+                        }
+                        continue;
+                    }
+                    if (JsonNode.DeepEquals(old, updated)) continue;
                     _conversationRuns[idx] = updated;
+                    ReflectCompletedRetry(updated);
                     changed = true;
                     justFinished |= updated["status"]?.GetValue<string>() is not ("running" or "waiting_pc");
                 }
@@ -9733,7 +9738,7 @@ public sealed class MainWindow : Window
 
             if (_queuedByConv.Count > 0)
             {
-                await TryFlushQueuedMessagesAsync();
+                _ = TryFlushQueuedMessagesAsync();
             }
         }
         catch { }
@@ -9743,14 +9748,23 @@ public sealed class MainWindow : Window
         }
     }
 
+    private bool HasPendingWork(string key) =>
+        _queuedByConv.GetValueOrDefault(key)?.Count > 0 || _flushingConvKeys.Contains(key) || _submitting.Contains(key) ||
+        (_attachmentsByConversation.TryGetValue(key, out var draft) && _uploadsInFlight.ContainsKey(draft));
+
     private bool _changingSession;
     private async Task ChangeSessionAsync(string action)
     {
         if (CurrentView == "machine" || _changingSession) return;
+        string original = CurrentConvKey();
+        if (action == "reset" && HasPendingWork(original))
+        {
+            ShowNotice("这个话题还有附件或消息待处理，请先发送或移除，再忘掉上文。");
+            return;
+        }
         _changingSession = true;
         int gen = _openConversationGen;
         string room = CurrentView;
-        string original = CurrentConvKey();
         try
         {
             var res = await Engine.PostAsync("/api/sessions", new JsonObject
@@ -9760,11 +9774,6 @@ public sealed class MainWindow : Window
                 ["session"] = CurrentSession,
                 ["epoch"] = CurrentEpoch,
             });
-            if (action == "reset")
-            {
-                _queuedByConv.Remove(original);
-                RenderQueueBar();
-            }
             string nextSess = res["session"]?.GetValue<string>() ?? CurrentSession;
             if (gen != _openConversationGen) return;
             await OpenConversationAsync(room, nextSess);
@@ -9785,24 +9794,33 @@ public sealed class MainWindow : Window
                 ?? (targetSessionId == CurrentSession && _conversationRuns.Count > 0);
             string sessTitle = targetMeta?["title"]?.GetValue<string>() ?? "此会话";
 
-            if (hasMessages && !skipConfirm)
+            string deletingRoom = CurrentView;
+            string deletedKey = deletingRoom + "::" + targetSessionId;
+            if (HasPendingWork(deletedKey))
+            {
+                ShowNotice("这个话题还有附件或消息待处理，请先发送或移除，再删除话题。");
+                return;
+            }
+            bool hasDraft = _attachmentsByConversation.GetValueOrDefault(deletedKey)?.Count > 0 ||
+                !string.IsNullOrWhiteSpace(deletedKey == CurrentConvKey() ? _promptInput.Text : _drafts.GetValueOrDefault(deletedKey));
+            if ((hasMessages || hasDraft) && !skipConfirm)
             {
                 _sessionPopup.IsOpen = false;
                 bool ok = StarryDialogChrome.Confirm(
                     this,
                     "确认删除会话",
-                    $"确定要删除会话「{sessTitle}」及其全部聊天记录吗？\n删除后无法恢复；若该会话曾同步至接力服务器，云端副本也将一并清除。");
+                    $"确定要删除会话「{sessTitle}」及其全部聊天记录和草稿吗？\n删除后无法恢复；若该会话曾同步至接力服务器，云端副本也将一并清除。");
                 if (!ok) return;
             }
 
-            string deletingRoom = CurrentView;
-            string deletedKey = deletingRoom + "::" + targetSessionId;
+            if (deletingRoom != CurrentView || HasPendingWork(deletedKey)) return;
             var res = await Engine.PostAsync("/api/sessions", new JsonObject
             {
                 ["action"] = "delete",
                 ["room"] = CurrentView,
                 ["session"] = targetSessionId,
             });
+            if (Equals(_mentionsBar.Tag, deletedKey)) _selectedMentions.Clear();
             _drafts.Remove(deletedKey);
             _mentionDrafts.Remove(deletedKey);
             _attachmentsByConversation.Remove(deletedKey);
@@ -9851,21 +9869,7 @@ public sealed class MainWindow : Window
         }
     }
 
-    private async Task SubmitApprovalAsync(string runId, string approvalId, bool allow, bool approveAll = false)
-    {
-        try
-        {
-            await Engine.PostAsync("/api/approval", new JsonObject
-            {
-                ["run"] = runId,
-                ["id"] = approvalId,
-                ["allow"] = allow,
-                ["approve_all"] = approveAll,
-            });
-            await PollLiveUpdatesAsync();
-        }
-        catch (Exception ex) { ShowNotice(ex.Message); }
-    }
+    private readonly Dictionary<(string RunId, string ApprovalId), WrapPanel> _pendingApprovals = new();
 
     private async Task CancelCurrentRunAsync()
     {
@@ -9948,64 +9952,72 @@ public sealed class MainWindow : Window
         if (_isAutoTest) return;
         if (OnboardingWizardDialog.HasCompletedBefore(Engine.DataDir)) return;
 
-        // 智能判断当前电脑是否已具备可用 AI 大脑：若总管所配引擎在本机缺失且无已导入订阅，则自动弹出新手引导
         var lead = FindRole("lead");
-        string prov = (lead?["provider"]?.GetValue<string>() ?? "acp").Trim().ToLowerInvariant();
-        bool leadKeyReady = lead?["key_configured"]?.GetValue<bool>() ?? false;
-        bool anyPresetReady = _apiPresets.OfType<JsonObject>().Any(p => p["key_configured"]?.GetValue<bool>() == true);
-
-        bool leadUsable = prov switch
+        string prov = (lead?["provider"]?.ToString() ?? "acp").Trim().ToLowerInvariant();
+        // Preserve existing installations. File discovery by itself cannot establish a signed-in account.
+        bool hasProfile = _recentRuns.Count > 0 || lead?["key_configured"]?.GetValue<bool>() == true;
+        if (!hasProfile && (prov is "acp" or "codex" or "claude_code" or "deepseek_harness"))
         {
-            "acp" => OnboardingWizardDialog.IsCliInstalled("antigravity", "agy"),
-            "codex" => OnboardingWizardDialog.IsCliInstalled("codex"),
-            "claude_code" => OnboardingWizardDialog.IsCliInstalled("claude"),
-            "deepseek_harness" => OnboardingWizardDialog.IsDshAvailable(),
-            "ollama" or "lmstudio" or "llamacpp" or "opencode_serve" or "bundled" => true,
-            "openai" or "grok" or "opencode" => leadKeyReady,
-            _ => false,
-        };
-
-        if (!leadUsable && !anyPresetReady)
-        {
-            Dispatcher.BeginInvoke(new Action(() => OpenOnboardingWizard(initialStep: 0)), DispatcherPriority.ApplicationIdle);
+            Dispatcher.BeginInvoke(new Action(() =>
+            {
+                if (IsVisible && !_isAutoTest && !OnboardingWizardDialog.HasCompletedBefore(Engine.DataDir))
+                    OpenOnboardingWizard(initialStep: 0);
+            }), DispatcherPriority.ApplicationIdle);
         }
+        else if (!hasProfile && prov is "openai" or "grok" or "opencode")
+            OpenOnboardingWizard(initialStep: 1);
     }
 
     public void OpenOnboardingWizard(int initialStep = 0, JsonObject? retryRun = null)
     {
-        var dlg = new OnboardingWizardDialog(Engine, _apiPresets, Engine.DataDir, initialStep) { Owner = this };
+        string target = retryRun?["roles"]?.AsArray().FirstOrDefault()?.ToString() ?? "lead";
+        if (retryRun?["mode"]?.ToString() == "dispatch")
+            target = retryRun["roles"]?.AsArray().LastOrDefault()?.ToString() ?? target;
+        var dlg = new OnboardingWizardDialog(Engine, _apiPresets, Engine.DataDir, initialStep,
+            retryPending: retryRun != null, targetRoleId: target, targetRoleName: FriendlyRoleName(target)) { Owner = this };
         ShowModalWithDepth(dlg);
         if (dlg.ConnectedSuccessfully)
         {
             if (dlg.UpdatedRoles != null) _roles = dlg.UpdatedRoles;
-            _ = RefreshSettingsAndPresetsAfterOnboardingAsync(dlg.StarterPromptToSend, retryRun);
+            _ = RefreshSettingsAndPresetsAfterOnboardingAsync(dlg.StarterPromptToSend,
+                dlg.RetryRequested ? retryRun : null, dlg.SavedNotice);
         }
     }
 
-    private async Task RefreshSettingsAndPresetsAfterOnboardingAsync(string? starterPrompt, JsonObject? retryRun)
+    private async Task RefreshSettingsAndPresetsAfterOnboardingAsync(string? starterPrompt, JsonObject? retryRun, string notice)
     {
+        int gen = _openConversationGen;
         try
         {
             var settings = await Engine.GetAsync("/api/settings");
             if (settings["roles"] is JsonArray rr) _roles = rr;
             if (settings["api_presets"] is JsonArray ap) _apiPresets = ap;
+            UpdateHeaderAndMentions();
+            RenderContacts();
+            if (_conversationRuns.Count == 0) RenderMessages();
+            ShowNotice(notice, "success");
+            if (gen != _openConversationGen) return;
+            if (retryRun != null)
+                await RegenerateRunAsync(retryRun);
+            else if (!string.IsNullOrWhiteSpace(starterPrompt))
+            {
+                if (CurrentView != "role:lead")
+                {
+                    if (!await TryOpenConversationAsync("role:lead")) return;
+                    SelectDirectory("private");
+                }
+                // Never attach a prepared file, replay a previous task or consume an existing draft.
+                if (_promptInput.Text.Length > 0 || PendingAttachments.Count > 0 || ActiveMode != "chat" ||
+                    HasPendingWork(CurrentConvKey()) || AllowToolResults || _currentRun?["status"]?.ToString() is "running" or "waiting_pc")
+                {
+                    ShowNotice("已保留当前对话，示例消息未发送。");
+                    return;
+                }
+                _promptInput.Text = starterPrompt;
+                await SendCurrentAsync();
+            }
         }
-        catch { }
-
-        UpdateHeaderAndMentions();
-        RenderContacts();
-        if (_conversationRuns.Count == 0) RenderMessages();
-        ShowNotice("AI 大脑已接入并同步给总管与全部团队成员。", "success");
-
-        if (retryRun != null)
-        {
-            await RegenerateRunAsync(retryRun);
-        }
-        else if (!string.IsNullOrWhiteSpace(starterPrompt))
-        {
-            _promptInput.Text = starterPrompt;
-            await SendCurrentAsync();
-        }
+        catch (Exception ex) { ShowNotice($"已保存连接。刷新时遇到问题：{ex.Message}", "warning"); }
     }
 
     public async Task OpenVoiceStudioAsync()
@@ -10164,6 +10176,7 @@ public sealed class MainWindow : Window
                     case "diff": OpenSafetyCenter("diff"); break;
                     case "auto": OpenAutomationCenter(); break;
                     case "browser": OpenBrowserCenter(); break;
+                    case "inbox": SetDrawer("inbox"); break;
                     case "hub": ToggleStarryHub(); break;
                     case "compact": _ = CompactCurrentContextAsync(); break;
                 }
@@ -10174,13 +10187,14 @@ public sealed class MainWindow : Window
 
     private async Task OpenResultAsync(string room, string? session, string? turn)
     {
-        var opening = OpenConversationAsync(room, session);
+        if (!await TryOpenConversationAsync(room, session)) return;
         int gen = _openConversationGen;
-        await opening;
-        if (gen != _openConversationGen || CurrentView != room || (session != null && CurrentSession != session)) return;
         if (room.StartsWith("role:") || room.StartsWith("group:"))
             SelectDirectory(room.StartsWith("group:") ? "groups" : "private");
         if (string.IsNullOrEmpty(turn)) { _promptInput.Focus(); return; }
+        if (_deferredTurns != 0 && !_renderedTurnNodes.ContainsKey(turn) &&
+            _conversationRuns.Any(r => r["id"]?.ToString() == turn))
+            RevealHistory(_deferredTurns, keepAnchor: false);
         // Collect older pages before building visuals, to avoid re-rendering the conversation on each fetch.
         var older = new List<JsonObject>();
         bool more = _hasMoreHistory;
@@ -10216,10 +10230,7 @@ public sealed class MainWindow : Window
         if (older.Count > 0)
         {
             older.Reverse();
-            _hasMoreHistory = more;
-            _conversationRuns.InsertRange(0, older);
-            ResetMessageStreamCache(clearAnimated:false);
-            RenderMessages(animateStage:false, scrollToBottom:false);
+            AddEarlierPage(older, more, keepAnchor: false);
         }
         await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.Loaded);
         if (gen != _openConversationGen) return;
@@ -10250,7 +10261,12 @@ public sealed class MainWindow : Window
                     .Where(ev => ev["phase"]?.ToString() is "group" or "chat" or "finish" or "work")
                     .Select(ev => ev["text"]?.ToString()));
             var dialog = new Window { Owner = this };
-            var (_, body) = StarryDialogChrome.WrapWindow(dialog, RoomDisplayName(CurrentView) + "  ·  历史消息",
+            string error = entry["error"]?.ToString() ?? "";
+            if (!string.IsNullOrWhiteSpace(error) && !answer.Contains(error))
+                answer = (answer + "\n\n" + error).Trim();
+            string room = entry["room"]?.ToString() ?? "";
+            string title = room.StartsWith("role:") || room.StartsWith("group:") ? RoomDisplayName(room) : "本机任务";
+            var (_, body) = StarryDialogChrome.WrapWindow(dialog, title + "  ·  历史消息",
                 Math.Min(680, SystemParameters.WorkArea.Width), Math.Min(520, SystemParameters.WorkArea.Height - 125));
             var preview = new TextBox { IsReadOnly = true, Text = prompt + "\n\n" + answer,
                 Foreground = UiTheme.InkPrimary, FontSize = 13.5, Background = Brushes.Transparent,
@@ -10272,10 +10288,7 @@ public sealed class MainWindow : Window
 
         try
         {
-            if (!CurrentView.StartsWith("role:"))
-            {
-                await OpenConversationAsync("role:lead");
-            }
+            if (CurrentView != "role:lead" && !await TryOpenConversationAsync("role:lead")) return;
             var payload = new JsonObject
             {
                 ["request_id"] = "wf_" + Guid.NewGuid().ToString("N"),
@@ -10286,18 +10299,12 @@ public sealed class MainWindow : Window
                 ["epoch"] = CurrentEpoch,
                 ["runtime"] = "configured",
                 ["local"] = _localModelCheck.IsChecked == true,
-                ["allow_cloud_tools"] = _cloudToolsCheck.IsChecked == true || _computerUseEnabled,
+                ["allow_cloud_tools"] = AllowToolResults,
                 ["allow_workspace_edits"] = _allowEditsCheck.IsChecked == true || _computerUseEnabled,
                 ["web_search"] = _webSearchEnabled && _localModelCheck.IsChecked != true,
                 ["computer_use"] = _computerUseEnabled,
                 ["prompt"] = launchDlg.GoalText,
             };
-            if (CurrentView != "role:lead")
-            {
-                await OpenConversationAsync("role:lead");
-                payload["session"] = CurrentSession;
-                payload["epoch"] = CurrentEpoch;
-            }
             _starfield.TriggerWarp(1.0);
             var res = await Engine.PostAsync("/api/runs", payload);
             string runId = res["id"]?.GetValue<string>() ?? "";
@@ -10413,23 +10420,38 @@ public sealed class MainWindow : Window
             DisplayName: displayName,
             AvatarId: avatarId,
             ModelLabel: modelLabel,
-            SessionId: CurrentSession);
+            SessionId: CurrentView == $"role:{resolvedId}" ? CurrentSession : "main",
+            Local: _localModelCheck.IsChecked == true,
+            SourceGeneration: _openConversationGen,
+            Epoch: CurrentView == $"role:{resolvedId}" ? CurrentEpoch : null);
     }
 
-    private async Task<VoiceTurnLaunchResult> SubmitNativeVoiceTurnAsync(VoiceCallerProfile caller, string text, bool interrupt)
+    private async Task<VoiceTurnLaunchResult> SubmitNativeVoiceTurnAsync(VoiceCallerProfile caller, string text, bool interrupt, CancellationToken ct)
     {
         Task<VoiceTurnLaunchResult> innerTask = Dispatcher.CheckAccess()
-            ? SubmitNativeVoiceTurnOnUiAsync(caller, text, interrupt)
-            : await Dispatcher.InvokeAsync(() => SubmitNativeVoiceTurnOnUiAsync(caller, text, interrupt));
+            ? SubmitNativeVoiceTurnOnUiAsync(caller, text, interrupt, ct)
+            : await Dispatcher.InvokeAsync(() => SubmitNativeVoiceTurnOnUiAsync(caller, text, interrupt, ct));
         return await innerTask;
     }
 
-    private async Task<VoiceTurnLaunchResult> SubmitNativeVoiceTurnOnUiAsync(VoiceCallerProfile caller, string text, bool interrupt)
+    private async Task<VoiceTurnLaunchResult> SubmitNativeVoiceTurnOnUiAsync(VoiceCallerProfile caller, string text,
+        bool interrupt, CancellationToken ct = default)
     {
-        if (CurrentView != caller.Room)
+        ct.ThrowIfCancellationRequested();
+        const string changed = "话题或本地模式已切换，刚才的语音未发送。";
+        if (caller.SourceGeneration is int original && original != _openConversationGen)
+            throw new InvalidOperationException(changed);
+        if (CurrentView != caller.Room && !await TryOpenConversationAsync(caller.Room, caller.SessionId))
+            throw new InvalidOperationException(changed);
+        int gen = _openConversationGen;
+        void CheckTarget()
         {
-            await OpenConversationAsync(caller.Room);
+            ct.ThrowIfCancellationRequested();
+            if (gen != _openConversationGen || CurrentView != caller.Room || CurrentSession != caller.SessionId ||
+                caller.Epoch is int epoch && epoch != CurrentEpoch || caller.Local != (_localModelCheck.IsChecked == true))
+                throw new InvalidOperationException(changed);
         }
+        CheckTarget();
 
         // 若当前有上一轮仍在运行且允许插话打断，先快速停止并等待槽位释放
         if (interrupt && IsCurrentRoomBusy())
@@ -10439,20 +10461,33 @@ public sealed class MainWindow : Window
                 && (r["status"]?.GetValue<string>() is "running" or "waiting_pc"))?["id"]?.GetValue<string>();
             if (!string.IsNullOrEmpty(activeId))
             {
-                try { await Engine.PostAsync("/api/cancel", new JsonObject { ["run_id"] = activeId }); } catch { }
-                for (int i = 0; i < 16; i++)
+                await Engine.PostAsync("/api/cancel", new JsonObject { ["run"] = activeId });
+                using var stopping = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                stopping.CancelAfter(TimeSpan.FromSeconds(3));
+                bool stopped = false;
+                try
                 {
-                    await Task.Delay(80);
-                    try
+                    while (!stopping.IsCancellationRequested)
                     {
-                        var st = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(activeId)}");
-                        if (st["status"]?.GetValue<string>() is not ("running" or "waiting_pc")) break;
+                        await Task.Delay(100, stopping.Token);
+                        CheckTarget();
+                        JsonObject st;
+                        try { st = await Engine.GetAsync($"/api/run?id={Uri.EscapeDataString(activeId)}", stopping.Token); }
+                        catch (Exception ex) when (ex is not OperationCanceledException) { continue; }
+                        if (st["status"]?.ToString() is "done" or "partial" or "failed" or "cancelled" or "canceled")
+                        {
+                            stopped = true;
+                            break;
+                        }
                     }
-                    catch { break; }
                 }
+                catch (OperationCanceledException) when (!ct.IsCancellationRequested) { }
+                ct.ThrowIfCancellationRequested();
+                if (!stopped) throw new InvalidOperationException("还没确认上一轮已停止，请稍后再说。");
             }
         }
 
+        CheckTarget();
         string? prevId = _conversationRuns.LastOrDefault(r =>
             (r["epoch"]?.GetValue<int>() ?? 0) == CurrentEpoch
             && (r["status"]?.GetValue<string>() is "done" or "partial"))?["id"]?.GetValue<string>();
@@ -10467,7 +10502,7 @@ public sealed class MainWindow : Window
             ["epoch"] = CurrentEpoch,
             ["runtime"] = "configured",
             ["local"] = _localModelCheck.IsChecked == true,
-            ["allow_cloud_tools"] = _cloudToolsCheck.IsChecked == true || _computerUseEnabled,
+            ["allow_cloud_tools"] = AllowToolResults,
             ["allow_workspace_edits"] = _allowEditsCheck.IsChecked == true || _computerUseEnabled,
             ["web_search"] = _webSearchEnabled && _localModelCheck.IsChecked != true,
             ["computer_use"] = _computerUseEnabled,
@@ -10488,14 +10523,22 @@ public sealed class MainWindow : Window
         }
         catch (Exception ex) when (ex.Message.Contains("上一回合包含本机工具结果"))
         {
+            CheckTarget();
+            if (!PromptEnableCloudToolsContinuation())
+                throw new InvalidOperationException("已取消，本次语音没有继续发送。");
+            CheckTarget();
+            if (payload["computer_use"]?.GetValue<bool>() == true && !_computerUseEnabled ||
+                payload["allow_workspace_edits"]?.GetValue<bool>() == true && !_computerUseEnabled && _allowEditsCheck.IsChecked != true)
+                throw new InvalidOperationException("工具权限已更改，请重新发送。");
             payload["allow_cloud_tools"] = true;
             res = await Engine.PostAsync("/api/runs", payload);
         }
 
         string runId = res["id"]?.GetValue<string>() ?? "";
-        if (!string.IsNullOrEmpty(runId))
+        if (!string.IsNullOrEmpty(runId) && !ct.IsCancellationRequested)
         {
-            await AttachNewlyStartedRunAsync(runId);
+            try { await AttachNewlyStartedRunAsync(runId); }
+            catch { ShowNotice("语音任务已提交，暂时无法刷新对话。", "warning"); }
         }
         return new VoiceTurnLaunchResult(runId, caller.RoleId, caller.DisplayName);
     }
@@ -10747,7 +10790,7 @@ public sealed class MainWindow : Window
             cm.Items.Add(Item("设置…", () => OpenUnifiedSettings("general"), "Ctrl+,"));
             cm.Items.Add(Item("快捷指令面板", () => _ = OpenCommandPaletteAsync(), "Ctrl+K"));
             cm.Items.Add(new Separator());
-            cm.Items.Add(Item("新手引导与接入 AI 大脑…", () => OpenOnboardingWizard(0), null, UiTheme.Lagoon));
+            cm.Items.Add(Item("新手引导与模型连接…", () => OpenOnboardingWizard(0), null, UiTheme.Lagoon));
             cm.Items.Add(Item("使用指南", OpenQuickGuide));
             cm.Items.Add(Item("退出星穹小伴", ForceRealExit, null, UiTheme.DangerText));
             return cm;
@@ -10758,6 +10801,7 @@ public sealed class MainWindow : Window
         {
             var cm = NewDarkMenu();
             cm.Items.Add(Item("打开 Bot 的电脑", ToggleCloudPcView, null, UiTheme.Emerald));
+            cm.Items.Add(Item("P2P 加密群聊（零账号直连 + AI 共享）…", OpenP2pChatDialog, null, UiTheme.InkPrimary));
             cm.Items.Add(new Separator());
             cm.Items.Add(Item("选择工作目录…", () => _ = ChooseWorkspaceFolderAsync()));
             cm.Items.Add(Item("文件修改与回滚记录", () => OpenSafetyCenter("diff")));
@@ -10795,7 +10839,7 @@ public sealed class MainWindow : Window
             };
             cm.Items.Add(toggleSide);
             cm.Items.Add(Item(UiTheme.IsLightTheme ? "切换到深色模式" : "切换到浅色模式", () => ApplyThemeMode(!UiTheme.IsLightTheme)));
-            cm.Items.Add(Item("任务进度看板", () => SetDrawer(_drawerKind == "inbox" ? "" : "inbox")));
+            cm.Items.Add(Item("任务进度    Ctrl+J", () => SetDrawer(_drawerKind == "inbox" ? "" : "inbox")));
             cm.Items.Add(Item("产物与成员详情", () =>
             {
                 _detailRun = _currentRun;
@@ -10933,6 +10977,126 @@ public sealed class MainWindow : Window
         }
     }
 
+    private Border CreateP2pSidebarCard()
+    {
+        bool selected = _p2pViewActive;
+        var card = new Border
+        {
+            Background = selected ? UiTheme.CardHover : Brushes.Transparent,
+            BorderBrush = Brushes.Transparent,
+            BorderThickness = new Thickness(0),
+            CornerRadius = new CornerRadius(8),
+            Padding = new Thickness(8, 6.5, 8, 6.5),
+            Margin = new Thickness(0, 6, 0, 2),
+            Cursor = Cursors.Hand,
+            ToolTip = "零账号端到端加密多人群聊：互传原图/视频并安全共享本地 AI",
+        };
+        var contentShift = new TranslateTransform(0, 0);
+        if (!selected)
+            UiMotion.AttachSmoothHover(card, Colors.Transparent, UiTheme.CardHover.Color, contentShift, nudgePx: 1.5);
+
+        var dock = new DockPanel { RenderTransform = contentShift };
+        var iconBox = new Border
+        {
+            Width = 28,
+            Height = 28,
+            CornerRadius = new CornerRadius(8),
+            Background = UiTheme.CardSoft,
+            BorderBrush = UiTheme.LineBorder,
+            BorderThickness = new Thickness(1),
+            Margin = new Thickness(0, 0, 9, 0),
+            VerticalAlignment = VerticalAlignment.Center,
+            Child = UiTheme.CreateVectorIcon("lock", selected ? UiTheme.InkPrimary : UiTheme.InkSecondary, 13.5),
+        };
+        DockPanel.SetDock(iconBox, Dock.Left);
+        dock.Children.Add(iconBox);
+
+        if (_p2pOnlineCount > 1 || _p2pHasRoom)
+        {
+            var badgeRow = new StackPanel { Orientation = Orientation.Horizontal, VerticalAlignment = VerticalAlignment.Center };
+            badgeRow.Children.Add(new Ellipse
+            {
+                Width = 5.5,
+                Height = 5.5,
+                Fill = _p2pOnlineCount > 1 ? UiTheme.Emerald : UiTheme.InkMuted,
+                Margin = new Thickness(0, 0, 4, 0),
+                VerticalAlignment = VerticalAlignment.Center,
+            });
+            if (_p2pOnlineCount > 1)
+            {
+                badgeRow.Children.Add(new TextBlock
+                {
+                    Text = $"{_p2pOnlineCount}",
+                    FontSize = 10.6,
+                    Foreground = UiTheme.InkMuted,
+                    VerticalAlignment = VerticalAlignment.Center,
+                });
+            }
+            DockPanel.SetDock(badgeRow, Dock.Right);
+            dock.Children.Add(badgeRow);
+        }
+
+        var textCol = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        textCol.Children.Add(new TextBlock
+        {
+            Text = "P2P 加密群",
+            FontSize = 12.6,
+            FontWeight = selected ? FontWeights.SemiBold : FontWeights.Normal,
+            Foreground = selected ? UiTheme.InkPrimary : UiTheme.InkSecondary,
+            TextTrimming = TextTrimming.CharacterEllipsis,
+        });
+        if (_p2pOnlineCount > 1)
+        {
+            textCol.Children.Add(new TextBlock
+            {
+                Text = $"{_p2pOnlineCount} 人直连 · {_p2pSandboxTag}",
+                FontSize = 10.4,
+                Foreground = UiTheme.InkMuted,
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+        }
+        dock.Children.Add(textCol);
+
+        card.Child = dock;
+        card.MouseLeftButtonUp += (_, _) => EnterP2pView();
+        return card;
+    }
+
+    public void EnterP2pView()
+    {
+        if (ShellMode != "main") SetShellMode("main");
+        if (!_p2pViewActive)
+        {
+            _p2pViewActive = true;
+            _stageGrid.Visibility = Visibility.Collapsed;
+            _p2pView.Visibility = Visibility.Visible;
+            UiMotion.CrossfadeStage(_p2pView);
+            RenderContacts();
+        }
+        _ = _p2pView.ActivateAsync();
+    }
+
+    private void ExitP2pView(bool renderSidebar = true)
+    {
+        if (!_p2pViewActive) return;
+        _p2pViewActive = false;
+        _p2pView.Deactivate();
+        _p2pView.Visibility = Visibility.Collapsed;
+        _stageGrid.Visibility = Visibility.Visible;
+        UiMotion.CrossfadeStage(_stageGrid);
+        if (renderSidebar) RenderContacts();
+    }
+
+    public void OpenP2pChatDialog() => EnterP2pView();
+
+    internal async Task OpenP2pForTestAsync()
+    {
+        EnterP2pView();
+        await _p2pView.ActivateAsync();
+    }
+
+    internal P2pWorkstationView P2pViewForTest => _p2pView;
+
     public void OpenSessionImportDialog()
     {
         var dlg = new SessionImportDialog(Engine, _roles) { Owner = this };
@@ -10955,13 +11119,14 @@ public sealed class MainWindow : Window
     {
         var cb = new UnifiedSettingsDialog.Callbacks
         {
-            OpenSubscriptionApiEditor = () => OpenRoleEditor(createNew: false, preferApiMode: true),
+            OpenSubscriptionApiEditor = () => OpenRoleEditor(createNew: false, preferApiMode: true, preferCustomApi: true),
             OpenQuickCreateBot = OpenQuickCreateBot,
             OpenEditBot = rid => OpenRoleEditor(createNew: false, preferApiMode: false, overrideRoleId: rid),
             OpenSubagentPool = () => OpenUnifiedSettings("subagents"),
             OpenRelayAndTablet = OpenRelayDialog,
             OpenCloudPcConfig = () => _cloudPcView.OpenConfigDialog(),
             OpenCloudPcPane = OpenCloudPcView,
+            OpenP2pChat = OpenP2pChatDialog,
             OpenExtensions = () => OpenExtensionsCenter("mcp"),
             OpenPluginImporter = () => OpenExtensionsCenter("import"),
             OpenSessionImporter = OpenSessionImportDialog,
@@ -11031,7 +11196,7 @@ public sealed class MainWindow : Window
         ShowModalWithDepth(dlg);
     }
 
-    private void OpenRoleEditor(bool createNew, bool preferApiMode = false, string? overrideRoleId = null)
+    private void OpenRoleEditor(bool createNew, bool preferApiMode = false, string? overrideRoleId = null, bool preferCustomApi = false)
     {
         if (createNew)
         {
@@ -11041,7 +11206,7 @@ public sealed class MainWindow : Window
         string? curRole = !string.IsNullOrEmpty(overrideRoleId)
             ? overrideRoleId
             : (CurrentView.StartsWith("role:") ? CurrentView[5..] : "lead");
-        var dlg = new RoleEditorDialog(Engine, _roles, _providers, curRole, false, _apiPresets, preferApiMode) { Owner = this };
+        var dlg = new RoleEditorDialog(Engine, _roles, _providers, curRole, false, _apiPresets, preferApiMode, preferCustomApi) { Owner = this };
         ShowModalWithDepth(dlg);
         if (dlg.UpdatedRoles != null)
         {
@@ -11060,26 +11225,34 @@ public sealed class MainWindow : Window
         }
     }
 
-    private void OpenGroupEditor(JsonObject? existing)
+    private async void OpenGroupEditor(JsonObject? existing)
     {
         var dlg = new GroupEditorDialog(Engine, _roles, existing) { Owner = this };
         ShowModalWithDepth(dlg);
         if (dlg.AskLeadRequested)
         {
-            _ = OpenConversationAsync("role:lead").ContinueWith(_ => Dispatcher.Invoke(() =>
+            if (!await TryOpenConversationAsync("role:lead")) return;
+            SelectDirectory("private");
+            if (_promptInput.Text.Length > 0 || PendingAttachments.Count != 0 || HasPendingWork(CurrentConvKey()))
             {
-                _promptInput.Text = "请按我的目标挑合适的成员建一个群：";
+                ShowNotice("已保留总管的草稿。处理好后，可以直接告诉总管想和谁组队。", "info");
                 _promptInput.Focus();
-            }));
+                return;
+            }
+            FillHeroQuickPrompt("请按我的目标挑合适的成员建一个群：");
         }
         else if (dlg.SavedGroup != null)
         {
             string gid = dlg.SavedGroup["id"]?.GetValue<string>() ?? "";
-            _ = RefreshSidebarAsync().ContinueWith(_ => Dispatcher.Invoke(async () =>
+            int gen = _openConversationGen;
+            try
             {
+                await RefreshSidebarAsync();
+                if (gen != _openConversationGen) return;
                 SelectDirectory("groups");
                 await OpenConversationAsync("group:" + gid);
-            }));
+            }
+            catch (Exception ex) { ShowNotice(ex.Message, "warning"); }
         }
     }
 
@@ -11223,10 +11396,32 @@ public sealed class MainWindow : Window
         }
     }
 
-    private async Task AttachFilesAsync(IEnumerable<string> paths)
+    // Keep uploads bound to their original draft, including the asynchronous file read.
+    private readonly Dictionary<List<PendingAttachment>, int> _uploadsInFlight = new();
+    private async Task TrackUploadsAsync(List<PendingAttachment> target, Func<Task> upload)
+    {
+        _uploadsInFlight[target] = _uploadsInFlight.GetValueOrDefault(target) + 1;
+        try
+        {
+            if (ReferenceEquals(target, PendingAttachments)) UpdateSendEnabled();
+            await upload();
+        }
+        finally
+        {
+            if (--_uploadsInFlight[target] == 0) _uploadsInFlight.Remove(target);
+            if (ReferenceEquals(target, PendingAttachments)) UpdateSendEnabled();
+        }
+    }
+
+    private Task AttachFilesAsync(IEnumerable<string> paths)
     {
         ShowNotice("");
         var target = PendingAttachments;
+        return TrackUploadsAsync(target, () => AttachFilesToDraftAsync(paths, target));
+    }
+
+    private async Task AttachFilesToDraftAsync(IEnumerable<string> paths, List<PendingAttachment> target)
+    {
         foreach (string rawPath in paths)
         {
             if (target.Count >= 4)
@@ -11239,8 +11434,19 @@ public sealed class MainWindow : Window
             {
                 string fileName = System.IO.Path.GetFileName(rawPath);
                 string ext = System.IO.Path.GetExtension(rawPath).ToLowerInvariant();
-                byte[] bytes = await File.ReadAllBytesAsync(rawPath);
                 string mime = GuessMimeFromExt(ext);
+                long inputLimit = ext == ".bmp" ? 45_000_000L : AttachmentLimit(fileName, mime);
+                byte[] bytes;
+                await using (var input = new FileStream(rawPath, FileMode.Open, FileAccess.Read, FileShare.Read, 65536, true))
+                {
+                    if (input.Length > inputLimit)
+                    {
+                        ShowNotice($"「{fileName}」超过 {inputLimit / 1_000_000d:0.#} MB 上限，请先压缩或裁剪。");
+                        continue;
+                    }
+                    bytes = new byte[(int)input.Length];
+                    await input.ReadExactlyAsync(bytes);
+                }
                 // 自动将 BMP 转为轻巧 PNG，避免不支持的位图格式
                 if (ext == ".bmp")
                 {
@@ -11259,7 +11465,7 @@ public sealed class MainWindow : Window
                     fileName = System.IO.Path.GetFileNameWithoutExtension(fileName) + ".png";
                     mime = "image/png";
                 }
-                await UploadAndStageAttachmentAsync(fileName, mime, bytes, target);
+                await UploadAttachmentToDraftAsync(fileName, mime, bytes, target);
             }
             catch (Exception ex)
             {
@@ -11268,18 +11474,23 @@ public sealed class MainWindow : Window
         }
     }
 
-    private async Task UploadAndStageAttachmentAsync(string fileName, string mime, byte[] bytes, List<PendingAttachment> target)
+    private static long AttachmentLimit(string fileName, string mime) =>
+        IsVideoFileName(fileName) || mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase) ? 45_000_000L : 7_500_000L;
+
+    private Task UploadAndStageAttachmentAsync(string fileName, string mime, byte[] bytes, List<PendingAttachment> target) =>
+        TrackUploadsAsync(target, () => UploadAttachmentToDraftAsync(fileName, mime, bytes, target));
+
+    private async Task UploadAttachmentToDraftAsync(string fileName, string mime, byte[] bytes, List<PendingAttachment> target)
     {
         if (target.Count >= 4)
         {
             ShowNotice("每次最多同时附带 4 张图片或文档哦。");
             return;
         }
-        bool isVid = IsVideoFileName(fileName) || mime.StartsWith("video/", StringComparison.OrdinalIgnoreCase);
-        long maxBytes = isVid ? 45_000_000L : 7_500_000L;
+        long maxBytes = AttachmentLimit(fileName, mime);
         if (bytes.Length > maxBytes)
         {
-            ShowNotice($"「{fileName}」超过 {(isVid ? "45 MB" : "7.5 MB")} 上限，请先压缩或裁剪后再发送。");
+            ShowNotice($"「{fileName}」超过 {maxBytes / 1_000_000d:0.#} MB 上限，请先压缩或裁剪后再发送。");
             return;
         }
         var meta = await Engine.UploadAttachmentAsync(fileName, mime, bytes);
@@ -11294,8 +11505,7 @@ public sealed class MainWindow : Window
             thumb = DecodeFrozenBitmap(bytes);
             if (thumb != null && !string.IsNullOrEmpty(id))
             {
-                _attachmentImageCache[id] = thumb;
-                _attachmentBytesCache[id] = bytes;
+                RememberPreview(id, thumb, bytes);
             }
         }
         if (target.Count >= 4)
@@ -11451,8 +11661,7 @@ public sealed class MainWindow : Window
             var bmp = DecodeFrozenBitmap(raw);
             if (bmp != null)
             {
-                _attachmentImageCache[attId] = bmp;
-                _attachmentBytesCache[attId] = raw;
+                RememberPreview(attId, bmp, raw);
                 if (target != null) target.Background = new ImageBrush(bmp) { Stretch = Stretch.UniformToFill };
             }
             return bmp;
@@ -11553,13 +11762,16 @@ public sealed class MainWindow : Window
         if (_voiceTranscribing || _micRecorder.IsRecording) return;
         if (VoiceEngine.IsCallActive)
         {
-            ShowNotice("当前正在实时语音通话中，请先挂断或静音后再使用语音输入。", "warning");
+            ShowNotice("正在实时语音通话，请先挂断再使用语音输入。", "warning");
             return;
         }
         try
         {
             _voiceSmoothLevel = 0;
             _micRecorder.Start();
+            _voiceDraftKey = CurrentConvKey();
+            _voiceDraftGeneration = _openConversationGen;
+            _voiceDraftFiles = PendingAttachments;
         }
         catch (Exception ex)
         {
@@ -11596,6 +11808,7 @@ public sealed class MainWindow : Window
     private void ResetVoiceInputUi()
     {
         _voiceTranscribing = false;
+        _voiceDraftFiles = null;
         _voiceSmoothLevel = 0;
         _voiceBar.Visibility = Visibility.Collapsed;
         _voiceInputBtn.IsEnabled = true;
@@ -11635,6 +11848,11 @@ public sealed class MainWindow : Window
             return;
         }
 
+        string key = _voiceDraftKey;
+        int gen = _voiceDraftGeneration;
+        var originalFiles = _voiceDraftFiles;
+        string originalText = _promptInput.Text;
+        var originalAttachments = originalFiles?.ToArray();
         _voiceTranscribing = true;
         _voiceInputBtn.IsEnabled = false;
         _voiceInputBtn.Background = UiTheme.CardHover;
@@ -11670,6 +11888,21 @@ public sealed class MainWindow : Window
                 return;
             }
 
+            // Transcription can finish well after the user switches rooms or edits a draft.
+            if (!_attachmentsByConversation.TryGetValue(key, out var target) || target != originalFiles)
+            {
+                ShowNotice("原话题或草稿已更换，本次语音未发送。", "warning");
+                return;
+            }
+            if (key != CurrentConvKey())
+            {
+                string saved = _drafts.GetValueOrDefault(key, "");
+                _drafts[key] = saved.Length == 0 ? text : saved + "\n" + text;
+                ShowNotice("语音文字已放回原话题的输入框，未自动发送。", "info");
+                return;
+            }
+            autoSend &= gen == _openConversationGen && originalText == _promptInput.Text &&
+                originalAttachments != null && originalAttachments.SequenceEqual(target);
             // 精准插入到输入框当前光标处（或末尾），不覆盖已有内容
             string existing = _promptInput.Text ?? "";
             int caret = Math.Clamp(_promptInput.CaretIndex, 0, existing.Length);
@@ -11684,7 +11917,6 @@ public sealed class MainWindow : Window
 
             if (autoSend && CurrentView != "machine")
             {
-                ShowNotice($"语音已识别并发送（{engName}）", "success");
                 await SendCurrentAsync();
             }
             else

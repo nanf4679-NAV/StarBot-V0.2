@@ -453,10 +453,19 @@ class V02AuditFixesTests(unittest.TestCase):
         manifest = (ROOT / 'android' / 'AndroidManifest.xml').read_text(encoding='utf-8')
         plugin = json.loads((ROOT / '.antigravity-plugin' / 'plugin.json').read_text(encoding='utf-8'))
         csproj = (ROOT / 'windows_native' / 'AgyWorkbench.csproj').read_text(encoding='utf-8')
-        ver = plugin['version']
-        self.assertRegex(ver, r'^0\.2\.\d+$')
-        self.assertIn(f'android:versionName="{ver}"', manifest)
-        self.assertIn(f'<Version>{ver}</Version>', csproj)
+        # Windows hotfixes can add a fourth component without cutting a mobile release.
+        import re
+        from xml.etree import ElementTree as ET
+        project = ET.fromstring(csproj)
+        version = project.findtext('.//Version')
+        self.assertRegex(version, r'^\d+\.\d+\.\d+(?:\.\d+)?$')
+        file_version = version if version.count('.') == 3 else version + '.0'
+        for field in ('AssemblyVersion', 'FileVersion'):
+            self.assertEqual(project.findtext('.//' + field), file_version)
+        build = (ROOT / 'build-desktop.ps1').read_text(encoding='utf-8-sig')
+        self.assertRegex(build, r"\$Version\s*=\s*'" + re.escape(version) + "'")
+        self.assertRegex(plugin['version'], r'^\d+\.\d+\.\d+$')
+        self.assertIn(f'android:versionName="{plugin["version"]}"', manifest)
 
 
 if __name__ == '__main__':

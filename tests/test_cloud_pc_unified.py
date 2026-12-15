@@ -230,7 +230,9 @@ class UnifiedCloudPcTests(unittest.TestCase):
             self.assertTrue(st['auto_use_cloud_pc'])
 
             # 2. ACP MCP stdio Server 暴露 5 个云电脑工具并转发 /api/cloud-pc/tool
-            old_env = dict(os.environ)
+            keys = ('STARRY_SUBAGENT_BRIDGE_URL', 'STARRY_SUBAGENT_BRIDGE_TOKEN',
+                    'STARRY_SUBAGENT_SESSION_ID', 'STARRY_INCLUDE_SUBAGENTS', 'STARRY_INCLUDE_CLOUD_PC')
+            old_env = {key: os.environ.get(key) for key in keys}
             try:
                 os.environ['STARRY_SUBAGENT_BRIDGE_URL'] = f'{base}/api/subagents/run'
                 os.environ['STARRY_SUBAGENT_BRIDGE_TOKEN'] = tok
@@ -245,8 +247,12 @@ class UnifiedCloudPcTests(unittest.TestCase):
                 out = io.StringIO()
                 run_mcp_stdio_server(stdin=inp, stdout=out)
             finally:
-                os.environ.clear()
-                os.environ.update(old_env)
+                # Clearing the entire Windows environment loses inherited empty variables.
+                for key, original in old_env.items():
+                    if original is None:
+                        os.environ.pop(key, None)
+                    else:
+                        os.environ[key] = original
 
             lines = [json.loads(x) for x in out.getvalue().splitlines() if x.strip()]
             self.assertEqual(len(lines), 3)

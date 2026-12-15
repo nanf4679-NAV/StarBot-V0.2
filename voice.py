@@ -1,6 +1,7 @@
 """Exchange an audio-only WebRTC offer, speech-to-text transcription, and streaming TTS synthesis."""
 import asyncio
 import base64
+from contextlib import nullcontext
 import http.client
 import io
 import json
@@ -1125,50 +1126,63 @@ class VoiceService:
         if not user_text:
             return {'ok': False, 'available': False, 'route': 'escalate', 'reply': ''}
 
+        def skip(reason):
+            return {'ok': True, 'available': False, 'route': 'escalate', 'reply': '', 'reason': reason}
+
+        if any(values.get(flag) for flag in ('local', 'local_only', 'cloud_tools')):
+            return skip('private_context')
+        # A caller launched outside a conversation has no selected topic.
+        if 'epoch' in values and values['epoch'] is None:
+            return skip('no_topic')
         prefs = self._read_prefs()
         if not prefs.get('fast_llm_enabled', True):
-            return {'ok': True, 'available': False, 'route': 'escalate', 'reply': '', 'reason': 'disabled'}
+            return skip('disabled')
 
-        room = str(values.get('room') or 'role:lead').strip() or 'role:lead'
-        role_id = str(values.get('role') or (room[5:] if room.startswith('role:') else 'lead')).strip() or 'lead'
-        session = str(values.get('session') or 'main').strip() or 'main'
+        if any(key in values and (not isinstance(values[key], str) or not values[key].strip())
+               for key in ('room', 'role', 'session')):
+            return skip('stale_context')
+        room = values.get('room', 'role:lead').strip()
+        role_id = values.get('role', room[5:]).strip()
+        session = values.get('session', 'main').strip()
+        if not role_id or room != f'role:{role_id}':
+            return skip('stale_context')
         role_name = str(values.get('role_name') or '总管').strip() or '总管'
         role_desc = ''
 
-        if workbench is not None and getattr(workbench, 'roles', None):
-            r_obj = workbench.roles.get(role_id)
-            if r_obj is not None:
-                role_name = getattr(r_obj, 'name', '') or role_name
-                role_desc = str(getattr(r_obj, 'description', '') or '')[:160]
+        store = getattr(workbench, 'store', None)
+
+        def snapshot():
+            if workbench is None:
+                return {'epoch': 0, 'private': False, 'turns': []}
+            try:
+                if role_id in workbench.roles:
+                    return store.fast_voice_context(room, session)
+            except Exception:
+                # Do not route to an independent provider if privacy cannot be verified.
+                return None
+
+        context = snapshot()
+        if context is None or ('epoch' in values and
+                               (type(values['epoch']) is not int or values['epoch'] != context['epoch'])):
+            return skip('stale_context')
+        if context['private']:
+            return skip('private_context')
+        if workbench is not None:
+            r_obj = workbench.roles[role_id]
+            role_name = getattr(r_obj, 'name', '') or role_name
+            role_desc = str(getattr(r_obj, 'description', '') or '')[:160]
 
         resolved = self._resolve_fast_llm(prefs, connections=connections, workbench=workbench, role_id=role_id)
         if not resolved:
-            return {'ok': True, 'available': False, 'route': 'escalate', 'reply': '', 'reason': 'no_fast_model'}
+            return skip('no_fast_model' if snapshot() == context else 'stale_context')
 
-        # 拉取最近 4 轮会话摘要与置顶长期记忆，保证前置快答和深度总管上下文连贯
+        # 前置模型可能与当前角色使用不同服务，仅附加当前话题的普通聊天。
         history_lines = []
-        mem_lines = []
-        if workbench is not None and getattr(workbench, 'store', None) is not None:
-            try:
-                epoch = workbench.store.epoch(room, session)
-                turns = workbench.store.recent_turns(room, session=session, epoch=epoch, limit=4)
-                for t in turns:
-                    u_q = re.sub(r'\s+', ' ', str(t.get('user') or t.get('prompt') or '')).strip()[:120]
-                    a_r = re.sub(r'\s+', ' ', str(t.get('assistant') or t.get('result') or '')).strip()[:160]
-                    if u_q:
-                        history_lines.append(f'用户：{u_q}')
-                    if a_r:
-                        history_lines.append(f'{role_name}：{a_r}')
-            except Exception:
-                pass
-            try:
-                mems = workbench.store.list_memories(limit=6, scope='long_term') or []
-                for m in mems[:5]:
-                    c = str(m.get('content') or '').strip()[:80]
-                    if c:
-                        mem_lines.append(f'- {c}')
-            except Exception:
-                pass
+        for question, answer in context['turns']:
+            if question:
+                history_lines.append('用户：' + ' '.join(question.split()))
+            if answer:
+                history_lines.append(f'{role_name}：' + ' '.join(answer.split()))
 
         sys_prompt = (
             f'你是「{role_name}」的语音极速对话入口（身份与口吻完全等同于「{role_name}」，绝不提及自己是前置模型、快答模型或系统路由）。\n'
@@ -1182,10 +1196,8 @@ class VoiceService:
             + '   此时 reply 立刻给出一句自然简短的过渡应答（10~28 字，例如「好嘞，我马上帮你查一下工作区文件，稍等几秒。」或「收到，我这就深入分析一下，你稍等片刻。」），绝不编造未核实的结果。'
         )
         user_sections = []
-        if mem_lines:
-            user_sections.append('用户长期偏好：\n' + '\n'.join(mem_lines))
         if history_lines:
-            user_sections.append('最近对话：\n' + '\n'.join(history_lines[-6:]))
+            user_sections.append('最近对话：\n' + '\n'.join(history_lines))
         user_sections.append(f'用户刚刚口头说：{user_text}')
         user_prompt = '\n\n'.join(user_sections)
 
@@ -1195,12 +1207,21 @@ class VoiceService:
         model = resolved['model']
         api_key = resolved['api_key']
 
+        def failed(error):
+            if snapshot() != context:
+                return skip('stale_context')
+            return {
+                'ok': False, 'available': True, 'route': 'escalate', 'reply': '',
+                'model': model, 'error': error,
+                'elapsed_ms': int((time.monotonic() - started) * 1000),
+            }
+
         headers = {'Content-Type': 'application/json'}
         if api_key and api_key != 'local':
             headers['Authorization'] = 'Bearer ' + api_key
         if prov == 'opencode':
             headers['User-Agent'] = 'AgyWorkbench/0.7'
-            headers['x-opencode-session'] = 'starry-voice-fast-brain'
+            headers['x-opencode-session'] = 'starry-voice-' + uuid.uuid4().hex
 
         body = {
             'model': model,
@@ -1220,17 +1241,15 @@ class VoiceService:
             conn, base_path = self._open_conn(endpoint, timeout=7)
             path = base_path if base_path.endswith('/chat/completions') else f'{base_path}/chat/completions'
             try:
+                if snapshot() != context:
+                    return skip('stale_context')
                 conn.request('POST', path, json.dumps(body, ensure_ascii=False).encode('utf-8'), headers)
                 resp = conn.getresponse()
                 raw = resp.read(131_072)
             finally:
                 conn.close()
             if resp.status != 200:
-                return {
-                    'ok': False, 'available': True, 'route': 'escalate', 'reply': '',
-                    'model': model, 'error': f'HTTP {resp.status}',
-                    'elapsed_ms': int((time.monotonic() - started) * 1000),
-                }
+                return failed(f'HTTP {resp.status}')
             data = json.loads(raw.decode('utf-8', errors='replace'))
             msg = ((data.get('choices') or [{}])[0]).get('message') or {}
             content = msg.get('content')
@@ -1239,11 +1258,7 @@ class VoiceService:
             else:
                 raw_reply = str(content or '').strip()
         except Exception as exc:
-            return {
-                'ok': False, 'available': True, 'route': 'escalate', 'reply': '',
-                'model': model, 'error': str(exc)[:120],
-                'elapsed_ms': int((time.monotonic() - started) * 1000),
-            }
+            return failed(str(exc)[:120])
 
         # 清洗思考标签与代码块，稳健解析 JSON
         cleaned = re.sub(r'<think>[\s\S]*?</think>', '', raw_reply, flags=re.IGNORECASE).strip()
@@ -1283,31 +1298,27 @@ class VoiceService:
             reply = '收到，我马上帮你看一下，稍等几秒。'
 
         run_id = ''
-        if route == 'direct' and values.get('save_to_history', True) and workbench is not None and getattr(workbench, 'store', None) is not None:
-            try:
-                target_room = room
+        # Serialise the final check and save with Workbench.change_session, never
+        # holding its lock during a model request.
+        with getattr(workbench, 'config_lock', nullcontext()):
+            if snapshot() != context:
+                return skip('stale_context')
+            if route == 'direct' and values.get('save_to_history', True) and store is not None:
                 try:
-                    workbench.room(target_room)
+                    label = f'语音快答 · {model}'
+                    run_id = store.create(
+                        'chat', user_text, 'configured', False, [role_id], None, False,
+                        room, session, context['epoch'],
+                        origin_host=workbench.host_kind, execution_host=workbench.host_kind,
+                        execution_label=label, status='done',
+                    )
+                    store.event(run_id, 'user', 'task', user_text)
+                    store.event(run_id, role_id, 'chat', reply)
+                    store.finish(run_id, 'done', result=reply,
+                                 execution_host=workbench.host_kind, execution_label=label)
+                    store.maybe_capture_explicit_memory(user_text)
                 except Exception:
-                    target_room = 'role:lead'
-                epoch = workbench.store.epoch(target_room, session)
-                label = f'语音快答 · {model}'
-                run_id = workbench.store.create(
-                    'chat', user_text, 'configured', False, [role_id], None, False,
-                    target_room, session, epoch,
-                    origin_host=workbench.host_kind, execution_host=workbench.host_kind,
-                    execution_label=label, status='done',
-                )
-                workbench.store.event(run_id, 'user', 'task', user_text)
-                workbench.store.event(run_id, role_id, 'chat', reply)
-                workbench.store.finish(
-                    run_id, 'done', result=reply,
-                    execution_host=workbench.host_kind,
-                    execution_label=label,
-                )
-                workbench.store.maybe_capture_explicit_memory(user_text)
-            except Exception:
-                run_id = ''
+                    run_id = ''
 
         return {
             'ok': True,

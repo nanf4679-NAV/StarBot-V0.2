@@ -14,12 +14,22 @@ Give your AI assistant a task on Windows, keep a compact window beside your work
 
 ![StarBot desktop workspace](docs/screenshots/01-agent-workspace.png)
 
+## Windows source preview · Resume an interrupted task
+
+Press `Ctrl+J` to see recent tasks. Open a task that needs attention to return to its conversation.
+
+- In a group chat, retry just the member who missed a reply. Check earlier file changes before retrying.
+- Press `Enter` during a reply to queue another message. If the receipt is lost, Retry reuses the original request ID. Editing and sending it again starts a new task.
+- Changing folders or revoking permissions pauses affected messages. Move a message back to the composer to review it. Drafts and queues last until the app exits.
+- Open the model picker to refresh the list of available models. Switching chats no longer launches a CLI to look them up. Permission to include local results applies only to the current message.
+- Hang up a live voice call before using dictation. Switching windows while holding the push-to-talk button discards the unsent recording.
+
 ## v0.2.5.1 · Settings, search and group mentions
 
-Press `Ctrl+,` to open Settings. General puts the theme, tray behavior and shortcuts together. Use `Ctrl+F` to find a setting by name.
+Press `Ctrl+,` to open Settings. General includes the theme, tray behavior and the global shortcut for opening StarBot. Find the Keyboard Shortcuts list under Chat & Tools. Use `Ctrl+F` to find a setting by name.
 
 - Subscriptions & Models now separates local CLIs from API providers. Expand Codex, Claude Code, DeepSeek Harness or Antigravity for setup options.
-- Press `Ctrl+K` to find messages, groups, assistants and commands. Jump back to the latest message when you're done reading.
+- In the main window, press `Ctrl+K` to find messages, groups, assistants and commands. Jump back to the latest message when you're done reading.
 - Use `@` to pick several assistants in a group chat. Your selection stays with the draft when you switch conversations.
 
 ![General settings](docs/screenshots/18-settings.png)
@@ -107,7 +117,7 @@ cd starbot
 For Windows, install the x64 .NET 8 SDK and Python 3.11+. The script auto-detects Python and local `.dotnet` SDKs, builds `dist/StarBot-v0.2.5.1-win-x64-standalone.exe`, and creates a Desktop shortcut automatically.
 
 ```powershell
-python -m pip install pyinstaller cryptography
+python -m pip install pyinstaller cryptography iroh
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
 ```
 
@@ -119,7 +129,7 @@ python -B .\android\build.py --build-tools "$env:AGY_BUILD_TOOLS" --android-jar 
 
 ### Optional local model and relay
 
-From the source checkout, install the CPU runtime and GGUF model with the command below. Use `-Backend both` to add Vulkan with CPU fallback. The Vulkan path currently selects NVIDIA devices. A custom desktop profile can share a model directory by setting `AGY_LOCAL_ENGINE_DIR` for both the installer and the desktop app.
+From the source checkout, install the CPU runtime and GGUF model with the command below. Use `-Backend both` to add Vulkan with CPU fallback. The Vulkan path currently selects NVIDIA devices. A custom desktop profile can share a model directory by setting `AGY_LOCAL_ENGINE_DIR` to the same absolute path for the script and the desktop app. Set `AGY_LOCAL_MODEL_FILE` to use an existing GGUF file. Restart the app and select the built-in model for your assistant.
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Backend cpu
@@ -127,7 +137,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Bac
 
 To keep chatting when the PC is offline, configure the [self-hosted relay](relay_server.py), an HTTPS endpoint, model credentials and device pairing. Tasks that need files on the PC can resume when it reconnects.
 
-Run the Python tests with `python -B -m unittest discover -s tests`.
+Run the Python tests with `python -B -m unittest discover -s tests`. Some integration tests use a browser, desktop capture or Docker.
+
+Two Windows checks run on a private desktop with temporary data and require `pywin32`. The first uses a fake engine, .NET 8 Desktop SDK and local WebView2 dependencies. The second launches the supplied standalone build twice and checks recovery, original attachment bytes and window modes.
+
+```powershell
+python -B qa/desktop_offline.py
+python -B qa/native_desktop_smoke.py dist/StarBot-v0.2.5.1-win-x64-standalone.exe
+```
 
 Checkpoint rollback has size limits and may overwrite newer edits. Back up important files separately. Batch processing and knowledge indexing are most reliable with plain text in this version.
 
@@ -139,7 +156,7 @@ Checkpoint rollback has size limits and may overwrite newer edits. Back up impor
 - **Batch processing** accepts files, a folder, web links, or one item per line. Each batch supports up to 100 items. Concurrency defaults to 16 and can be set to 4, 8, 16, 24, or 32. Generate a summary and export results in CSV, Markdown, or JSON.
 - **Zero-Wait Execution Core**: Multi-tool read/search/RAG turns execute concurrently via `ThreadPoolExecutor` with a shared session/batch `ToolResultCache`; external Stdio MCP servers run in a **persistent warm process pool** (cutting subsequent calls from ~3,500ms to ~15ms); global Workbench concurrency expanded to 8 parallel rooms.
 - **Smart Auto-Router (`⚡ 分流`)**: Instantly routes quick Q&A/translation/summarization to `dsv4.1` while keeping complex coding/architecture on flagship models, with a 1-click **"Re-run with Flagship"** escalation button on every fast-routed reply.
-- **`Ctrl+K` Command Palette, Multi-Role Workflow Pipelines & Auto-Verify Self-Healing Loop**: Press `Ctrl+K` anywhere for instant **Clipboard Super-Actions** (translate, debug stack traces, summarize & copy back), 4 built-in **chained multi-role pipelines**, and an **Auto-Verify Loop** that runs your test/build command after edits and automatically feeds failures back to heal until green.
+- **`Ctrl+K` Command Palette, Multi-Role Workflow Pipelines & Auto-Verify Self-Healing Loop**: Press `Ctrl+K` in the main window for instant **Clipboard Super-Actions** (translate, debug stack traces, summarize & copy back), 4 built-in **chained multi-role pipelines**, and an **Auto-Verify Loop** that runs your test/build command after edits and automatically feeds failures back to heal until green.
 - **Three Unified Subagent Channels**: Antigravity ACP native stdio MCP (`--mcp-subagent`), OpenAI Function Calling (`spawn_subagents`), and universal explicit fan-out mode (`⚡ High-Concurrency Subagents`), scaling up to **32 workers** with shared RAG & cache.
 
 ### 2. Complete 6-Pillar Agent OS Engine

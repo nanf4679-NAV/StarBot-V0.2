@@ -73,7 +73,7 @@ class NativeCodingEnginesTests(unittest.TestCase):
                 stream_thought=thoughts.append,
                 native_event=events.append,
             )
-            with patch.dict(os.environ, {'CLAUDE_CLI': str(wrapper)}):
+            with patch('os.environ', dict(os.environ) | {'CLAUDE_CLI': str(wrapper)}):
                 with metering.capture() as sample:
                     reply = claude_code_chat(role, [
                         {'role': 'system', 'content': '你是总管'},
@@ -140,7 +140,7 @@ class NativeCodingEnginesTests(unittest.TestCase):
                     'DSH_AGENT_API': f'http://127.0.0.1:{srv.server_address[1]}/task',
                     'DSH_AGENT_TOKEN_FILE': str(tok_file),
                 }
-                with patch.dict(os.environ, env_patch):
+                with patch('os.environ', dict(os.environ) | env_patch):
                     with metering.capture() as sample:
                         reply = deepseek_harness_chat(role, [{'role': 'user', 'content': '帮我总结这段中文'}])
                 self.assertEqual(reply, 'DSH 已收到中文任务并完成。')

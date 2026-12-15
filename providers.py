@@ -21,6 +21,17 @@ import metering
 import verification
 from artifact_types import IMAGE_TYPES, PREVIEW_LIMIT, TEXT_SUFFIXES, VIDEO_PREVIEW_LIMIT, VIDEO_TYPES
 
+if os.name == 'nt':
+    import ctypes
+    from ctypes import wintypes
+
+    _kernel = ctypes.WinDLL('kernel32')
+    _kernel.CreateJobObjectW.argtypes = (wintypes.LPVOID, wintypes.LPCWSTR)
+    _kernel.CreateJobObjectW.restype = wintypes.HANDLE
+    _kernel.AssignProcessToJobObject.argtypes = (wintypes.HANDLE, wintypes.HANDLE)
+    _kernel.TerminateJobObject.argtypes = (wintypes.HANDLE, wintypes.UINT)
+    _kernel.CloseHandle.argtypes = (wintypes.HANDLE,)
+
 
 class ProviderError(RuntimeError):
     pass
@@ -564,10 +575,78 @@ def local_post(address, endpoint, body, headers, timeout, *, cancel_check=None, 
     )
 
 
+def cli_setting(name):
+    return os.environ.get(name, '').strip().strip('"')
+
+
+def acp_command():
+    return cli_setting('AGY_CLI') or 'agy'
+
+
+def resolve_cli_command(command, *, extra_dirs=()):
+    """Match the Windows welcome screen without starting a process or searching the current project."""
+    if not command:
+        return None
+    if os.name != 'nt':
+        return shutil.which(command)
+    path = Path(command)
+    if path.is_absolute():
+        directories = (path.parent,)
+    elif path.name == command and command not in ('.', '..'):
+        directories = [Path(p.strip().strip('"')) for p in os.environ.get('PATH', '').split(os.pathsep)]
+        directories.extend(extra_dirs)
+    else:
+        return None
+    extensions = ('.exe', '.cmd', '.bat', '.com')
+    if not path.name or (path.suffix and path.suffix.lower() not in extensions):
+        return None
+    for folder in directories:
+        if not folder.is_absolute() or folder.drive.startswith('\\\\'):
+            continue
+        for ext in (('',) if path.suffix else extensions):
+            candidate = folder / (path.name + ext)
+            try:
+                if candidate.is_file():
+                    return str(candidate)
+            except OSError:
+                continue
+    return None
+
+
+def _spawn_cli(*args, **kwargs):
+    """Keep an independent job per Windows launcher, including its .cmd descendants."""
+    if os.name != 'nt':
+        return subprocess.Popen(*args, **kwargs)
+    job = _kernel.CreateJobObjectW(None, None)
+    try:
+        proc = subprocess.Popen(*args, **kwargs)
+        # Reuse the process handle returned by CreateProcess, never search by name or PID.
+        handle = getattr(proc, '_handle', None)
+        if job and isinstance(handle, int) and _kernel.AssignProcessToJobObject(job, handle):
+            proc._starbot_job = job
+            job = None
+        return proc
+    finally:
+        # Some managed hosts disallow nested jobs. Keep normal Popen semantics there.
+        if job:
+            _kernel.CloseHandle(job)
+
+
+def _finish_cli_job(proc, *, stop):
+    """Release our job once, even if the launcher exited before its child closed stdout."""
+    job = vars(proc).pop('_starbot_job', None) if os.name == 'nt' else None
+    if not job:
+        return False
+    try:
+        return stop and bool(_kernel.TerminateJobObject(job, 1))
+    finally:
+        _kernel.CloseHandle(job)
+
+
 class ACP:
     def __init__(self, command, cwd, *, arguments=None, name='Antigravity CLI',
                  permission_handler=None, cancel_check=None):
-        executable = shutil.which(command) if command else None
+        executable = resolve_cli_command(command)
         if not executable:
             raise ProviderError(f'找不到 {name}。请安装并检查 PATH。')
         self.name = name
@@ -577,7 +656,7 @@ class ACP:
         self.permission_denied = False
         self.last_permission_title = ''
         try:
-            self.proc = subprocess.Popen(
+            self.proc = _spawn_cli(
                 [executable, *(arguments or ['acp', '--sandbox', '--disable-telemetry'])], cwd=cwd,
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
                 text=True, encoding='utf-8', errors='replace',
@@ -585,10 +664,14 @@ class ACP:
             )
         except OSError as exc:
             raise ProviderError(f'无法启动 {name}。') from exc
-        self.inbox = queue.Queue(maxsize=256)
+        self.inbox = queue.Queue()
         self.counter = 0
         self.reader = threading.Thread(target=self.read_stdout, daemon=True)
-        self.reader.start()
+        try:
+            self.reader.start()
+        except BaseException:
+            self.close()
+            raise
 
     def read_stdout(self):
         try:
@@ -596,10 +679,10 @@ class ACP:
                 try:
                     packet = json.loads(line)
                     if isinstance(packet, dict):
-                        self.inbox.put(packet, timeout=1)
+                        self.inbox.put(packet)
                 except ValueError:
                     continue
-        except (OSError, queue.Full):
+        except OSError:
             pass
         finally:
             try:
@@ -627,10 +710,14 @@ class ACP:
                 self.close()
                 raise ProviderError('你已主动停止本次任务。')
             now = time.monotonic()
-            remaining = min(max_deadline - now, idle_deadline - now)
+            rem_max = max_deadline - now
+            rem_idle = idle_deadline - now
+            remaining = min(rem_max, rem_idle)
             if remaining <= 0:
                 self.close()
-                raise ProviderError(f'{self.name} 请求超时（{method}）。')
+                if rem_idle <= 0 and rem_max > 0:
+                    raise ProviderError(f'{self.name} 长时间无进展已超时（{method}，连续静默超过 {int(idle_span)} 秒）。')
+                raise ProviderError(f'{self.name} 单轮总耗时已达上限（{method}，超过 {int(timeout)} 秒）。')
             try:
                 packet = self.inbox.get(timeout=min(remaining, 0.2))
             except queue.Empty:
@@ -698,17 +785,23 @@ class ACP:
         proc = getattr(self, 'proc', None)
         if proc is None:
             return
+        reader = getattr(self, 'reader', None)
+        stopped = _finish_cli_job(proc, stop=proc.poll() is None or bool(reader and reader.is_alive()))
         if proc.poll() is None:
-            proc.terminate()
+            if not stopped:
+                proc.terminate()
             try:
                 proc.wait(timeout=3)
             except subprocess.TimeoutExpired:
                 proc.kill()
                 proc.wait()
-        reader = getattr(self, 'reader', None)
-        if reader is not None:
+        if reader is not None and reader.ident is not None:
             reader.join(timeout=2)
         for stream in (getattr(proc, 'stdin', None), getattr(proc, 'stdout', None)):
+            # A descendant outside the job may still own a pipe. Closing a TextIOWrapper
+            # locked by a blocking read would defeat the bounded join above.
+            if reader and reader.is_alive() and stream is proc.stdout:
+                continue
             if stream is not None:
                 try:
                     stream.close()
@@ -737,10 +830,10 @@ def acp_options(set_option, options, model, thinking):
 
 def acp_session(client, cwd, mcp_servers=None):
     init = client.request('initialize', {'protocolVersion': 1, 'clientCapabilities': {},
-                                        'clientInfo': {'name': 'local-agy-workbench', 'version': '0.1.0'}})
+                                        'clientInfo': {'name': 'local-agy-workbench', 'version': '0.1.0'}}, timeout=45)
     if init.get('protocolVersion') != 1:
         raise ProviderError('当前 CLI 未协商到 ACP v1。')
-    return client.request('session/new', {'cwd': cwd, 'mcpServers': list(mcp_servers or ())})
+    return client.request('session/new', {'cwd': cwd, 'mcpServers': list(mcp_servers or ())}, timeout=45)
 
 
 def acp_result(chunks):
@@ -817,7 +910,10 @@ class _ACPSessionPool:
 
     def _evict_expired_locked(self):
         now = time.monotonic()
-        stale = [k for k, e in self._entries.items() if (now - e.last_used) > self.IDLE_TTL or not e.alive()]
+        stale = [
+            k for k, e in self._entries.items()
+            if not e.lock.locked() and ((now - e.last_used) > self.IDLE_TTL or not e.alive())
+        ]
         for k in stale:
             entry = self._entries.pop(k, None)
             if entry and entry.lock.acquire(blocking=False):
@@ -958,8 +1054,8 @@ def _run_acp_prompt_turn(client, session_id, deliveries, role, messages, *, allo
         'session/prompt',
         {'sessionId': session_id, 'prompt': prompt_blocks},
         on_update,
-        timeout=1800,
-        idle_timeout=300 if allow_cu else 180,
+        timeout=3600,
+        idle_timeout=900,
     )
     metering.acp_report(response.get('tokenUsage'))
     metering.acp_report(response.get('usage'))
@@ -988,7 +1084,7 @@ def _run_acp_prompt_turn(client, session_id, deliveries, role, messages, *, allo
 
 
 def acp_chat(role, messages):
-    command = os.environ.get('AGY_CLI', 'agy')
+    command = acp_command()
     allow_cu = bool(getattr(role, 'allow_computer_use', False))
     perm_handler = getattr(role, 'permission_handler', None)
     cancel_check = getattr(role, 'cancel_check', None)
@@ -1008,6 +1104,8 @@ def acp_chat(role, messages):
         )
         for attempt in range(2):
             entry = _ACP_POOL.get(pool_key)
+            if cancel_check and cancel_check():
+                raise ProviderError('你已主动停止本次任务。')
             reused = entry is not None
             if entry is None:
                 scratch_dir = tempfile.mkdtemp(prefix='starry-acp-')
@@ -1044,11 +1142,14 @@ def acp_chat(role, messages):
                     raise
 
             with entry.lock:
+                # 仅在尚未提交本轮请求、确认旧进程已退出时允许重连。
                 if not entry.alive():
                     _ACP_POOL.discard(pool_key, entry)
                     if attempt == 0:
                         continue
                     raise ProviderError('Antigravity CLI 会话已断开，请重试。')
+                if cancel_check and cancel_check():
+                    raise ProviderError('你已主动停止本次任务。')
                 if entry.reported_model:
                     metering.reported_model(entry.reported_model)
                 deliveries = Path(entry.scratch_dir).resolve() / 'deliveries'
@@ -1071,15 +1172,9 @@ def acp_chat(role, messages):
                     exc.cli_pid = entry.client.proc.pid
                     _ACP_POOL.discard(pool_key, entry)
                     raise
-                except ProviderError as exc:
-                    had_perm = entry.client.permission_requested
+                except ProviderError:
+                    # 即使没有审批或进度回包，工具也可能已执行。丢弃失效会话，绝不重发。
                     _ACP_POOL.discard(pool_key, entry)
-                    # 仅在复用的闲置进程尚未触发审批便提前断开时，自动用全新原生会话无感重试一次
-                    msg_s = str(exc)
-                    if (reused and attempt == 0 and not had_perm
-                            and not (cancel_check and cancel_check())
-                            and ('提前退出' in msg_s or '会话已断开' in msg_s)):
-                        continue
                     raise
 
     # 无会话标识或测试桩模式：单回合干净启停
@@ -1264,7 +1359,7 @@ def opencode_serve_chat(role, messages):
 
     st, _, _ = _oc_serve_http(
         address, 'POST', f'/api/session/{oc_sid}/prompt', headers,
-        body={'text': prompt_text}, timeout=180.0,
+        body={'text': prompt_text}, timeout=600.0,
     )
     if st not in (200, 201, 202, 204):
         if st in (401, 403):

@@ -9,6 +9,10 @@
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Version -notmatch '^(?<number>\d+\.\d+\.\d+(?:\.\d+)?)(?:-[A-Za-z0-9][A-Za-z0-9.-]*)?$') {
+    throw '版本号格式无效。'
+}
+$numericVersion = $Matches.number
 $project = $PSScriptRoot
 $wpfDir = Join-Path $project 'windows_native'
 $embeddedDir = Join-Path $wpfDir 'EmbeddedEngine'
@@ -47,14 +51,14 @@ function Resolve-PythonExe {
         throw "未找到可用的 Python 3（请先安装 Python 3.10+ 并勾选 Add to PATH，或通过 -PythonExe 指定绝对路径）。"
     }
     foreach ($py in $candidates) {
-        & $py -c "import PyInstaller, cryptography" 2>$null
+        & $py -c "import PyInstaller, cryptography, iroh" 2>$null
         if ($LASTEXITCODE -eq 0) { return $py }
     }
     $chosen = $candidates[0]
-    Write-Host "Using Python: $chosen (installing PyInstaller & cryptography)..."
-    & $chosen -m pip install --upgrade pyinstaller cryptography
+    Write-Host "Using Python: $chosen (installing PyInstaller, cryptography and iroh)..."
+    & $chosen -m pip install --upgrade pyinstaller cryptography iroh
     if ($LASTEXITCODE -ne 0) {
-        throw "自动安装 PyInstaller / cryptography 失败，请手动执行：$chosen -m pip install pyinstaller cryptography"
+        throw "自动安装 PyInstaller / cryptography / iroh 失败，请手动执行：$chosen -m pip install pyinstaller cryptography iroh"
     }
     return $chosen
 }
@@ -95,6 +99,7 @@ Write-Host "1/3 Building headless native Python backend (agy-engine.exe)..."
 & $pyExe -m PyInstaller --noconfirm --clean --onefile --windowed --name agy-engine `
     --distpath $embeddedDir --workpath $Build --specpath $Build `
     --icon (Join-Path $project 'assets\icon.ico') `
+    --collect-all iroh `
     --add-data "$(Join-Path $project 'roles.json');." `
     --add-data "$(Join-Path $project 'web');web" `
     (Join-Path $project 'native_engine.py')
@@ -104,7 +109,7 @@ Write-Host "2/3 Publishing .NET 8 WPF Native Client (v$Version)..."
 $pubDir = Join-Path $Build 'wpf-publish'
 & $dnExe publish (Join-Path $wpfDir 'AgyWorkbench.csproj') `
     -c Release -r win-x64 --self-contained $selfContainedFlag `
-    "-p:Version=$Version" -p:DebugType=None -p:DebugSymbols=false `
+    "-p:Version=$Version" "-p:FileVersion=$numericVersion" "-p:AssemblyVersion=$numericVersion" -p:DebugType=None -p:DebugSymbols=false `
     -p:PublishSingleFile=true -p:EnableCompressionInSingleFile=true `
     -p:IncludeNativeLibrariesForSelfExtract=true `
     -o $pubDir --nologo

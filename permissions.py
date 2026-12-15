@@ -84,6 +84,41 @@ def _now_iso():
     return datetime.now(timezone.utc).astimezone().isoformat(timespec='seconds')
 
 
+def acp_once_option(options):
+    """A grant is scoped to this request, never to the lifetime of an ACP session."""
+    if not isinstance(options, list):
+        return None
+    return next((opt['optionId'] for opt in options
+                 if isinstance(opt, dict) and opt.get('kind') == 'allow_once'
+                 and isinstance(opt.get('optionId'), str) and opt['optionId'].strip()), None)
+
+
+def acp_action(tool):
+    """Keep the full action for policy checks. A display title is not a tool identity."""
+    kind = str(tool.get('kind') or '').strip().lower()
+    raw = tool.get('rawInput')
+    if raw is None:
+        # Some ACP versions omit rawInput for simple location/listing queries.
+        title = str(tool.get('title') or '').strip()
+        if kind == 'execute' and re.fullmatch(
+                r'(?i)(?:Get-Location|Get-ChildItem(?: -Force)?)(?:;\s*(?:Get-Location|Get-ChildItem(?: -Force)?))*', title):
+            return title, False
+        return '', False
+    if isinstance(raw, str):
+        return (raw, False) if kind == 'execute' else ('', False)
+    if not isinstance(raw, dict):
+        return '', False
+    if kind in ('read', 'search', 'list'):
+        return '', bool(raw) and set(raw) <= {'path', 'TargetFile', 'AbsolutePath', 'query', 'pattern', 'offset', 'limit'}
+    if kind not in ('', 'execute'):
+        return '', False
+    keys = set(raw) & {'command', 'CommandLine'}
+    if len(keys) != 1 or set(raw) - keys - {'cwd', 'Cwd', 'timeout', 'WaitMsBeforeAsync', 'SafeToAutoRun'}:
+        return '', False
+    script = raw[next(iter(keys))]
+    return (script if isinstance(script, str) else ''), False
+
+
 def is_safe_shell_command(script, extra_prefixes=()):
     """判断 PowerShell / 命令行脚本是否属于纯只读或测试白名单命令（支持分号拼接的最多 4 条纯安全命令）。"""
     if not isinstance(script, str):

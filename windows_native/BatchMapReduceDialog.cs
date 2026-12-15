@@ -29,16 +29,18 @@ public sealed class BatchMapReduceDialog : Window
     private readonly Style _focus;
     private string _source, _view = "", _folder = "", _glob = "*", _presetId = "";
     private int _limit = 16, _generation;
-    private bool _summarize = true, _starting, _closed;
+    private bool _summarize = true, _starting, _closed, _loadingChoices;
     private string? _jobId;
     private Action<JsonObject>? _refreshProgress;
     private JsonArray? _scan;
     private Button _start = null!;
+    private Button? _retry;
     private Border? _dropZone;
     private FrameworkElement? _mark;
     private TextBox? _sourceBox;
-    private readonly StackPanel _sourceArea = new();
+    private readonly DockPanel _sourceArea = new() { Height = 200 };
     private readonly StackPanel _taskArea = new();
+    private readonly bool _compact;
 
     private static TextBlock Text(string value, double size = 14, bool bold = false, Brush? color = null) => new()
     {
@@ -134,6 +136,7 @@ public sealed class BatchMapReduceDialog : Window
         StarryDialogChrome.WrapSurface(this, "批量处理", Math.Min(626, work.Width), root);
         SizeToContent = SizeToContent.Manual;
         Height = Math.Min(546, work.Height);
+        _compact = Height < 460 || Width < 455;
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
         root.RowDefinitions.Add(new());
         root.RowDefinitions.Add(new() { Height = GridLength.Auto });
@@ -144,8 +147,8 @@ public sealed class BatchMapReduceDialog : Window
         AutomationProperties.SetName(_scroll, "批量处理内容");
         _scroll.HorizontalScrollBarVisibility = ScrollBarVisibility.Disabled;
         _page.Margin = new Thickness(2);
-        _header.Margin = new Thickness(0, 0, 0, 12);
-        _footer.Margin = new Thickness(0, 12, 0, 0);
+        _header.Margin = new Thickness(0, 0, 0, _compact ? 6 : 12);
+        _footer.Margin = new Thickness(0, _compact ? 6 : 12, 0, 0);
         _status.Visibility = Visibility.Collapsed;
         _status.Margin = new Thickness(2, 6, 2, 0);
         AutomationProperties.SetLiveSetting(_status, AutomationLiveSetting.Polite);
@@ -158,9 +161,10 @@ public sealed class BatchMapReduceDialog : Window
             Grid.SetRow(slots[i], i);
             root.Children.Add(slots[i]);
         }
-        void Insets() => root.Margin = Width < 455 ? new Thickness(12, 14, 12, 14) : new Thickness(24, 18, 24, 22);
-        Insets();
-        SizeChanged += (_, _) => { Insets(); FitDropZone(); };
+        root.Margin = _compact ? new Thickness(12, 12, 12, 12) : new Thickness(24, 18, 24, 22);
+        _scroll.ScrollChanged += (_, e) => { if (e.OriginalSource == _scroll && e.ViewportHeightChange != 0) FitSource(); };
+        _sourceArea.Loaded += (_, _) => FitSource();
+        _taskArea.SizeChanged += (_, _) => FitSource();
         _header.MouseLeftButtonDown += (_, e) => { if (e.LeftButton == MouseButtonState.Pressed) DragMove(); };
         AllowDrop = true;
         PreviewDragOver += (_, e) =>
@@ -186,11 +190,11 @@ public sealed class BatchMapReduceDialog : Window
             e.Handled = true;
             if (!_starting) Back();
         };
-        Setup();
+        if (initialTab != "history") Setup();
         Loaded += async (_, _) =>
         {
-            await LoadChoicesAsync();
-            if (!_closed && initialTab == "history") await HistoryAsync();
+            if (initialTab == "history") await HistoryAsync();
+            else await LoadChoicesAsync();
         };
     }
 
@@ -216,6 +220,7 @@ public sealed class BatchMapReduceDialog : Window
         _poll.Stop();
         _jobId = null;
         _refreshProgress = null;
+        _retry = null;
         _dropZone = null;
         _mark = null;
         _sourceBox = null;
@@ -224,6 +229,8 @@ public sealed class BatchMapReduceDialog : Window
         _header.Children.Clear();
         _page.Children.Clear();
         _footer.Children.Clear();
+        _page.IsEnabled = _footer.IsEnabled = true;
+        AllowDrop = view == "setup";
         Status();
         _scroll.ScrollToTop();
         var close = Act("关闭", Close);
@@ -301,7 +308,7 @@ public sealed class BatchMapReduceDialog : Window
             tabs.Children.Add(cell);
             markers.Add((key, tab, line));
         }
-        tabs.Margin = new Thickness(-5, 0, 0, 14);
+        tabs.Margin = new Thickness(-5, 0, 0, _compact ? 4 : 14);
         _page.Children.Add(tabs);
         _page.Children.Add(_sourceArea);
         _page.Children.Add(_taskArea);
@@ -310,7 +317,14 @@ public sealed class BatchMapReduceDialog : Window
         var settings = Act("更多设置", Settings, icon: "sliders");
         settings.Margin = new Thickness(-6, 0, 0, 0);
         var summary = Check("生成汇总报告", _summarize);
-        summary.Margin = new Thickness(0, 0, 18, 0);
+        summary.Margin = new Thickness(0, 0, _compact ? 8 : 18, 0);
+        if (Width < 380)
+        {
+            settings.Content = "设置";
+            settings.ToolTip = "更多设置";
+            summary.Content = "汇总";
+            summary.ToolTip = "生成汇总报告";
+        }
         summary.Click += (_, _) => _summarize = summary.IsChecked == true;
         var right = new WrapPanel { HorizontalAlignment = HorizontalAlignment.Right };
         right.Children.Add(summary);
@@ -318,6 +332,7 @@ public sealed class BatchMapReduceDialog : Window
         _footer.Children.Add(Pair(settings, right, fixedLeft: true));
         Select(_source);
         ShowTask();
+        if (IsLoaded && _presetId == "") _ = LoadChoicesAsync();
     }
 
     private static readonly (string Name, string Hint) Custom = ("自定义", "填写你想要的处理方式");
@@ -337,29 +352,38 @@ public sealed class BatchMapReduceDialog : Window
         return (preset?["map_prompt"]?.ToString() ?? "", preset?["reduce_prompt"]?.ToString() ?? "");
     }
 
+    private void AcceptChoices(JsonObject meta)
+    {
+        if (_presetId.Length != 0 || meta["presets"] is not JsonArray choices) return;
+        _presets.AddRange(choices.OfType<JsonObject>());
+        _presetId = _presets.FirstOrDefault()?["id"]?.ToString() ?? "custom";
+    }
+
     private async Task LoadChoicesAsync()
     {
+        if (_loadingChoices) return;
+        _loadingChoices = true;
         try
         {
             var meta = await _engine.GetAsync("/api/turbo/batch");
             if (_closed) return;
-            _presets.Clear();
-            _presets.AddRange(meta["presets"]!.AsArray().OfType<JsonObject>());
-            if (_presetId == "") _presetId = _presets.FirstOrDefault()?["id"]?.ToString() ?? "custom";
+            AcceptChoices(meta);
+            if (_presetId.Length == 0) throw new InvalidOperationException();
             if (_view == "setup") ShowTask();
         }
         catch (Exception)
         {
-            if (_closed) return;
+            if (_closed || _presetId.Length != 0) return;
             _presetId = "custom";
             if (_view == "setup") { ShowTask(); Status("模板加载失败。可以先编辑要求，或重新打开窗口。", true); }
         }
+        finally { _loadingChoices = false; }
     }
 
     private void ShowTask()
     {
         _taskArea.Children.Clear();
-        _taskArea.Margin = new Thickness(0, 16, 0, 0);
+        _taskArea.Margin = new Thickness(0, _compact ? 4 : 16, 0, 0);
         if (_presetId == "") { _taskArea.Children.Add(Text("正在读取处理方式…", 13, color: UiTheme.InkSecondary)); UpdateStart(); return; }
         var edit = Act("编辑要求", () => Edit(_presetId), icon: "edit");
         edit.Margin = new Thickness(0, 0, -6, 0);
@@ -473,6 +497,7 @@ public sealed class BatchMapReduceDialog : Window
         }
         Footer("保存", async () =>
         {
+            if (limit.SelectedIndex < 0) { Status("请选择同时处理的数量。", true); limit.Focus(); return; }
             var path = folder.Text.Trim().Trim('"');
             string pattern = string.IsNullOrWhiteSpace(glob.Text) ? "*" : glob.Text.Trim();
             if (path.Length > 0 && (path != _folder || pattern != _glob))
@@ -486,12 +511,27 @@ public sealed class BatchMapReduceDialog : Window
         });
     }
 
-    private int Count => _source == "files" ? _scan?.Count ?? _files.Count
-        : _lines[_source].Split('\n').Count(s => !string.IsNullOrWhiteSpace(s));
-
-    private void UpdateStart()
+    // Match the engine's splitlines() without allocating one string per line on every edit.
+    private static IEnumerable<Range> SourceRows(string text)
     {
-        int n = Count;
+        int start = -1;
+        for (int i = 0; i < text.Length; i++)
+        {
+            if (text[i] is '\r' or '\n' or '\v' or '\f' or '\u001c' or '\u001d' or '\u001e' or '\u0085' or '\u2028' or '\u2029')
+            {
+                if (start >= 0) yield return start..i;
+                start = -1;
+            }
+            else if (start < 0 && !char.IsWhiteSpace(text[i])) start = i;
+        }
+        if (start >= 0) yield return start..text.Length;
+    }
+
+    private int Count => _source == "files" ? _scan?.Count ?? _files.Count : SourceRows(_lines[_source]).Count();
+
+    private void UpdateStart(int? count = null)
+    {
+        int n = count ?? Count;
         _start.IsEnabled = !_starting && n is > 0 and <= 100 && _presetId != "";
         _start.Content = n is > 0 and <= 100 ? $"开始处理 ({n})" : "开始处理";
         AutomationProperties.SetName(_start, _start.Content.ToString());
@@ -516,8 +556,11 @@ public sealed class BatchMapReduceDialog : Window
             var count = Text("", 13, color: UiTheme.InkSecondary);
             var hint = Pair(Text(label, 14, true), count);
             hint.Margin = new Thickness(0, 0, 0, 10);
+            DockPanel.SetDock(hint, Dock.Top);
             _sourceArea.Children.Add(hint);
             var box = _sourceBox = Field(label, _lines[key], 169);
+            box.MinHeight = 48;
+            box.VerticalAlignment = VerticalAlignment.Stretch;
             void Changed()
             {
                 _lines[key] = box.Text;
@@ -525,13 +568,14 @@ public sealed class BatchMapReduceDialog : Window
                 count.Text = $"{n} / 100";
                 count.Foreground = n > 100 ? UiTheme.DangerText : UiTheme.InkSecondary;
                 Status(n > 100 ? "每批最多 100 项，请分批处理。" : "", n > 100);
-                UpdateStart();
+                UpdateStart(n);
             }
             box.TextChanged += (_, _) => Changed();
             Changed();
             _sourceArea.Children.Add(box);
         }
         if (_sourceArea.IsLoaded) UiMotion.SlideFadeIn(_sourceArea, fromY: 3, durationMs: 130);
+        FitSource();
         UpdateStart();
     }
 
@@ -559,7 +603,7 @@ public sealed class BatchMapReduceDialog : Window
         _mark = FolderMark();
         stack.Children.Add(_mark);
         var title = Text("拖入文件或文件夹", 16, true);
-        title.Margin = new Thickness(0, 8, 0, 16);
+        title.Margin = _compact ? new Thickness(0, 2, 0, 8) : new Thickness(0, 8, 0, 16);
         title.HorizontalAlignment = HorizontalAlignment.Center;
         stack.Children.Add(title);
         var pick = Act("选择文件", PickFiles, primary: true);
@@ -576,23 +620,24 @@ public sealed class BatchMapReduceDialog : Window
         });
         surface.Children.Add(stack);
         _dropZone = new Border { CornerRadius = new CornerRadius(14), BorderThickness = new Thickness(2),
-            BorderBrush = Brushes.Transparent, Height = 200, Child = surface };
+            BorderBrush = Brushes.Transparent, Child = surface };
         _sourceArea.Children.Add(_dropZone);
-        FitDropZone();
     }
 
-    private void FitDropZone()
+    private void FitSource()
     {
-        if (_dropZone == null || _mark == null) return;
-        double room = Height - (Width < 455 ? 270 : 235);
-        _dropZone.Height = Math.Clamp(room, 96, 200);
-        _mark.Visibility = room < 164 ? Visibility.Collapsed : Visibility.Visible;
+        if (_view != "setup" || _scroll.ViewportHeight <= 0 || _page.Children.Count == 0) return;
+        // Keep both the inputs and the selected action visible before submission.
+        double room = _scroll.ViewportHeight - _page.Margin.Top - _page.Margin.Bottom
+            - _page.Children[0].DesiredSize.Height - _taskArea.DesiredSize.Height;
+        _sourceArea.Height = Math.Clamp(Math.Floor(room), _dropZone != null ? 92 : 82, 200);
+        if (_mark != null) _mark.Visibility = room < 164 ? Visibility.Collapsed : Visibility.Visible;
     }
 
     private void SelectedFiles()
     {
         bool folder = _folder != "";
-        var panel = new DockPanel { Height = 200, LastChildFill = true };
+        var panel = new DockPanel { LastChildFill = true };
         var more = folder ? Act("筛选", Settings) : Act("添加文件", PickFiles);
         var clear = Act("清空", () => { _folder = ""; _files.Clear(); _scan = null; Status(); Source(); });
         string name = folder ? $"{Path.GetFileName(_folder.TrimEnd('\\'))} · {Count} 个文件" : $"已选 {Count} 个文件";
@@ -685,7 +730,14 @@ public sealed class BatchMapReduceDialog : Window
             if (gen == _generation) Status("检查路径后重试。" + ex.Message, true);
             return false;
         }
-        finally { _page.IsEnabled = _footer.IsEnabled = AllowDrop = true; }
+        finally
+        {
+            if (gen == _generation)
+            {
+                _page.IsEnabled = _footer.IsEnabled = true;
+                AllowDrop = _view == "setup";
+            }
+        }
     }
 
     private JsonObject Payload()
@@ -719,13 +771,14 @@ public sealed class BatchMapReduceDialog : Window
         if (string.IsNullOrWhiteSpace(Prompts(_presetId).Map)) { Edit(_presetId); return; }
         if (_source == "urls")
         {
-            foreach (var line in _lines["urls"].Split('\n'))
+            string urls = _lines["urls"];
+            foreach (var row in SourceRows(urls))
             {
-                if (string.IsNullOrWhiteSpace(line)) continue;
-                if (Uri.TryCreate(line.Trim(), UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http") continue;
+                string line = urls[row].TrimEnd();
+                if (Uri.TryCreate(line, UriKind.Absolute, out var uri) && uri.Scheme is "https" or "http") continue;
                 Status("检查网址。每行填一个以 https:// 或 http:// 开头的链接。", true);
                 _sourceBox?.Focus();
-                _sourceBox?.Select(_lines["urls"].IndexOf(line, StringComparison.Ordinal), line.TrimEnd().Length);
+                _sourceBox?.Select(row.Start.Value, line.Length);
                 return;
             }
         }
@@ -742,7 +795,12 @@ public sealed class BatchMapReduceDialog : Window
         }
         catch (Exception ex)
         {
-            if (!_closed) Status(ex.Message.Contains("API Key") ? "先在「成员与模型配置」中填写模型的 API Key，再重新开始。" : "提交失败，请检查内容后重试。" + ex.Message, true);
+            if (!_closed) Status(ex.Message switch
+            {
+                var message when message.Contains("API Key") => "请在设置的「订阅与模型」中为总管选择工具，或添加平台密钥。",
+                var message when message.Contains("任务内容超出长度限制") => "内容太长，请缩短单项文字或分批处理。",
+                _ => "提交失败，请检查内容后重试。" + ex.Message,
+            }, true);
         }
         finally
         {
@@ -765,6 +823,7 @@ public sealed class BatchMapReduceDialog : Window
         {
             var data = await _engine.GetAsync("/api/turbo/batch");
             if (gen != _generation) return;
+            AcceptChoices(data);
             Status();
             var rows = data["batches"]!.AsArray();
             if (rows.Count == 0)
@@ -785,10 +844,16 @@ public sealed class BatchMapReduceDialog : Window
             foreach (var h in rows.OfType<JsonObject>())
             {
                 string name = h["name"]!.ToString(), id = h["id"]!.ToString(), state = h["status"]!.ToString();
-                var text = new StackPanel();
-                text.Children.Add(Text(name, 14, true));
+                var text = new StackPanel { Margin = new Thickness(0, 0, 12, 0) };
+                var title = Text(name, 14, true);
+                title.TextTrimming = TextTrimming.CharacterEllipsis;
+                title.MaxHeight = title.LineHeight * 2;
+                title.ToolTip = name;
+                text.Children.Add(title);
                 string time = DateTimeOffset.TryParse(h["created_at"]?.ToString(), out var dt) ? dt.ToLocalTime().ToString("MM-dd HH:mm") : "";
-                text.Children.Add(Text($"{time}    {Phase(state)}    {h["succeeded"]}/{h["total"]} 项成功", 13, color: UiTheme.InkSecondary));
+                int stopped = h["cancelled"]?.GetValue<int>() ?? 0;
+                string stateLabel = stopped > 0 ? $"已停止 {stopped} 项" : Phase(state);
+                text.Children.Add(Text($"{time}    {stateLabel}    {h["succeeded"]}/{h["total"]} 项成功", 13, color: UiTheme.InkSecondary));
                 var open = Act("查看", async () =>
                 {
                     var current = Page("detail", "任务详情");
@@ -825,22 +890,36 @@ public sealed class BatchMapReduceDialog : Window
         }
     }
 
-    private async Task ReadJobAsync(int gen)
+    private async Task ReadJobAsync(int gen, bool afterStop = false)
     {
-        _poll.Stop();
         if (_jobId == null || gen != _generation) return;
+        _poll.Stop();
+        if (_retry != null) _retry.IsEnabled = false;
         try
         {
             var job = await _engine.GetAsync("/api/turbo/batch?id=" + Uri.EscapeDataString(_jobId));
-            if (gen == _generation) { Status(); Result(job); }
+            if (gen != _generation) return;
+            if (_retry != null) { _footer.Children.Remove(_retry); _retry = null; }
+            Status();
+            Result(job);
         }
         catch (Exception ex)
         {
             if (gen != _generation) return;
-            _refreshProgress = null;
-            Status("读取进度失败，请重试。" + ex.Message, true);
-            _footer.Children.Clear();
-            Footer("重试", async () => await ReadJobAsync(gen));
+            if (afterStop)
+            {
+                _footer.Children.Clear();
+                _retry = null;
+                _refreshProgress = null;
+                Status("停止请求已收到。读取结果失败，请重试。", true);
+            }
+            else Status("读取进度失败，请重试。" + ex.Message, true);
+            // Losing the progress request does not mean the previous job stopped.
+            if (_retry != null) { _retry.IsEnabled = true; return; }
+            bool active = _refreshProgress != null;
+            _retry = Act("重试", async () => await ReadJobAsync(_generation, afterStop), primary: !active, quiet: false);
+            _retry.HorizontalAlignment = active ? HorizontalAlignment.Left : HorizontalAlignment.Right;
+            _footer.Children.Add(_retry);
         }
     }
 
@@ -849,16 +928,17 @@ public sealed class BatchMapReduceDialog : Window
         int gen = ++_generation;
         _poll.Stop();
         _footer.IsEnabled = false;
+        Status("正在停止…");
         try
         {
             await _engine.PostAsync("/api/turbo/batch", new JsonObject { ["action"] = "cancel", ["id"] = _jobId });
-            if (gen == _generation) await ReadJobAsync(gen);
+            if (gen == _generation) await ReadJobAsync(gen, afterStop: true);
         }
         catch (Exception ex)
         {
-            if (gen == _generation) { Status("停止失败，请重试。" + ex.Message, true); _poll.Start(); }
+            if (gen == _generation) { Status("停止未确认，正在重新读取进度。" + ex.Message, true); _poll.Start(); }
         }
-        finally { _footer.IsEnabled = true; }
+        finally { if (gen == _generation) _footer.IsEnabled = true; }
     }
 
     private void Result(JsonObject job)
@@ -885,7 +965,7 @@ public sealed class BatchMapReduceDialog : Window
         _page.Children.Add(progress);
         var stats = Text("", 13, color: UiTheme.InkSecondary);
         _page.Children.Add(stats);
-        var detail = Text($"{job["model"]}    同时处理 {job["concurrency"]} 项", 13, color: UiTheme.InkSecondary);
+        var detail = Text($"{job["model"]}    最多同时处理 {job["concurrency"]} 项", 13, color: UiTheme.InkSecondary);
         detail.Margin = new Thickness(0, 4, 0, 14);
         _page.Children.Add(detail);
         if (job["error"]?.ToString() is { Length: > 0 } error) _page.Children.Add(Text(error, 13, color: UiTheme.DangerText));
@@ -920,11 +1000,15 @@ public sealed class BatchMapReduceDialog : Window
         var rows = new Dictionary<int, (StackPanel Row, TextBlock Label, string State)>();
         void Refresh(JsonObject current)
         {
-            phase.Text = Phase(current["status"]!.ToString());
-            progress.Value = current["completed"]!.GetValue<int>();
+            int stopped = current["cancelled"]?.GetValue<int>() ?? 0;
+            bool stoppedSummary = current["status"]!.ToString() == "cancelled" && stopped == 0 &&
+                current["reduce_enabled"]?.GetValue<bool>() == true && current["succeeded"]?.GetValue<int>() > 0;
+            phase.Text = stoppedSummary ? "已停止汇总" : Phase(current["status"]!.ToString());
+            progress.Value = Math.Max(0, current["completed"]!.GetValue<int>() - stopped);
             tally.Text = $"{progress.Value} / {total}";
             double elapsed = current["wall_seconds"]?.GetValue<double>() ?? 0;
-            stats.Text = $"成功 {current["succeeded"]} 项    失败 {current["failed"]} 项    {elapsed:0.0} 秒";
+            string stoppedText = stopped > 0 ? $"    已停止 {stopped} 项" : "";
+            stats.Text = $"成功 {current["succeeded"]} 项    失败 {current["failed"]} 项{stoppedText}    {elapsed:0.0} 秒";
             foreach (var item in current["items"]!.AsArray().OfType<JsonObject>())
             {
                 int index = item["index"]!.GetValue<int>();
@@ -934,6 +1018,9 @@ public sealed class BatchMapReduceDialog : Window
                     row = (new StackPanel { Margin = new Thickness(0, 14, 0, 4) }, Text("", 13, color: UiTheme.InkSecondary), "");
                     var name = Text($"{index}.  {item["title"]}", 14, true);
                     name.Margin = new Thickness(0, 0, 12, 0);
+                    name.MaxHeight = name.LineHeight * 2;
+                    name.TextTrimming = TextTrimming.CharacterEllipsis;
+                    name.ToolTip = item["title"]?.ToString();
                     row.Row.Children.Add(Pair(name, row.Label));
                     _page.Children.Add(row.Row);
                 }
@@ -941,9 +1028,10 @@ public sealed class BatchMapReduceDialog : Window
                 row.State = step;
                 rows[index] = row;
                 double seconds = item["duration_s"]?.GetValue<double>() ?? 0;
-                row.Label.Text = Phase(step) + (seconds > 0 ? $"  {seconds:0.0} 秒" : "");
+                string display = state == "interrupted" && step is "queued" or "running" ? "已中断" : Phase(step);
+                row.Label.Text = display + (seconds > 0 ? $"  {seconds:0.0} 秒" : "");
                 if (item["output"]?.ToString() is { Length: > 0 } output) row.Row.Children.Add(Output(output));
-                if (item["error"]?.ToString() is { Length: > 0 } err) row.Row.Children.Add(Text(err, 13, color: UiTheme.DangerText));
+                if (step != "cancelled" && item["error"]?.ToString() is { Length: > 0 } err) row.Row.Children.Add(Text(err, 13, color: UiTheme.DangerText));
             }
         }
         Refresh(job);

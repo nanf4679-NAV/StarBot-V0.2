@@ -5,6 +5,7 @@
 """
 
 import base64
+import codecs
 import io
 import json
 from pathlib import Path
@@ -133,12 +134,33 @@ def detect_image_meta(data: bytes) -> tuple[str, int, int] | None:
 
 
 def _decode_text_bytes(data: bytes) -> str:
-    for enc in ('utf-8-sig', 'utf-8', 'gb18030', 'utf-16'):
+    # Decode only the prefix needed for the model. A boundary may fall in a
+    # multibyte character, so only finalize the decoder for a complete file.
+    sample = data[:4 * (MAX_DOC_CHARS + 2) + 4]
+    final = len(sample) == len(data)
+    for enc in ('utf-8-sig', 'gb18030', 'utf-16'):
         try:
-            return data.decode(enc)
-        except UnicodeDecodeError:
+            return codecs.getincrementaldecoder(enc)().decode(sample, final=final)
+        except UnicodeError:
             continue
-    return data.decode('utf-8', errors='replace')
+    return sample.decode('utf-8', errors='replace')
+
+
+def _join_preview(parts, separator=''):
+    """Keep a single extra character so callers can report truncation."""
+    out = io.StringIO()
+    remaining = MAX_DOC_CHARS + 1
+    for index, part in enumerate(parts):
+        if index:
+            out.write(separator[:remaining])
+            remaining -= len(separator)
+            if remaining <= 0:
+                break
+        out.write(part[:remaining])
+        remaining -= len(part)
+        if remaining <= 0:
+            break
+    return out.getvalue()
 
 
 def _read_zip_member_limited(zf: zipfile.ZipFile, name: str, budget: list[int], max_member: int = MAX_ZIP_MEMBER_BYTES) -> bytes:
@@ -166,13 +188,26 @@ def _extract_docx(data: bytes) -> str:
             return ''
         root = ET.fromstring(_read_zip_member_limited(zf, 'word/document.xml', budget))
     ns = '{http://schemas.openxmlformats.org/wordprocessingml/2006/main}'
-    lines = []
-    for para in root.iter(f'{ns}p'):
-        parts = [node.text for node in para.iter(f'{ns}t') if node.text]
-        text = ''.join(parts).strip()
-        if text:
-            lines.append(text)
-    return '\n'.join(lines)
+    lines = (_join_preview(node.text for node in para.iter(f'{ns}t') if node.text).strip()
+             for para in root.iter(f'{ns}p'))
+    return _join_preview(filter(None, lines), '\n')
+
+
+def _sheet_cells(row, shared):
+    for cell in row:
+        if not (cell.tag.endswith('}c') or cell.tag == 'c'):
+            continue
+        ctype = cell.attrib.get('t', '')
+        if ctype == 'inlineStr':
+            yield _join_preview(t.text or '' for t in cell.iter()
+                                if t.tag.endswith('}t') or t.tag == 't').strip()
+            continue
+        value = next((c.text for c in cell if c.tag.endswith('}v') or c.tag == 'v'), '') or ''
+        if ctype == 's' and value.isdecimal():
+            idx = int(value)
+            if idx < len(shared):
+                value = shared[idx]
+        yield value.strip()
 
 
 def _extract_xlsx(data: bytes) -> str:
@@ -185,40 +220,32 @@ def _extract_xlsx(data: bytes) -> str:
             for si in sroot.iter():
                 if si.tag.endswith('}si') or si.tag == 'si':
                     txt = ''.join(t.text or '' for t in si.iter() if t.tag.endswith('}t') or t.tag == 't')
-                    shared.append(txt)
-        sheets = sorted(n for n in names if re.fullmatch(r'xl/worksheets/sheet\d+\.xml', n))
-        out = []
+                    shared.append(txt.strip())
+        sheets = sorted((n for n in names if re.fullmatch(r'xl/worksheets/sheet\d+\.xml', n)),
+                        key=lambda n: int(re.search(r'\d+', n)[0]))
+        out = io.StringIO()
         for idx, sheet in enumerate(sheets[:6], 1):
             root = ET.fromstring(_read_zip_member_limited(zf, sheet, budget))
-            rows_out = []
+            count = 0
             for row in root.iter():
                 if not (row.tag.endswith('}row') or row.tag == 'row'):
                     continue
-                vals = []
-                for cell in row:
-                    if not (cell.tag.endswith('}c') or cell.tag == 'c'):
-                        continue
-                    ctype = cell.attrib.get('t', '')
-                    val = ''
-                    if ctype == 'inlineStr':
-                        val = ''.join(t.text or '' for t in cell.iter() if t.tag.endswith('}t') or t.tag == 't')
-                    else:
-                        vnode = next((c for c in cell if c.tag.endswith('}v') or c.tag == 'v'), None)
-                        if vnode is not None and vnode.text is not None:
-                            if ctype == 's' and vnode.text.isdigit():
-                                s_idx = int(vnode.text)
-                                val = shared[s_idx] if 0 <= s_idx < len(shared) else vnode.text
-                            else:
-                                val = vnode.text
-                    vals.append(val.strip())
-                if any(vals):
-                    rows_out.append(' | '.join(vals))
-                if len(rows_out) >= 180:
-                    rows_out.append('…（后续行已省略）')
+                # The same shared string can occur thousands of times on one row.
+                line = _join_preview(_sheet_cells(row, shared), ' | ')
+                if not line.replace(' | ', ''):
+                    continue
+                if count >= 180:
+                    out.write('\n…（后续行已省略）')
                     break
-            if rows_out:
-                out.append(f'[工作表 {idx}]\n' + '\n'.join(rows_out))
-        return '\n\n'.join(out)
+                if count == 0:
+                    if out.tell():
+                        out.write('\n\n')
+                    out.write(f'[工作表 {idx}]')
+                out.write('\n' + line)
+                count += 1
+                if out.tell() > MAX_DOC_CHARS:
+                    return out.getvalue()[:MAX_DOC_CHARS + 1]
+        return out.getvalue()[:MAX_DOC_CHARS + 1]
 
 
 def _extract_pptx(data: bytes) -> str:
@@ -231,10 +258,13 @@ def _extract_pptx(data: bytes) -> str:
         out = []
         for idx, slide in enumerate(slides[:40], 1):
             root = ET.fromstring(_read_zip_member_limited(zf, slide, budget))
-            texts = [node.text.strip() for node in root.iter() if (node.tag.endswith('}t') or node.tag == 't') and node.text and node.text.strip()]
+            texts = _join_preview((node.text.strip() for node in root.iter()
+                                   if (node.tag.endswith('}t') or node.tag == 't') and node.text and node.text.strip()), '\n')
             if texts:
-                out.append(f'[第 {idx} 页]\n' + '\n'.join(texts))
-        return '\n\n'.join(out)
+                out.append(f'[第 {idx} 页]\n' + texts)
+                if sum(map(len, out)) > MAX_DOC_CHARS:
+                    break
+        return _join_preview(out, '\n\n')
 
 
 def _unescape_pdf_literal(raw: bytes) -> str:
@@ -269,8 +299,13 @@ def _unescape_pdf_literal(raw: bytes) -> str:
 
 def _extract_pdf_text_stdlib(data: bytes) -> str:
     """纯标准库轻量提取 PDF 文本流（支持常见未加密 FlateDecode 与明文文本）。"""
-    chunks = []
+    out = io.StringIO()
     stream_re = re.compile(rb'stream\r?\n(.*?)\r?\nendstream', re.DOTALL)
+    # Keep Tj/TJ in source order. Brackets inside a literal belong to the text,
+    # and unrelated graphics arrays (e.g. dash patterns) end at their own ']'.
+    token = re.compile(
+        rb'\((?P<text>[^()\\]*(?:\\.[^()\\]*)*)\)(?P<tj>\s*Tj)?'
+        rb'|(?P<open>\[)|\](?P<array_tj>\s*TJ)?', re.DOTALL)
     for match in stream_re.finditer(data):
         raw_stream = match.group(1)
         payload = raw_stream
@@ -282,47 +317,59 @@ def _extract_pdf_text_stdlib(data: bytes) -> str:
                 payload = raw_stream
         if b'Tj' not in payload and b'TJ' not in payload:
             continue
-        for lit in re.findall(rb'\(([^()\\]*(?:\\.[^()\\]*)*)\)\s*Tj', payload):
-            s = _unescape_pdf_literal(lit).strip()
-            if s:
-                chunks.append(s)
-        for arr in re.findall(rb'\[(.*?)\]\s*TJ', payload, re.DOTALL):
-            parts = [_unescape_pdf_literal(p) for p in re.findall(rb'\(([^()\\]*(?:\\.[^()\\]*)*)\)', arr)]
-            joined = ''.join(parts).strip()
-            if joined:
-                chunks.append(joined)
-        if sum(len(c) for c in chunks) >= MAX_DOC_CHARS:
+        parts = None
+        for op in token.finditer(payload):
+            if op['open']:
+                parts = io.StringIO()
+                continue
+            if op['tj']:
+                text = _unescape_pdf_literal(op['text'])
+            elif op.start('text') != -1:
+                if parts is not None and parts.tell() <= MAX_DOC_CHARS:
+                    parts.write(_unescape_pdf_literal(op['text'])[:MAX_DOC_CHARS + 1 - parts.tell()])
+                continue
+            else:
+                text = parts.getvalue() if op['array_tj'] and parts is not None else ''
+                parts = None
+            text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]+', '', text).strip()
+            if text:
+                if out.tell():
+                    out.write('\n')
+                out.write(text[:MAX_DOC_CHARS + 1])
+                if out.tell() > MAX_DOC_CHARS:
+                    break
+        if out.tell() > MAX_DOC_CHARS:
             break
-    text = '\n'.join(chunks)
-    # 过滤掉纯乱码控制字符
-    text = re.sub(r'[\x00-\x08\x0b\x0c\x0e-\x1f]+', '', text).strip()
-    return text
+    return out.getvalue()[:MAX_DOC_CHARS + 1]
 
 
 def extract_document_text(name: str, data: bytes) -> tuple[str, str]:
     """提取文档可读文本，返回 (text, friendly_note)。"""
     ext = Path(name).suffix.lower()
+    note = ''
     try:
         if ext == '.docx':
             text = _extract_docx(data)
-            return text[:MAX_DOC_CHARS], '' if text else '未从该 Word 文档中读取到文字内容。'
-        if ext == '.xlsx':
+            note = '' if text else '未从该 Word 文档中读取到文字内容。'
+        elif ext == '.xlsx':
             text = _extract_xlsx(data)
-            return text[:MAX_DOC_CHARS], '' if text else '未从该 Excel 表格中读取到单元格内容。'
-        if ext == '.pptx':
+            note = '' if text else '未从该 Excel 表格中读取到单元格内容。'
+        elif ext == '.pptx':
             text = _extract_pptx(data)
-            return text[:MAX_DOC_CHARS], '' if text else '未从该 PPT 中读取到文字内容。'
-        if ext == '.pdf':
+            note = '' if text else '未从该 PPT 中读取到文字内容。'
+        elif ext == '.pdf':
             text = _extract_pdf_text_stdlib(data)
             if len(text) < 20:
-                return text[:MAX_DOC_CHARS], '这份 PDF 可能是扫描图片或加密排版，建议直接截图按 Ctrl+V 贴给小伴，看得更清楚！'
-            return text[:MAX_DOC_CHARS], ''
+                note = 'PDF 可能包含扫描件或加密内容，可尝试发送截图。'
+        else:
+            text = _decode_text_bytes(data)
     except AttachmentError:
         raise
-    except (zipfile.BadZipFile, ET.ParseError, OSError, ValueError):
+    except (zipfile.BadZipFile, ET.ParseError, OSError, ValueError, RuntimeError, LookupError, zlib.error):
         return '', f'暂时无法解析 {name} 的内部结构，请确认文件未加密或损坏。'
-    text = _decode_text_bytes(data)
-    return text[:MAX_DOC_CHARS], ''
+    if len(text) > MAX_DOC_CHARS:
+        note = f'只提取了前 {MAX_DOC_CHARS} 个字符。'
+    return text[:MAX_DOC_CHARS], note
 
 
 def format_size(num: int) -> str:
@@ -349,13 +396,15 @@ class AttachmentStore:
         raw = bytes(raw)
         clean_name = sanitize_filename(name)
         ext = Path(clean_name).suffix.lower()
-        is_video = ext in VIDEO_MIME_MAP or str(mime or '').lower().startswith('video/')
+        is_video = ext in VIDEO_MIME_MAP
         limit = MAX_VIDEO_BYTES if is_video else MAX_FILE_BYTES
         if len(raw) > limit:
             raise AttachmentError(f'单个{"视频" if is_video else "文件"}不能超过 {limit // 1_000_000} MB，请压缩或裁剪后再发送。')
         img_info = detect_image_meta(raw)
         if img_info is not None:
             detected_mime, width, height = img_info
+            if len(raw) > MAX_FILE_BYTES or width <= 0 or height <= 0:
+                raise AttachmentError('图片过大或尺寸无效，请压缩或重新导出图片。')
             file_ext = MIME_TO_EXT.get(detected_mime, '.png')
             if ext not in IMAGE_MIME_MAP:
                 clean_name = sanitize_filename(f'{Path(clean_name).stem or "screenshot"}{file_ext}')
@@ -363,7 +412,7 @@ class AttachmentStore:
             final_mime = detected_mime
             extracted_text = ''
             note = ''
-        elif is_video and ext in VIDEO_MIME_MAP:
+        elif is_video:
             width, height = 0, 0
             kind = 'video'
             final_mime = VIDEO_MIME_MAP[ext]
@@ -384,9 +433,9 @@ class AttachmentStore:
             extracted_text, note = extract_document_text(clean_name, raw)
 
         att_id = 'att_' + uuid4().hex[:24]
-        blob_name = f'{att_id}{file_ext}'
+        # A JSON original must never share its path with the metadata sidecar.
+        blob_name = f'{att_id}.original.json' if file_ext == '.json' else f'{att_id}{file_ext}'
         blob_path = self.root / blob_name
-        blob_path.write_bytes(raw)
         record = {
             'id': att_id,
             'name': clean_name,
@@ -402,7 +451,25 @@ class AttachmentStore:
             'text_preview': extracted_text[:180].replace('\r', ' ').replace('\n', ' ').strip(),
             'note': note,
         }
-        self._meta_path(att_id).write_text(json.dumps(record, ensure_ascii=False), encoding='utf-8')
+        meta = self._meta_path(att_id)
+        staged = self.root / f'{att_id}.meta.tmp'
+        created = []
+        try:
+            # Publish the metadata last, so readers only see completed uploads.
+            with blob_path.open('xb') as out:
+                created.append(blob_path)
+                out.write(raw)
+            with staged.open('x', encoding='utf-8') as out:
+                created.append(staged)
+                json.dump(record, out, ensure_ascii=False)
+            staged.replace(meta)
+        except (OSError, UnicodeError) as exc:
+            for path in created:
+                try:
+                    path.unlink(missing_ok=True)
+                except OSError:
+                    pass
+            raise AttachmentError('附件保存失败，请检查剩余磁盘空间和文件权限。') from exc
         return self.public_meta(record)
 
     @staticmethod
@@ -425,41 +492,55 @@ class AttachmentStore:
         if not isinstance(att_id, str) or not ATT_ID_RE.fullmatch(att_id):
             return None
         path = self._meta_path(att_id)
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             return None
         try:
-            return json.loads(path.read_text(encoding='utf-8'))
+            record = json.loads(path.read_text(encoding='utf-8'))
         except (OSError, ValueError):
             return None
+        if not isinstance(record, dict) or record.get('id') != att_id:
+            return None
+        blob = record.get('blob')
+        if (not isinstance(blob, str) or not blob.startswith(att_id + '.') or
+                Path(blob).name != blob or blob.lower() == path.name.lower()):
+            return None
+        if (record.get('kind') not in ('image', 'document', 'text', 'video') or
+                not all(isinstance(record.get(key), str) for key in ('name', 'mime')) or
+                not all(isinstance(record.get(key, ''), str) for key in ('text', 'text_preview', 'note'))):
+            return None
+        size = record.get('size')
+        limit = MAX_VIDEO_BYTES if record['kind'] == 'video' else MAX_FILE_BYTES
+        if type(size) is not int or not 0 < size <= limit:
+            return None
+        return record
+
+    def _require_record(self, att_id: str) -> tuple[dict, Path]:
+        record = self.get_record(att_id)
+        if not record:
+            raise AttachmentError('附件记录已失效，请重新添加。')
+        blob = self.root / record['blob']
+        try:
+            if blob.is_symlink() or not blob.is_file() or blob.stat().st_size != record['size']:
+                raise AttachmentError('附件原件缺失或不完整，请重新添加。')
+            record['local_path'] = str(blob.resolve())
+        except OSError as exc:
+            raise AttachmentError('无法读取附件，请重新添加。') from exc
+        return record, blob
 
     def delete_attachment(self, att_id: str) -> bool:
         """物理删除指定附件的上传原件与元数据文件（用于删除会话后回收无引用附件）。"""
         if not isinstance(att_id, str) or not ATT_ID_RE.fullmatch(att_id):
             return False
         removed = False
-        meta_path = self._meta_path(att_id)
+        # A damaged sidecar must not select another upload for deletion.
         rec = self.get_record(att_id)
-        blob_name = str((rec or {}).get('blob') or '').strip()
-        if blob_name:
-            blob_path = (self.root / blob_name).resolve()
-            if blob_path.is_relative_to(self.root.resolve()) and blob_path.is_file():
-                try:
-                    blob_path.unlink(missing_ok=True)
-                    removed = True
-                except OSError:
-                    pass
-        else:
-            for cand in self.root.glob(f'{att_id}.*'):
-                if cand != meta_path and cand.is_file():
-                    try:
-                        cand.unlink(missing_ok=True)
-                        removed = True
-                    except OSError:
-                        pass
-        if meta_path.is_file():
+        paths = ((self.root / rec['blob'], self._meta_path(att_id))
+                 if rec else self.root.glob(f'{att_id}.*'))
+        for path in paths:
             try:
-                meta_path.unlink(missing_ok=True)
-                removed = True
+                if path.is_file() or path.is_symlink():
+                    path.unlink(missing_ok=True)
+                    removed = True
             except OSError:
                 pass
         return removed
@@ -479,21 +560,25 @@ class AttachmentStore:
                 raise AttachmentError('附件编号无效。')
             if att_id in seen:
                 continue
-            rec = self.get_record(att_id)
-            if not rec:
-                raise AttachmentError('部分附件已失效或不存在，请重新添加。')
+            rec, _ = self._require_record(att_id)
             seen.add(att_id)
             out.append(self.public_meta(rec))
         return out
 
     def load_raw(self, att_id: str) -> tuple[dict, bytes]:
-        rec = self.get_record(att_id)
-        if not rec:
-            raise AttachmentError('找不到该附件。')
-        blob = self.root / rec['blob']
-        if not blob.is_file():
-            raise AttachmentError('附件文件已被移除。')
-        return self.public_meta(rec), blob.read_bytes()
+        rec, blob = self._require_record(att_id)
+        return self.public_meta(rec), self._read_original(rec, blob)
+
+    @staticmethod
+    def _read_original(rec, blob):
+        try:
+            with blob.open('rb') as f:
+                raw = f.read(rec['size'] + 1)
+        except OSError as exc:
+            raise AttachmentError('无法读取附件，请重新添加。') from exc
+        if len(raw) != rec['size']:
+            raise AttachmentError('附件原件不完整，请重新添加。')
+        return raw
 
     def build_model_inputs(self, metas: list[dict]) -> tuple[str, list[dict]]:
         """把本轮附件整理为：(文档文本注入段, 图片载荷列表)。"""
@@ -502,25 +587,22 @@ class AttachmentStore:
         doc_blocks = []
         images = []
         for meta in metas[:MAX_ATTACHMENTS_PER_RUN]:
-            rec = self.get_record(meta.get('id', ''))
-            if not rec:
-                continue
+            rec, blob = self._require_record(meta.get('id') if isinstance(meta, dict) else None)
             if rec['kind'] == 'image':
-                blob = self.root / rec['blob']
-                if blob.is_file():
-                    raw = blob.read_bytes()
-                    images.append({
-                        'id': rec['id'],
-                        'name': rec['name'],
-                        'mime': rec['mime'],
-                        'b64': base64.b64encode(raw).decode('ascii'),
-                        'path': str(blob.resolve()),
-                    })
+                images.append({
+                    'id': rec['id'],
+                    'name': rec['name'],
+                    'mime': rec['mime'],
+                    'b64': base64.b64encode(self._read_original(rec, blob)).decode('ascii'),
+                    'path': rec['local_path'],
+                })
             else:
                 text = (rec.get('text') or '').strip()
                 note = (rec.get('note') or '').strip()
                 header = f'【附带文件：{rec["name"]}（{rec.get("size_label") or format_size(rec["size"])}）】'
                 if text:
+                    if note and rec['kind'] != 'video':
+                        header += f'（提示：{note}）'
                     doc_blocks.append(f'{header}\n{text}')
                 elif note:
                     doc_blocks.append(f'{header}\n（提示：{note}）')

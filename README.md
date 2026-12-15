@@ -14,17 +14,47 @@
 
 ![星穹小伴 Windows 主工作台](docs/screenshots/01-agent-workspace.png)
 
+## Windows 源码预览 · 接着处理没做完的事
+
+按 `Ctrl+J` 打开「任务进度」。在「需处理」里点一条任务，可以回到原来的话题。
+
+- 群聊中有成员没答完，点「只重试这位」即可补答。其他成员的回复会保留。重试前先核对任务有没有改过文件。
+- 回复还没结束时，按 `Enter` 可以把下一条放进待发队列。没收到发送回执时，点「重试」会沿用原请求编号。改字重发会创建新任务。
+- 切换工作目录或收回权限后，受影响的待发消息会暂停。点「改字」移回输入框，确认后再发。草稿和队列只保留到程序退出。
+- 切换聊天时不再自动启动命令行工具查询模型。需要换模型时，打开模型选择器。询问是否继续携带本机结果时，单次授权只对这条消息生效。
+- 实时语音通话中无法听写，请先挂断。按住说话时切换窗口，本次未发送的录音会被丢弃。
+
 ## v0.2.5.1 · 设置、搜索与群聊点名
 
-按 `Ctrl+,` 打开设置，主题、托盘和快捷键都在「通用」。想找 Codex，按 `Ctrl+F` 搜它的名字。
+按 `Ctrl+,` 打开设置。在「通用」调整主题、托盘和全局呼出键，在「对话与工具」查看「键盘快捷键」列表。想找 Codex，按 `Ctrl+F` 搜它的名字。
 
 - 「订阅与模型」分为「本机 CLI」和「API 平台」。展开 Codex、Claude Code、DeepSeek Harness 或 Antigravity，查看各自的接入选项。
-- 按 `Ctrl+K` 搜聊天记录、群聊、助手和指令。翻完旧消息，点「回到最新」继续聊。
+- 在主窗口按 `Ctrl+K` 搜聊天记录、群聊、助手和指令。翻完旧消息，点「回到最新」继续聊。
 - 点群聊输入框里的「@ 点名」，可以一次选中多位助手。切到别的对话再回来，草稿和点名都还在。
 
 ![通用设置](docs/screenshots/18-settings.png)
 
 [浅色界面](docs/screenshots/19-settings-light.png) · [本机 CLI](docs/screenshots/12-subscriptions-import.png) · [群聊点名](docs/screenshots/20-group-mentions.png) · [发布说明](docs/releases/v0.2.5.1.md)
+
+## 零账号 P2P 加密多人群聊、双模式沙箱与双向 CLI 共享
+
+无需 VPS、无需注册账号、无需第三方穿透软件：基于官方 **Iroh 1.2.0**（QUIC 自动 NAT 打洞 + 加密中继兜底 + TLS 1.3 E2EE，ALPN `starbot/p2p-chat/1`），在顶部菜单 **「工作区 → P2P 加密群聊」** 中与朋友建立端到端加密直连并安全共享本机 CLI（详见 [docs/P2P_CHAT.md](docs/P2P_CHAT.md)）：
+
+- **双因子配对码鉴权**：生成匹配码时同步签发一次性 **6 位数字 PIN**（3 分钟有效，失败触发限流），通过后由房主本机手动确认对方昵称与 16 位设备指纹并写入本地信任列表，以后重连自动放行。
+- **自动检测 Docker 与双模式远端沙箱**：
+  - **模式 A（Docker 完整沙箱）**：检测到本机 Docker 与 `starbot-sandbox:latest` 镜像时自动启用，每次远端任务启动独立 `--rm` 限量容器、仅挂载 `sandbox/jobs/<jobId>/out -> /workspace/out` 并自动分块回传新产出文件（`.pptx/.mp4/.png` 等）。
+  - **模式 B（轻量只读模式）**：未检测到 Docker 时自动降级，锁定空 `sandbox/` 目录、清空默认环境变量（仅按白名单透传 `PATH` 与必需变量）、强制只读参数且 Prompt 仅经 `stdin` 传入。
+- **HTML / SVG 动画实时预览**：群聊中的 `html` / `svg` 代码块右上角提供 **「▶ 实时预览」**，在受限 `<iframe sandbox="allow-scripts">` 窗口中直接运行动画。
+
+### Docker 沙箱镜像构建与代理 / 认证目录配置（Windows WSL2 & Linux）
+
+```powershell
+# 1. 构建极简沙箱镜像（预装 Node 22、Python 3、python-pptx、Pillow、ffmpeg 与 gemini-cli）
+docker build -f Dockerfile.sandbox -t starbot-sandbox:latest .
+```
+
+- **免重登认证目录挂载**：先在宿主机运行一次 `gemini` 完成登录（凭据位于 `~/.gemini`）。容器启动时自动将该目录以读写模式挂载至 `/home/sandbox/.gemini:rw` 以支持 OAuth Token 自动刷新；如需自定义路径，请在启动程序前设置环境变量 `GEMINI_AUTH_DIR`。代理和环境变量的区别见[配置示例](docs/sandbox.env.example)。
+- **容器内代理透传（`SANDBOX_PROXY_URL`）**：StarBot 会自动探测宿主机代理并把 `127.0.0.1 / localhost` 改写为 `host.docker.internal:<端口>`（Linux 下自动附加 `--add-host=host.docker.internal:host-gateway`）。Windows（Docker Desktop + WSL2）只需在代理客户端开启 **允许局域网连接**，或在界面 / `.env` 中配置 `SANDBOX_PROXY_URL=http://host.docker.internal:7890`。
 
 ### v0.2.5 · 批量处理与会话切换
 
@@ -117,7 +147,7 @@ cd starbot
 Windows 构建需要 x64 .NET 8 SDK 和 Python 3.11+。脚本会自动定位带依赖的 Python 与本地 `.dotnet` 目录，构建 `dist/StarBot-v0.2.5.1-win-x64-standalone.exe` 并在桌面自动创建「星穹小伴」快捷方式。
 
 ```powershell
-python -m pip install pyinstaller cryptography
+python -m pip install pyinstaller cryptography iroh
 powershell -NoProfile -ExecutionPolicy Bypass -File .\build-desktop.ps1
 ```
 
@@ -129,7 +159,7 @@ python -B .\android\build.py --build-tools "$env:AGY_BUILD_TOOLS" --android-jar 
 
 ### 可选配置
 
-使用内置本地模型时，在源码目录运行下面的命令，下载 CPU 运行时和 GGUF 模型。如需同时安装 Vulkan 和 CPU，将参数改为 `-Backend both`。当前 Vulkan 探测选择 NVIDIA 设备。使用自定义桌面数据目录时，可为脚本和桌面端设置相同的 `AGY_LOCAL_ENGINE_DIR`。
+使用内置本地模型时，在源码目录运行下面的命令，下载 CPU 运行时和 GGUF 模型。如需同时安装 Vulkan 和 CPU，将参数改为 `-Backend both`。当前 Vulkan 探测选择 NVIDIA 设备。自定义数据目录时，给脚本和桌面程序设置同一个绝对路径 `AGY_LOCAL_ENGINE_DIR`。已有 GGUF 文件可以用 `AGY_LOCAL_MODEL_FILE` 指定。安装完成后重启桌面程序，把助手切到内置模型。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Backend cpu
@@ -137,7 +167,14 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Bac
 
 希望电脑关机后继续聊天，需要先配置[自托管接力服务](relay_server.py)、HTTPS、模型凭据和设备配对。需要电脑文件的任务等待电脑重新上线。
 
-运行测试可用 `python -B -m unittest discover -s tests`。
+运行测试可用 `python -B -m unittest discover -s tests`。部分集成测试需要浏览器、屏幕或 Docker 环境。
+
+Windows 还可以在独立桌面运行两组离线检查。它们使用临时数据，需要 `pywin32`。第一组通过模拟引擎验证交互，需要 .NET 8 桌面 SDK 和本地 WebView2 构建依赖。第二组启动指定的独立版两次，核对历史恢复、附件原文和窗口切换。
+
+```powershell
+python -B qa/desktop_offline.py
+python -B qa/native_desktop_smoke.py dist/StarBot-v0.2.5.1-win-x64-standalone.exe
+```
 
 本版快照受文件大小限制，回滚可能覆盖后续编辑。请为重要文件另存备份。批处理和知识库导入建议先用纯文本试用。
 
@@ -149,7 +186,7 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\Setup-Local-Model.ps1 -Bac
 - **批量处理** 支持文件、文件夹、网页链接和逐行清单。每批最多 100 项，默认同时处理 16 项，可选 4、8、16、24 或 32 项。完成后可生成汇总报告，并导出 CSV、Markdown 或 JSON。
 - **底层全链路零阻塞提速**：单轮多个只读/搜索/RAG 工具自动 `ThreadPoolExecutor` 真并行 + 会话/批次共享零毫秒缓存；外部 Stdio MCP 升级为**常驻温热进程池**（后续调用从 `3500ms → 15ms`）；全局任务并发槽扩至 8 路。
 - **智能极速分流（Auto-Router）**：底部栏一键开启「⚡ 分流」，轻量问答/翻译自动秒切 `dsv4.1` 直出，复杂工程/重构保留旗舰大脑，每条极速回复附带 **「🧠 用旗舰重答」** 一键升档。
-- **`Ctrl+K` 极速指令面板 & 多角色串联流水线 & 自愈验证闭环**：任意界面按 `Ctrl+K` 模糊呼出 **剪贴板闪电处理**（秒译/秒解报错/总结并一键回写）、4 套内置 **多角色串联流水线**（调研→拆解→报告 / 拆解→实施→审查等），以及改完代码自动跑单测、失败自动读报错修复至绿灯的 **自动验证自愈闭环（Auto-Verify Loop）**。
+- **`Ctrl+K` 极速指令面板 & 多角色串联流水线 & 自愈验证闭环**：在主窗口按 `Ctrl+K` 模糊呼出 **剪贴板闪电处理**（秒译/秒解报错/总结并一键回写）、4 套内置 **多角色串联流水线**（调研→拆解→报告 / 拆解→实施→审查等），以及改完代码自动跑单测、失败自动读报错修复至绿灯的 **自动验证自愈闭环（Auto-Verify Loop）**。
 - **三条子代理调度通道全打通**：Antigravity ACP 原生 stdio MCP 自动挂载、OpenAI Function Calling (`spawn_subagents`)、通用显式高并发模式（`⚡ 高并发子代理`），支持最高 **32 路**并行且共享本地 RAG 与缓存。
 
 ### 2. 完整 6 大 Agent OS 核心引擎

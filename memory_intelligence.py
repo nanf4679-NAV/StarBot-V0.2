@@ -5,7 +5,7 @@ import math
 import re
 import sqlite3
 import unicodedata
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from datetime import datetime, timezone
 from difflib import SequenceMatcher
 from uuid import uuid4
@@ -59,6 +59,10 @@ def _transaction(db):
 
 def ensure_memory_schema(db):
     """Upgrade an existing SQLite connection, including a partially migrated DB."""
+    # Normal reads should continue alongside a writer on the WAL database.
+    # Recheck under the write lock below if migration is actually necessary.
+    if _COLUMNS.keys() <= {r[1] for r in db.execute('PRAGMA table_info(memories)')}:
+        return
     with _transaction(db):
         db.execute("""CREATE TABLE IF NOT EXISTS memories (
             id TEXT PRIMARY KEY, category TEXT NOT NULL DEFAULT '喜好与习惯',
@@ -192,41 +196,77 @@ def _normalized(text):
     return re.sub(r'[\s，,。！？!?；;：:“”「」]+', '', text)
 
 
+_FILLERS = {'', '请', '请你', '麻烦', '麻烦你', '一下', '的', '。', '平时', '通常', '一般', '平常'}
+_DROP_FILLER_CHARS = str.maketrans('', '', ''.join(_FILLERS))
+
+
 def _similar(left, right):
     a, b = _normalized(left), _normalized(right)
     if a == b:
         return True
-    # Small edits to names, negation, tool versions and quantities change facts.
-    # Only tolerate differences made entirely of conversational filler.
+    # Reject changed names, versions and quantities before running the much
+    # slower diff under the write lock. Matching here alone cannot merge facts.
+    if a.translate(_DROP_FILLER_CHARS) != b.translate(_DROP_FILLER_CHARS):
+        return False
     match = SequenceMatcher(None, a, b, autojunk=False)
     if match.ratio() < 0.78:
         return False
-    fillers = {'', '请', '请你', '麻烦', '麻烦你', '一下', '的', '。', '平时', '通常', '一般', '平常'}
-    return all(a[i:j] in fillers and b[k:l] in fillers
+    return all(a[i:j] in _FILLERS and b[k:l] in _FILLERS
                for op, i, j, k, l in match.get_opcodes() if op != 'equal')
 
 
-def apply_extracted_memories(store, extracted, *, room='', session='main', source='自动记忆') -> dict:
+def apply_extracted_memories(store, extracted, *, room='', session='main', source='自动记忆',
+                             source_turn=None, existing_long=None, existing_short=None) -> dict:
     """Return changed rows. Each scoped read, merge and eviction is atomic."""
     result = {'added_long': [], 'updated_long': [], 'added_short': []}
-    with store.connect() as db, _transaction(db):
+    pending = [scope for scope in MEMORY_SCOPES if extracted.get(scope)]
+    snapshot = {item['id']: item for item in existing_long} if existing_long and 'long_term' in pending else {}
+
+    def unchanged(row):
+        # The model may finish after an edit, delete or manual merge. Only apply a
+        # correction to the exact facts available when extraction started.
+        before = snapshot.get(row['id'])
+        return before is not None and all(
+            before[k] == row[k] for k in ('content', 'category', 'updated', 'pinned') if k in before
+        )
+
+    with store.connect() as db, (_transaction(db) if pending else nullcontext()):
+        if source_turn is not None:
+            rid, epoch = source_turn
+            if not db.execute(
+                "SELECT 1 FROM runs WHERE id=? AND room=? AND session=? AND epoch=? "
+                "AND epoch=COALESCE((SELECT epoch FROM sessions WHERE room=? AND id=?),0)",
+                (rid, room, session, epoch, room, session),
+            ).fetchone():
+                return {**result, 'stale': True}
+        if not pending:
+            return result
         ensure_memory_schema(db)
         cursor = db.cursor()
         cursor.row_factory = sqlite3.Row
-        for scope in MEMORY_SCOPES:
+        for scope in pending:
             condition, args = 'scope=?', (scope,)
             if scope == 'short_term':
                 condition += ' AND room=? AND session=?'
                 args += (room, session)
             rows = {r['id']: dict(r) for r in cursor.execute(
                 f'SELECT * FROM memories WHERE {condition} ORDER BY updated DESC, rowid DESC', args)}
+            previous = existing_long if scope == 'long_term' else existing_short
+            obsolete = [old['content'] for old in (previous or ()) if old.get('content')
+                        and rows.get(old['id'], {}).get('content') != old['content']]
             changes = {}
             for raw in extracted.get(scope, ()):
                 item = _candidate(scope, raw)
                 target = rows.get(item.get('replaces_id'))
+                if item.get('replaces_id') and existing_long is not None and (not target or not unchanged(target)):
+                    continue
                 content = item['content']
+                if any(_similar(content, old) for old in obsolete):
+                    continue
                 duplicates = [r for r in rows.values() if r is not target and _similar(content, r['content'])]
                 if duplicates and not target:
+                    continue
+                if target and existing_long is not None and not all(unchanged(r) for r in duplicates):
                     continue
                 ts = datetime.now(timezone.utc).isoformat(timespec='microseconds')
                 if target:
@@ -324,6 +364,7 @@ def _relevant(items, terms, limit):
 
 
 _CHOICE = re.compile(r'或者|还是|二选一|任选|选项|(?:^|[\s，。；;：:])(?:[12一二][.、)）]|[AB][.、)）])')
+_STOP = re.compile(r'(?:算了[，, ]*)?(?:算了|先?(?:不用了|不弄了|不要了|停下|停止|取消|暂停)|到此为止)[。！!～~]*')
 _DONE = re.compile(r'(?:任务|工作|需求|全部|都|已经|已)(?:已经|已)?(?:完成|收尾|结束|交付)|'
                    r'完成了|搞定了|到此为止|(?:completed|finished)\b', re.I)
 _CONFIRM = re.compile(r'(?:^|[。！？?!；;，,\n]\s*)(?:要不要|需不需要|需要|要)我(?:现在|直接|接下来)*(?:来)?(?:帮你|为你)?'
@@ -354,6 +395,8 @@ def predict_next_user_turn(recent_turns: list[dict], long_memories: list[dict] =
     last = recent_turns[-1]
     user, reply = _line(last.get('user')), (last.get('assistant') or '').strip()
     if not user or not reply:
+        return ''
+    if _STOP.fullmatch(user) or _DONE.fullmatch(reply.rstrip('。！!.')):
         return ''
     if llm_call is not None:
         turns = [{k: _line(turn.get(k))[-600:] for k in ('user', 'assistant')} for turn in recent_turns[-5:]]

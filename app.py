@@ -2,6 +2,7 @@
 
 import argparse
 import base64
+import binascii
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import logging
@@ -23,6 +24,8 @@ from connectors import OFFICIAL_API_PRESETS, PROVIDERS, codex_skills
 from engine import RequestError, Store, Workbench, invoke, invoke_tool_step, read_roles
 from image_gen import image_gen_public_status
 from machine import Toolbox, ToolError
+from p2p_cli_sandbox import P2pCliError
+from p2p_iroh import P2pChatService
 from providers import ProviderError
 from relay_sync import RelaySync
 from turbo_engine import BATCH_PRESETS, run_instant_action, scan_folder_for_batch
@@ -208,6 +211,87 @@ class Handler(BaseHTTPRequestHandler):
             params = parse_qs(url.query)
             check_online = params.get('check_online', ['0'])[0] in ('1', 'true', 'yes')
             return self.json(200, app.cloud_pc.public_status(check_online=check_online))
+        if url.path == '/api/p2p/status':
+            params = parse_qs(url.query)
+            refresh = params.get('refresh_docker', ['0'])[0] in ('1', 'true', 'yes')
+            return self.json(200, self.server.p2p.get_status(refresh_docker=refresh))
+        if url.path.startswith('/api/p2p/files/'):
+            fid = url.path[len('/api/p2p/files/'):].strip().strip('/')
+            rec = self.server.p2p.get_file_record(fid)
+            if not rec or not rec.get('localPath') or not Path(rec['localPath']).is_file():
+                return self.json(404, {'error': '附件不存在或已被清理。'})
+            fpath = Path(rec['localPath'])
+            total_size = fpath.stat().st_size
+            mime = rec.get('mimeType') or 'application/octet-stream'
+            range_hdr = (self.headers.get('Range') or '').strip()
+            start, end = 0, total_size - 1
+            status_code = 200
+            if range_hdr.startswith('bytes='):
+                try:
+                    spec = range_hdr[6:].split(',')[0].strip()
+                    s_part, e_part = spec.split('-', 1)
+                    if s_part:
+                        start = max(0, int(s_part))
+                        end = min(total_size - 1, int(e_part)) if e_part else total_size - 1
+                    elif e_part:
+                        suffix = int(e_part)
+                        start = max(0, total_size - suffix)
+                        end = total_size - 1
+                    if start <= end < total_size:
+                        status_code = 206
+                except ValueError:
+                    start, end, status_code = 0, total_size - 1, 200
+            length = max(0, end - start + 1)
+            self.send_response(status_code)
+            self.send_header('Content-Type', mime)
+            self.send_header('Accept-Ranges', 'bytes')
+            self.send_header('Content-Length', str(length))
+            if status_code == 206:
+                self.send_header('Content-Range', f'bytes {start}-{end}/{total_size}')
+            self.send_header('X-Content-Type-Options', 'nosniff')
+            self.send_header('Cache-Control', 'private, max-age=3600')
+            self.end_headers()
+            try:
+                with fpath.open('rb') as fh:
+                    fh.seek(start)
+                    remaining = length
+                    while remaining > 0:
+                        buf = fh.read(min(256 * 1024, remaining))
+                        if not buf:
+                            break
+                        self.wfile.write(buf)
+                        remaining -= len(buf)
+            except (ConnectionResetError, BrokenPipeError):
+                pass
+            return
+        if url.path == '/api/p2p/events':
+            sub = self.server.p2p.subscribe()
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/event-stream; charset=utf-8')
+            self.send_header('Cache-Control', 'no-cache')
+            self.send_header('Connection', 'keep-alive')
+            self.end_headers()
+            try:
+                init_line = 'data: ' + json.dumps({'type': 'status', 'data': self.server.p2p.get_status()}, ensure_ascii=False) + '\n\n'
+                self.wfile.write(init_line.encode('utf-8'))
+                self.wfile.flush()
+                while True:
+                    try:
+                        evt = sub.get(timeout=15.0)
+                        line = 'data: ' + json.dumps(evt, ensure_ascii=False) + '\n\n'
+                        self.wfile.write(line.encode('utf-8'))
+                        self.wfile.flush()
+                    except Exception as exc:
+                        if exc.__class__.__name__ == 'Empty':
+                            self.wfile.write(b': ping\n\n')
+                            self.wfile.flush()
+                            continue
+                        break
+            except (ConnectionResetError, BrokenPipeError, OSError):
+                pass
+            finally:
+                self.server.p2p.unsubscribe(sub)
+            return
         if url.path == '/api/image-gen/config':
             return self.json(200, image_gen_public_status(app.image_gen_store, self.server.connections))
         if url.path == '/api/knowledge':
@@ -280,6 +364,17 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == '/api/search':
             q = parse_qs(url.query).get('q', [''])[0].strip()
             return self.json(200, {'query': q, 'results': app.store.search(q)})
+        if url.path == '/api/task-list':
+            query = parse_qs(url.query)
+            try:
+                page = app.store.task_page(query.get('view', ['recent'])[0], query.get('before', [None])[0])
+                if app.toolbox:
+                    for item in page['items']:
+                        if item['status'] == 'running':
+                            item['awaiting_approval'] = bool(app.toolbox.pending(item['id']))
+                return self.json(200, page)
+            except RequestError as exc:
+                return self.json(400, {'error': str(exc)})
         if url.path == '/api/runs':
             query = parse_qs(url.query)
             room = query.get('room', [None])[0]
@@ -321,10 +416,20 @@ class Handler(BaseHTTPRequestHandler):
         if url.path == '/api/run':
             query = parse_qs(url.query)
             run_id = query.get('id', [''])[0]
-            run = app.store.get(run_id) if re.fullmatch(r'[a-f0-9]{32}', run_id) else None
-            if run is None:
+            if not re.fullmatch(r'[a-f0-9]{32}', run_id):
                 return self.json(404, {'error': '找不到该任务。'})
-            self._enrich_run(run, {})
+            rev = query.get('if_running_rev', [''])[0]
+            if re.fullmatch('[0-9]{1,18}', rev) and app.store.unchanged_running(run_id, int(rev)):
+                # Events, usage and status changes all bump sync_rev. Live deltas do not.
+                run = {'tick': True, 'id': run_id, 'live': app.output(run_id)}
+                if app.toolbox:
+                    run['approval'] = app.toolbox.pending(run_id)
+                    run['artifacts'] = app.artifacts(run_id).names()
+            else:
+                run = app.store.get(run_id)
+                if run is None:
+                    return self.json(404, {'error': '找不到该任务。'})
+                self._enrich_run(run, {})
             if 'markers_since' in query:
                 run['pointer_markers'] = self._pointer_markers(query['markers_since'][0])
             return self.json(200, run)
@@ -399,6 +504,9 @@ class Handler(BaseHTTPRequestHandler):
                 '/api/runs', '/api/groups', '/api/sessions', '/api/attachments', '/api/memories', '/api/predict-next',
                 '/api/voice/summary', '/api/voice/transcribe', '/api/voice/tts', '/api/voice/fast-turn', '/api/subagents/config', '/api/subagents/run',
                 '/api/cloud-pc/config', '/api/cloud-pc/tool',
+                '/api/p2p/config', '/api/p2p/ticket', '/api/p2p/join', '/api/p2p/leave',
+                '/api/p2p/send', '/api/p2p/upload', '/api/p2p/invoke', '/api/p2p/clear',
+                '/api/p2p/pin/refresh', '/api/p2p/approvals/decide', '/api/p2p/trusted/revoke',
                 '/api/image-gen/config', '/api/extensions/import', '/api/agent-rules',
                 '/api/agent-hooks/sync', '/api/agent-hooks/remove',
                 '/api/sessions/import/scan', '/api/sessions/import/apply',
@@ -416,7 +524,8 @@ class Handler(BaseHTTPRequestHandler):
         try:
             size = int(self.headers.get('Content-Length', '0'))
             limit = (
-                65_000_000 if self.path == '/api/attachments'
+                145_000_000 if self.path == '/api/p2p/upload'
+                else 65_000_000 if self.path == '/api/attachments'
                 else 11_000_000 if self.path == '/api/voice/transcribe'
                 else 500_000 if self.path in ('/api/turbo/batch', '/api/turbo/instant', '/api/subagents/run')
                 else 50000
@@ -671,11 +780,103 @@ class Handler(BaseHTTPRequestHandler):
                 if getattr(self.server, 'relay', None) and res.get('run_id'):
                     self.server.relay.nudge()
                 return self.json(200, res)
+            if self.path == '/api/p2p/config':
+                try:
+                    return self.json(200, self.server.p2p.update_config(payload))
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
+            if self.path == '/api/p2p/ticket':
+                try:
+                    body = payload if isinstance(payload, dict) else {}
+                    return self.json(200, self.server.p2p.create_room_ticket(
+                        body.get('room_name'),
+                        reset_room=bool(body.get('reset_room', False)),
+                    ))
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
+            if self.path == '/api/p2p/join':
+                try:
+                    body = payload if isinstance(payload, dict) else {}
+                    ticket = str(body.get('ticket') or '')
+                    pin = str(body.get('pin') or '')
+                    return self.json(200, self.server.p2p.join_room_by_ticket(ticket, pin=pin))
+                except P2pCliError as exc:
+                    return self.json(400, {'error': exc.message, 'code': exc.code})
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
+            if self.path == '/api/p2p/pin/refresh':
+                try:
+                    return self.json(200, self.server.p2p.refresh_pairing_pin())
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
+            if self.path == '/api/p2p/approvals/decide':
+                try:
+                    body = payload if isinstance(payload, dict) else {}
+                    return self.json(200, self.server.p2p.decide_join_approval(
+                        str(body.get('approval_id') or ''),
+                        allow=bool(body.get('allow')),
+                    ))
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
+            if self.path == '/api/p2p/trusted/revoke':
+                body = payload if isinstance(payload, dict) else {}
+                return self.json(200, self.server.p2p.revoke_trusted_peer(str(body.get('node_id') or '')))
+            if self.path == '/api/p2p/leave':
+                return self.json(200, self.server.p2p.leave_room())
+            if self.path == '/api/p2p/clear':
+                return self.json(200, self.server.p2p.clear_local_messages())
+            if self.path == '/api/p2p/send':
+                try:
+                    body = payload if isinstance(payload, dict) else {}
+                    return self.json(200, self.server.p2p.send_chat_message(
+                        str(body.get('content') or ''),
+                        human_only=bool(body.get('human_only') or body.get('humanOnly')),
+                        target_node_id=str(body.get('target_node_id') or ''),
+                        target_cli_id=str(body.get('target_cli_id') or ''),
+                        room_id=body.get('room_id'), room_version=body.get('room_version'),
+                    ))
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
+            if self.path == '/api/p2p/upload':
+                try:
+                    body = payload if isinstance(payload, dict) else {}
+                    file_path = str(body.get('path') or '').strip()
+                    raw_bytes = None
+                    if not file_path:
+                        b64 = body.get('data_b64')
+                        if isinstance(b64, str) and b64:
+                            try:
+                                raw_bytes = base64.b64decode(b64, validate=True)
+                            except ValueError as exc:
+                                raise RequestError('文件编码无效，请重新选择上传。') from exc
+                    return self.json(200, self.server.p2p.send_file_attachment(
+                        file_path=file_path,
+                        raw_bytes=raw_bytes,
+                        file_name=str(body.get('name') or ''),
+                        mime_type=str(body.get('mime') or ''),
+                        caption=str(body.get('caption') or ''),
+                        human_only=bool(body.get('human_only') or body.get('humanOnly')),
+                        room_id=body.get('room_id'), room_version=body.get('room_version'),
+                    ))
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
+            if self.path == '/api/p2p/invoke':
+                try:
+                    body = payload if isinstance(payload, dict) else {}
+                    return self.json(200, self.server.p2p.invoke_ai(
+                        target_node_id=str(body.get('target_node_id') or self.server.p2p._node_id),
+                        cli_id=str(body.get('cli_id') or ''),
+                        question=str(body.get('question') or ''),
+                        room_id=body.get('room_id'), room_version=body.get('room_version'),
+                    ))
+                except (RuntimeError, ValueError) as exc:
+                    raise RequestError(str(exc)) from exc
             if self.path == '/api/attachments':
                 if not isinstance(payload, dict) or not isinstance(payload.get('data_b64'), str):
                     raise RequestError('请提供有效的文件或图片内容。')
                 try:
-                    raw_bytes = base64.b64decode(payload['data_b64'], validate=True)
+                    # Decode ASCII directly and release the encoded string before saving.
+                    raw_bytes = binascii.a2b_base64(payload.pop('data_b64'), strict_mode=True)
                 except ValueError as exc:
                     raise RequestError('文件编码无效，请重新选择上传。') from exc
                 meta = app.attachments.save_upload(payload.get('name', 'file'), payload.get('mime', ''), raw_bytes)
@@ -772,11 +973,16 @@ class Handler(BaseHTTPRequestHandler):
         return
 
 
+class LocalWorkbenchServer(ThreadingHTTPServer):
+    # Buffer a burst of local tab, progress and tool requests. Execution slots remain bounded.
+    request_queue_size = 128
+
+
 def create_server(roles, data_dir, port=0, *, bridge=False, toolbox=None, inference=None, config=None):
-    server = ThreadingHTTPServer(('127.0.0.1', port), Handler)
+    server = LocalWorkbenchServer(('127.0.0.1', port), Handler)
     try:
         store = Store(data_dir / 'workbench.sqlite3')
-        store.recover()
+        store.recover('desktop', roles)
         store.repair_verification_notices()
         connections = ConnectionSettings(config, data_dir) if config else None
         def model_provider(role, phase, messages, local, runtime):
@@ -792,6 +998,10 @@ def create_server(roles, data_dir, port=0, *, bridge=False, toolbox=None, infere
                                     connections.read_key if connections else lambda _: None)
 
         server.workbench = Workbench(store, roles, model_provider, toolbox=toolbox, tool_caller=model_tool_step)
+        server.p2p = P2pChatService(
+            data_dir,
+            local_workspace_getter=(lambda: toolbox.current() if toolbox else ''),
+        )
         server.voice = VoiceService(data_dir) if toolbox and not bridge else None
         server.relay = RelaySync(server.workbench, data_dir) if toolbox and not bridge else None
         server.inference = inference
@@ -852,6 +1062,9 @@ def main():
             server.serve_forever()
         except KeyboardInterrupt:
             pass
+        finally:
+            if getattr(server, 'p2p', None):
+                server.p2p.shutdown()
 
 
 if __name__ == '__main__':

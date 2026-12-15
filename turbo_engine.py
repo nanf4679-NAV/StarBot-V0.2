@@ -308,8 +308,9 @@ class BatchMapReduceManager:
     def __init__(self, data_dir):
         self.path = Path(data_dir) / 'turbo-batches.json'
         self.lock = threading.Lock()
+        self._save_lock = threading.Lock()
         self._jobs = {}        # batch_id -> dict (live in-memory state)
-        self._cancels = {}     # batch_id -> threading.Event
+        self._cancels = {}     # batch_id -> (cancellation event, monotonic start)
         self._load_history()
 
     def _load_history(self):
@@ -318,17 +319,28 @@ class BatchMapReduceManager:
         try:
             rows = json.loads(self.path.read_text(encoding='utf-8'))
             if isinstance(rows, list):
-                for row in rows[:20]:
+                # File order is newest first. Keep insertion order for same-second starts.
+                for row in reversed(rows[:20]):
                     if isinstance(row, dict) and row.get('id'):
                         if row.get('status') in ('running', 'reducing'):
                             row['status'] = 'interrupted'
+                        if 'cancelled' not in row:
+                            states = [it.get('status') for it in row.get('items') or () if isinstance(it, dict)]
+                            row['cancelled'] = states.count('cancelled')
+                            if row['cancelled']:
+                                row['failed'] = states.count('failed')
                         self._jobs[row['id']] = row
         except (OSError, ValueError):
             pass
 
     def _persist(self):
+        # Serialize the snapshot as well as its publication. Keep reads available during I/O.
+        with self._save_lock:
+            self._save_history()
+
+    def _save_history(self):
         with self.lock:
-            rows = sorted(self._jobs.values(), key=lambda x: x.get('created_at', ''), reverse=True)[:20]
+            rows = list(reversed(self._jobs.values()))[:20]
             # 持久化时适度裁剪单条超长输出以保持读写极速
             compact = []
             for j in rows:
@@ -344,7 +356,7 @@ class BatchMapReduceManager:
 
     def list_batches(self, limit=20):
         with self.lock:
-            rows = sorted(self._jobs.values(), key=lambda x: x.get('created_at', ''), reverse=True)[:limit]
+            rows = list(reversed(self._jobs.values()))[:limit]
             return [
                 {
                     'id': j['id'],
@@ -357,6 +369,7 @@ class BatchMapReduceManager:
                     'completed': j['completed'],
                     'succeeded': j['succeeded'],
                     'failed': j['failed'],
+                    'cancelled': j['cancelled'],
                     'wall_seconds': j['wall_seconds'],
                     'created_at': j['created_at'],
                     'has_reduce': bool(j.get('reduce_output')),
@@ -372,21 +385,32 @@ class BatchMapReduceManager:
             return json.loads(json.dumps(job, ensure_ascii=False))
 
     def delete_batch(self, batch_id: str):
-        self.cancel_batch(batch_id)
         with self.lock:
+            active = self._cancels.pop(batch_id, None)
+            if active:
+                active[0].set()
             self._jobs.pop(batch_id, None)
-            self._cancels.pop(batch_id, None)
         self._persist()
         return {'ok': True, 'batches': self.list_batches()}
 
     def cancel_batch(self, batch_id: str):
+        changed = False
         with self.lock:
-            ev = self._cancels.get(batch_id)
-            if ev:
-                ev.set()
             job = self._jobs.get(batch_id)
             if job and job.get('status') in ('running', 'reducing'):
-                job['status'] = 'cancelled'
+                event, started = self._cancels[batch_id]
+                event.set()
+                job.update(status='cancelled', finished_at=_now_iso(),
+                           wall_seconds=round(time.monotonic() - started, 2))
+                changed = True
+                # Freeze the visible result atomically. A provider may still return late.
+                for item in job['items']:
+                    if item['status'] in ('queued', 'running'):
+                        item['status'] = 'cancelled'
+                        job['completed'] += 1
+                        job['cancelled'] += 1
+        if changed:
+            self._persist()
         return {'ok': True, 'id': batch_id}
 
     def start_batch(self, payload: dict, *, workbench, connections=None, direct_runner=None):
@@ -494,6 +518,7 @@ class BatchMapReduceManager:
             'completed': 0,
             'succeeded': 0,
             'failed': 0,
+            'cancelled': 0,
             'wall_seconds': 0.0,
             'created_at': _now_iso(),
             'finished_at': '',
@@ -518,8 +543,9 @@ class BatchMapReduceManager:
             ],
         }
         with self.lock:
+            t_start = time.monotonic()
             self._jobs[batch_id] = job
-            self._cancels[batch_id] = cancel_ev
+            self._cancels[batch_id] = cancel_ev, t_start
 
         def _invoke_map_llm(item_title: str, item_body: str) -> str:
             if direct_runner is not None:
@@ -544,6 +570,8 @@ class BatchMapReduceManager:
             return str(workbench.provider(role, 'work', msgs, False, 'configured') or '').strip()
 
         def _invoke_reduce_llm(combined_text: str, custom_prompt: str | None = None) -> tuple[str, str]:
+            if cancel_ev.is_set():
+                raise ProviderError('已取消')
             eff_prompt = custom_prompt if custom_prompt is not None else reduce_prompt
             if direct_runner is not None:
                 return str(direct_runner('reduce', name, combined_text, eff_prompt)), 'custom'
@@ -611,18 +639,23 @@ class BatchMapReduceManager:
                 return out, f'{use_provider}/{use_model}'
 
         def _worker_one(raw_it: dict):
-            idx0 = raw_it['index'] - 1
-            if cancel_ev.is_set():
-                with self.lock:
-                    it = job['items'][idx0]
-                    it['status'] = 'cancelled'
-                    it['error'] = '已取消'
-                    job['completed'] += 1
-                    job['failed'] += 1
-                return
             t0 = time.monotonic()
             with self.lock:
-                job['items'][idx0]['status'] = 'running'
+                if cancel_ev.is_set():
+                    return
+                item = job['items'][raw_it['index'] - 1]
+                item['status'] = 'running'
+
+            def settle(*, output='', error=None, retries=0):
+                with self.lock:
+                    if cancel_ev.is_set():
+                        return
+                    ok = error is None
+                    item.update(status='done' if ok else 'failed', output=output[:8000],
+                                error='' if ok else str(error)[:260], retries=retries,
+                                duration_s=round(time.monotonic() - t0, 2))
+                    job['completed'] += 1
+                    job['succeeded' if ok else 'failed'] += 1
 
             try:
                 if raw_it['kind'] == 'file':
@@ -632,90 +665,43 @@ class BatchMapReduceManager:
                 else:
                     body = str(raw_it['source'])[:24000]
             except Exception as exc:
-                dt = round(time.monotonic() - t0, 2)
-                with self.lock:
-                    it = job['items'][idx0]
-                    it['status'] = 'failed'
-                    it['duration_s'] = dt
-                    it['error'] = str(exc)[:260]
-                    job['completed'] += 1
-                    job['failed'] += 1
+                settle(error=exc)
                 return
 
-            last_exc = None
             max_retries = 2
             for attempt in range(max_retries + 1):
                 if cancel_ev.is_set():
-                    with self.lock:
-                        it = job['items'][idx0]
-                        it['status'] = 'cancelled'
-                        it['duration_s'] = round(time.monotonic() - t0, 2)
-                        it['error'] = '已取消'
-                        job['completed'] += 1
-                        job['failed'] += 1
                     return
                 try:
                     out = _invoke_map_llm(raw_it['title'], body)
-                    dt = round(time.monotonic() - t0, 2)
-                    with self.lock:
-                        it = job['items'][idx0]
-                        it['status'] = 'done'
-                        it['duration_s'] = dt
-                        it['output'] = out[:8000]
-                        it['retries'] = attempt
-                        job['completed'] += 1
-                        job['succeeded'] += 1
-                    return
                 except Exception as exc:
-                    last_exc = exc
-                    if attempt < max_retries and _is_transient_error(exc) and not cancel_ev.is_set():
-                        time.sleep(min(4.0, (0.6 * (2 ** attempt)) + random.uniform(0.05, 0.35)))
-                        continue
-                    break
-
-            dt = round(time.monotonic() - t0, 2)
-            with self.lock:
-                it = job['items'][idx0]
-                it['status'] = 'failed'
-                it['duration_s'] = dt
-                it['error'] = str(last_exc)[:260]
-                job['completed'] += 1
-                job['failed'] += 1
+                    if attempt == max_retries or not _is_transient_error(exc):
+                        settle(error=exc, retries=attempt)
+                        return
+                    delay = min(4.0, 0.6 * (2 ** attempt) + random.uniform(0.05, 0.35))
+                    if cancel_ev.wait(delay):
+                        return
+                else:
+                    settle(output=out, retries=attempt)
+                    return
 
         def _orchestrate():
-            t_start = time.monotonic()
             try:
                 with ThreadPoolExecutor(max_workers=workers) as pool:
                     futs = [pool.submit(_worker_one, raw_it) for raw_it in raw_items]
                     for fut in as_completed(futs):
-                        try:
-                            fut.result()
-                        except Exception:
-                            pass
+                        fut.result()
                         with self.lock:
+                            if cancel_ev.is_set():
+                                return
                             job['wall_seconds'] = round(time.monotonic() - t_start, 2)
-
-                if cancel_ev.is_set():
-                    with self.lock:
-                        job['status'] = 'cancelled'
-                        job['wall_seconds'] = round(time.monotonic() - t_start, 2)
-                        job['finished_at'] = _now_iso()
-                    self._persist()
-                    return
 
                 if reduce_enabled and job['succeeded'] > 0:
-                    should_abort = False
                     with self.lock:
-                        if cancel_ev.is_set() or job.get('status') == 'cancelled':
-                            job['status'] = 'cancelled'
-                            job['wall_seconds'] = round(time.monotonic() - t_start, 2)
-                            job['finished_at'] = _now_iso()
-                            should_abort = True
-                        else:
-                            job['status'] = 'reducing'
-                            snapshot_items = list(job['items'])
-                    if should_abort:
-                        return
+                        if cancel_ev.is_set():
+                            return
+                        job['status'] = 'reducing'
+                        snapshot_items = list(job['items'])
 
                     parts = []
                     succeeded_cnt = 0
@@ -773,7 +759,7 @@ class BatchMapReduceManager:
                                 red_out, red_mdl = _invoke_reduce_llm(meta_input, custom_prompt=meta_prompt)
 
                         with self.lock:
-                            if not (cancel_ev.is_set() or job.get('status') == 'cancelled'):
+                            if not cancel_ev.is_set():
                                 job['reduce_covered'] = succeeded_cnt
                                 job['reduce_groups'] = len(groups)
                                 coverage_note = f'> 汇总覆盖：共纳入全部 {succeeded_cnt}/{len(snapshot_items)} 条成功结果（分 {len(groups)} 组归并）。\n\n'
@@ -781,28 +767,28 @@ class BatchMapReduceManager:
                                 job['reduce_model'] = red_mdl
                     except Exception as exc:
                         with self.lock:
-                            if not (cancel_ev.is_set() or job.get('status') == 'cancelled'):
+                            if not cancel_ev.is_set():
                                 job['reduce_output'] = f'（综合汇总阶段跳过：{exc}）'
 
                 with self.lock:
+                    if cancel_ev.is_set():
+                        return
                     job['wall_seconds'] = round(time.monotonic() - t_start, 2)
-                    # 取消为不可覆盖终态，防止汇总调用返回后覆盖成 done
-                    if cancel_ev.is_set() or job.get('status') == 'cancelled':
-                        job['status'] = 'cancelled'
-                    else:
-                        job['status'] = 'done' if job['succeeded'] > 0 else 'failed'
+                    job['status'] = 'done' if job['succeeded'] > 0 else 'failed'
                     job['finished_at'] = _now_iso()
             except Exception as exc:
                 with self.lock:
-                    if cancel_ev.is_set() or job.get('status') == 'cancelled':
-                        job['status'] = 'cancelled'
-                    else:
-                        job['status'] = 'failed'
-                        job['error'] = str(exc)[:300]
+                    if cancel_ev.is_set():
+                        return
+                    job['status'] = 'failed'
+                    job['error'] = str(exc)[:300]
                     job['wall_seconds'] = round(time.monotonic() - t_start, 2)
                     job['finished_at'] = _now_iso()
             finally:
-                self._persist()
+                with self.lock:
+                    self._cancels.pop(batch_id, None)
+                if not cancel_ev.is_set():
+                    self._persist()
 
         threading.Thread(target=_orchestrate, name=f'starbot-batch-{batch_id}', daemon=True).start()
         return self.get_batch(batch_id)
@@ -858,10 +844,13 @@ class BatchMapReduceManager:
         lines.append('## 📋 逐条并行处理明细（Map）')
         lines.append('')
         for it in job.get('items') or ():
-            badge = '✅' if it['status'] == 'done' else '❌'
+            badge = '✅' if it['status'] == 'done' else '⏹' if it['status'] == 'cancelled' else '❌'
             lines.append(f'### {badge} {it["index"]}. {it["title"]}（{it["duration_s"]:.1f}s）')
             lines.append('')
-            lines.append(it['output'] if it['status'] == 'done' else f'> 失败原因：{it.get("error", "未知错误")}')
+            if it['status'] == 'cancelled':
+                lines.append('> 已停止')
+            else:
+                lines.append(it['output'] if it['status'] == 'done' else f'> 失败原因：{it.get("error", "未知错误")}')
             lines.append('')
         return {
             'format': 'markdown',

@@ -1,5 +1,7 @@
 """Native Codex and hosted API adapters used alongside Antigravity ACP."""
 
+from collections import deque
+from contextlib import contextmanager, nullcontext
 import http.client
 import json
 import os
@@ -14,7 +16,9 @@ import time
 from urllib.parse import urlsplit
 
 import metering
-from providers import ACP, ProviderError, ThinkTagSplitter, run_cancellable_call, split_think_tags
+from providers import (ACP, ProviderError, ThinkTagSplitter, _finish_cli_job, _spawn_cli,
+                       cli_setting as _cli_setting, resolve_cli_command, run_cancellable_call,
+                       split_think_tags)
 
 
 PROVIDERS = {
@@ -659,7 +663,7 @@ def api_chat_step(role, messages, read_key, tool_schemas=None):
             body['reasoning'] = {'effort': role.thinking}
         else:
             body['reasoning_effort'] = role.thinking
-    server = http.client.HTTPSConnection(address.hostname, address.port or 443, timeout=180)
+    server = http.client.HTTPSConnection(address.hostname, address.port or 443, timeout=600)
     resp_ref = [None]
     safe_delta = (lambda c: None if (cancel_check and cancel_check()) else stream_cb(c)) if stream_cb else None
     safe_thought = (lambda c: None if (cancel_check and cancel_check()) else thought_cb(c)) if thought_cb else None
@@ -781,7 +785,7 @@ def api_chat(role, messages, read_key):
             body['reasoning'] = {'effort': role.thinking}
         else:
             body['reasoning_effort'] = role.thinking
-    server = http.client.HTTPSConnection(address.hostname, address.port or 443, timeout=180)
+    server = http.client.HTTPSConnection(address.hostname, address.port or 443, timeout=600)
     resp_ref = [None]
     safe_delta = (lambda c: None if (cancel_check and cancel_check()) else stream_cb(c)) if stream_cb else None
     safe_thought = (lambda c: None if (cancel_check and cancel_check()) else thought_cb(c)) if thought_cb else None
@@ -851,15 +855,23 @@ def api_chat(role, messages, read_key):
 
 
 def codex_binary():
-    explicit = os.environ.get('AGY_CODEX_CLI')
-    found = shutil.which(explicit or ('codex.exe' if os.name == 'nt' else 'codex'))
+    explicit = _cli_setting('AGY_CODEX_CLI') or _cli_setting('CODEX_CLI')
+    found = resolve_cli_command(explicit or ('codex.exe' if os.name == 'nt' else 'codex'))
     if found:
         return found
     if os.name == 'nt' and not explicit and os.environ.get('LOCALAPPDATA'):
         folder = Path(os.environ['LOCALAPPDATA']) / 'OpenAI/Codex/bin'
-        items = list(folder.glob('*/codex.exe'))
-        if items:
-            return str(max(items, key=lambda item: item.stat().st_mtime))
+        if folder.is_absolute() and not folder.drive.startswith('\\\\'):
+            try:
+                items = [p for p in folder.glob('*/codex.exe') if p.is_file()]
+                if items:
+                    return str(max(items, key=lambda item: item.stat().st_mtime))
+            except OSError:
+                pass
+    if os.name == 'nt' and not explicit:
+        npm = resolve_cli_command('codex.cmd', extra_dirs=(Path(os.environ.get('APPDATA', '')) / 'npm',))
+        if npm:
+            return npm
     raise ProviderError('找不到 Codex CLI。安装后可用 AGY_CODEX_CLI 指定可执行文件。')
 
 
@@ -1035,9 +1047,9 @@ def codex_chat(role, messages, schema=None):
                     completed.append(params.get('turn', {}))
 
             client.request('turn/start', turn_args, on_update=watch, timeout=25)
-            idle_span = 300.0 if allow_cu else 180.0
+            idle_span = 900.0
             now_t = time.monotonic()
-            max_deadline = now_t + 1800.0
+            max_deadline = now_t + 3600.0
             idle_deadline = now_t + idle_span
             while not completed:
                 now_t = time.monotonic()
@@ -1058,9 +1070,19 @@ def codex_chat(role, messages, schema=None):
             client.close()
 
 
+def _native_cli_binary(env_var, default=''):
+    """Desktop adapters launch executables directly. A configured path takes precedence."""
+    explicit = _cli_setting(env_var)
+    extra = ()
+    if os.name == 'nt' and not explicit:
+        extra = (Path(os.environ.get('APPDATA', '')) / 'npm', Path.home() / '.local' / 'bin',
+                 Path(os.environ.get('LOCALAPPDATA', '')) / 'Programs' / 'claude-code')
+    return resolve_cli_command(explicit or default, extra_dirs=extra) or ''
+
+
 def _resolve_cli_binary(env_var: str, *names: str) -> str:
-    """安全查找本机编码代理 CLI（Windows 优先 .exe/.cmd，避免 .ps1 执行策略阻塞）。"""
-    env_val = os.environ.get(env_var, '').strip()
+    """P2P 启动器也支持脚本入口。桌面聊天直接启动可执行文件，使用 _native_cli_binary。"""
+    env_val = _cli_setting(env_var)
     if env_val:
         p = Path(env_val)
         if p.is_file():
@@ -1106,17 +1128,182 @@ def _terminate_proc_tree(proc):
         if os.name == 'nt':
             subprocess.run(
                 ['taskkill', '/PID', str(proc.pid), '/T', '/F'],
-                capture_output=True, timeout=5,
+                capture_output=True, timeout=3, check=True,
                 creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
             )
         else:
             proc.terminate()
-            proc.wait(timeout=3)
-    except Exception:
+        proc.wait(timeout=1)
+    except (OSError, subprocess.SubprocessError):
         try:
             proc.kill()
-        except Exception:
+            proc.wait(timeout=1)
+        except (OSError, subprocess.SubprocessError):
             pass
+
+
+def _check_stopped(role):
+    check = getattr(role, 'cancel_check', None)
+    if check and check():
+        raise ProviderError('你已主动停止本次任务。')
+
+
+def _cli_failure(name, detail=''):
+    # Do not store raw stderr in conversation history: some CLIs echo their inputs.
+    message = detail.lower()
+    if any(s in message for s in ('unknown option', 'unknown argument', 'unrecognized option', 'unknown profile')):
+        if name == 'Claude Code' and '--restricted' in message:
+            return ProviderError('请将 Claude Code 更新到 2.1.248 或更高版本，或关闭工作区访问后继续聊天。')
+        return ProviderError(f'{name} 不支持所需的受限调用参数，请更新官方 CLI 后重试。')
+    if any(s in message for s in ('login', 'log in', 'sign in', 'authenticate', 'unauthorized', '401')):
+        return ProviderError(f'{name} 需要登录，请先在官方客户端登录，再重试本轮。')
+    if any(s in message for s in ('insufficient', 'quota', 'credits', 'rate limit', '429')):
+        return ProviderError(f'{name} 额度不足或请求受限，请在官方客户端查看可用额度。')
+    return ProviderError(f'{name} 执行失败，请检查官方 CLI 版本及登录状态。')
+
+
+@contextmanager
+def _cli_output(role, name, argv, cwd, prompt=None, *, idle_seconds=900, total_seconds=3600):
+    """Drain both pipes while writing stdin, including when a large prompt blocks a pipe."""
+    _check_stopped(role)
+    env = dict(os.environ)
+    env.setdefault('PYTHONUTF8', '1')
+    env.setdefault('NO_COLOR', '1')
+    try:
+        proc = _spawn_cli(
+            argv, cwd=cwd, stdin=subprocess.PIPE if prompt is not None else subprocess.DEVNULL,
+            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, encoding='utf-8',
+            errors='replace', env=env, creationflags=getattr(subprocess, 'CREATE_NO_WINDOW', 0),
+        )
+    except OSError as exc:
+        raise ProviderError(f'无法启动 {name}，请检查程序和工作目录是否仍可用。') from exc
+
+    lines = queue.Queue(maxsize=128)
+    stopping = threading.Event()
+    errors = deque(maxlen=8)
+    cancelled = threading.Event()
+
+    def on_cancel():
+        # Toolbox fires hooks synchronously. Wake the reader, without blocking the caller.
+        cancelled.set()
+        try:
+            lines.put_nowait(None)
+        except queue.Full:
+            pass
+
+    def post(value):
+        while not stopping.is_set():
+            try:
+                lines.put(value, timeout=.1)
+                break
+            except queue.Full:
+                continue
+
+    def pump_stdout():
+        try:
+            for line in proc.stdout:
+                if stopping.is_set():
+                    return
+                post(line)
+        except (OSError, ValueError):
+            post(ProviderError(f'{name} 输出中断。'))
+        finally:
+            post(None)
+
+    def pump_stderr():
+        try:
+            for line in proc.stderr:
+                errors.append(line[-512:])
+        except (OSError, ValueError):
+            pass
+
+    def write_input():
+        try:
+            with proc.stdin:
+                proc.stdin.write(prompt)
+        except (OSError, ValueError):
+            pass  # Early rejection is reported via the child process exit code.
+
+    def read():
+        now = time.monotonic()
+        deadline, idle = now + total_seconds, now + idle_seconds
+        while True:
+            _check_stopped(role)
+            if time.monotonic() > min(deadline, idle):
+                raise ProviderError(f'{name} 等待超时，请检查本机引擎状态。')
+            try:
+                line = lines.get(timeout=.1)
+            except queue.Empty:
+                continue
+            _check_stopped(role)
+            if cancelled.is_set():
+                raise ProviderError('你已主动停止本次任务。')
+            if line is None:
+                break
+            if isinstance(line, Exception):
+                raise line
+            idle = time.monotonic() + idle_seconds
+            yield line
+
+        # stdout EOF alone is not a successful exit.
+        until = time.monotonic() + 5
+        while proc.poll() is None:
+            _check_stopped(role)
+            if time.monotonic() >= until:
+                raise ProviderError(f'{name} 未按时退出。')
+            time.sleep(.05)
+        _check_stopped(role)
+        if cancelled.is_set():
+            raise ProviderError('你已主动停止本次任务。')
+        if proc.returncode:
+            readers[1].join(timeout=.3)
+            raise _cli_failure(name, ''.join(list(errors)))
+
+    readers = [threading.Thread(target=pump_stdout, daemon=True),
+               threading.Thread(target=pump_stderr, daemon=True)]
+    if prompt is not None:
+        readers.append(threading.Thread(target=write_input, daemon=True))
+    register = getattr(role, 'on_cancel_hook', None)
+    unhook = None
+    completed = False
+    try:
+        if register:
+            unhook = register(on_cancel)
+        if cancelled.is_set():
+            raise ProviderError('你已主动停止本次任务。')
+        for thread in readers:
+            thread.start()
+        yield read()
+        completed = True
+    finally:
+        if unhook:
+            unhook()
+        stopping.set()
+        stopped = _finish_cli_job(proc, stop=not completed or proc.poll() is None)
+        if stopped:
+            try:
+                proc.wait(timeout=1)
+            except subprocess.TimeoutExpired:
+                _terminate_proc_tree(proc)
+        else:
+            _terminate_proc_tree(proc)
+        for thread, pipe in zip(readers, (proc.stdout, proc.stderr, proc.stdin)):
+            if thread.ident is not None:
+                thread.join(timeout=.5)
+            if pipe and not thread.is_alive():
+                try:
+                    pipe.close()
+                except (OSError, ValueError):
+                    pass
+
+
+def _emit_cli_tool(callback, provider, name):
+    if not callback or not isinstance(name, str):
+        return
+    # Only a tool identifier belongs in the timeline, never its input or output.
+    name = name.strip()
+    if name and len(name) <= 96 and all(ch.isalnum() or ch in '._:-/' for ch in name):
+        callback(f'{provider} · {name}')
 
 
 def _compose_cli_prompt(messages: list[dict]) -> str:
@@ -1156,13 +1343,10 @@ def _extract_claude_usage(usage: dict):
 
 def claude_code_chat(role, messages):
     """原生调用本机 Claude Code CLI（保留原厂 Claude Pro/Max 订阅登录，流式输出正文/思考/真实 Token 用量）。"""
-    exe = _resolve_cli_binary('CLAUDE_CLI', 'claude')
+    _check_stopped(role)
+    exe = _native_cli_binary('CLAUDE_CLI', 'claude')
     if not exe:
-        raise ProviderError(
-            '找不到本机 Claude Code CLI（claude）。请先安装并登录原厂订阅：'
-            'npm install -g @anthropic-ai/claude-code（可在「设置 → 订阅与模型 → 原生编码引擎」查看指引）。'
-        )
-    cancel_check = getattr(role, 'cancel_check', None)
+        raise ProviderError('未找到 Claude Code，请在「设置 → 订阅与模型 → 本机 CLI」查看安装指引。')
     stream_cb = getattr(role, 'stream_reply', None)
     thought_cb = getattr(role, 'stream_thought', None)
     native_cb = getattr(role, 'native_event', None)
@@ -1174,7 +1358,12 @@ def claude_code_chat(role, messages):
         '--verbose',
         '--include-partial-messages',
         '--no-session-persistence',
+        '--strict-mcp-config', '--disallowedTools', 'mcp__*',
+        '--tools', 'Read,Glob,Grep' if role.workspace else '',
     ]
+    if role.workspace:
+        # Restricted mode also limits file reads and skips project hooks and plugins.
+        cmd.extend(['--restricted', '--permission-mode', 'default'])
     mdl = (role.model or '').strip()
     if mdl and mdl.lower() not in ('default', 'auto'):
         cmd.extend(['--model', mdl])
@@ -1182,95 +1371,36 @@ def claude_code_chat(role, messages):
     if effort in ('low', 'medium', 'high', 'xhigh', 'max'):
         cmd.extend(['--effort', effort])
 
-    env = dict(os.environ)
-    env.setdefault('PYTHONUTF8', '1')
-    env.setdefault('NO_COLOR', '1')
-
-    with tempfile.TemporaryDirectory(prefix='starbot-claude-') as folder:
-        cwd = role.workspace or folder
-        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
-        try:
-            proc = subprocess.Popen(
-                cmd,
-                cwd=cwd,
-                stdin=subprocess.PIPE,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                env=env,
-                creationflags=flags,
-            )
-        except OSError as exc:
-            raise ProviderError(f'无法启动 Claude Code CLI：{exc}') from exc
-
-        try:
-            if proc.stdin:
-                proc.stdin.write(prompt_text)
-                proc.stdin.close()
-        except OSError:
-            pass
-
-        lines_q: queue.Queue = queue.Queue()
-        stderr_chunks: list[str] = []
-
-        def _pump_stdout():
-            try:
-                assert proc.stdout is not None
-                for raw_line in proc.stdout:
-                    lines_q.put(raw_line)
-            finally:
-                lines_q.put(None)
-
-        def _pump_stderr():
-            try:
-                assert proc.stderr is not None
-                for raw_err in proc.stderr:
-                    if len(stderr_chunks) < 64:
-                        stderr_chunks.append(raw_err)
-            except Exception:
-                pass
-
-        t_out = threading.Thread(target=_pump_stdout, daemon=True)
-        t_err = threading.Thread(target=_pump_stderr, daemon=True)
-        t_out.start()
-        t_err.start()
-
-        streamed_text: list[str] = []
+    scope = nullcontext(role.workspace) if role.workspace else tempfile.TemporaryDirectory(prefix='starbot-claude-')
+    with scope as cwd:
         streamed_thoughts: list[str] = []
-        assistant_texts: list[str] = []
-        final_result = ''
-        error_msg = ''
+        final_result = None
         saw_stream_deltas = False
-        deadline = time.monotonic() + 600.0
+        sent_text = False
+        reported_tools = set()
 
-        try:
-            while True:
-                if cancel_check and cancel_check():
-                    _terminate_proc_tree(proc)
-                    raise ProviderError('你已主动停止本次任务。')
-                if time.monotonic() > deadline:
-                    _terminate_proc_tree(proc)
-                    raise ProviderError('Claude Code 回合等待超时。')
-                try:
-                    item = lines_q.get(timeout=0.12)
-                except queue.Empty:
-                    if proc.poll() is not None and not t_out.is_alive():
-                        break
-                    continue
-                if item is None:
-                    break
+        def tool_started(block):
+            tool_id = block.get('id')
+            if isinstance(tool_id, str) and tool_id:
+                if tool_id in reported_tools:
+                    return
+                reported_tools.add(tool_id)
+            _emit_cli_tool(native_cb, 'Claude Code', block.get('name'))
+
+        with _cli_output(role, 'Claude Code', cmd, cwd, prompt_text) as lines:
+            for item in lines:
                 line = item.strip()
                 if not line:
                     continue
                 try:
                     obj = json.loads(line)
                 except ValueError:
-                    continue
+                    raise ProviderError('Claude Code 的回复数据不完整，请检查 CLI 版本。') from None
                 if not isinstance(obj, dict):
-                    continue
+                    raise ProviderError('Claude Code 返回了无效的流式数据。')
                 ev_type = str(obj.get('type') or '').lower()
+                if final_result is not None and ev_type in ('stream_event', 'assistant', 'result'):
+                    raise ProviderError('Claude Code 的回复顺序异常。')
                 if ev_type == 'system':
                     if isinstance(obj.get('model'), str) and obj['model']:
                         metering.reported_model(obj['model'])
@@ -1281,14 +1411,18 @@ def claude_code_chat(role, messages):
                         msg_obj = ev.get('message') if isinstance(ev.get('message'), dict) else {}
                         if isinstance(msg_obj.get('model'), str) and msg_obj['model']:
                             metering.reported_model(msg_obj['model'])
+                    elif etype == 'content_block_start':
+                        block = ev.get('content_block')
+                        if isinstance(block, dict) and block.get('type') == 'tool_use':
+                            tool_started(block)
                     elif etype == 'content_block_delta':
                         delta = ev.get('delta') if isinstance(ev.get('delta'), dict) else {}
                         dtype = str(delta.get('type') or '').lower()
                         if dtype == 'text_delta' and isinstance(delta.get('text'), str) and delta['text']:
                             saw_stream_deltas = True
-                            streamed_text.append(delta['text'])
                             if stream_cb:
                                 stream_cb(delta['text'])
+                                sent_text = True
                         elif dtype == 'thinking_delta' and isinstance(delta.get('thinking'), str) and delta['thinking']:
                             streamed_thoughts.append(delta['thinking'])
                             if thought_cb:
@@ -1303,17 +1437,16 @@ def claude_code_chat(role, messages):
                             continue
                         btype = str(block.get('type') or '').lower()
                         if btype == 'text' and isinstance(block.get('text'), str) and block['text']:
-                            assistant_texts.append(block['text'])
                             if not saw_stream_deltas and stream_cb:
                                 stream_cb(block['text'])
+                                sent_text = True
                         elif btype == 'thinking' and isinstance(block.get('thinking'), str) and block['thinking']:
                             if not streamed_thoughts:
                                 streamed_thoughts.append(block['thinking'])
                                 if thought_cb:
                                     thought_cb(block['thinking'])
-                        elif btype == 'tool_use' and native_cb:
-                            tname = str(block.get('name') or '工具')
-                            native_cb(f'Claude Code · {tname}')
+                        elif btype == 'tool_use':
+                            tool_started(block)
                 elif ev_type == 'result':
                     _extract_claude_usage(obj.get('usage') or {})
                     model_usage = obj.get('modelUsage')
@@ -1321,54 +1454,44 @@ def claude_code_chat(role, messages):
                         first_mdl = next(iter(model_usage.keys()), '')
                         if first_mdl:
                             metering.reported_model(first_mdl)
-                    if obj.get('is_error'):
-                        error_msg = str(obj.get('result') or obj.get('error') or 'Claude Code 返回执行错误。')
-                    elif isinstance(obj.get('result'), str) and obj['result'].strip():
-                        final_result = obj['result'].strip()
+                    if obj.get('is_error', False) is not False or obj.get('subtype', 'success') != 'success':
+                        raise _cli_failure('Claude Code', str(obj.get('result') or obj.get('error') or ''))
+                    if not isinstance(obj.get('result'), str) or not obj['result'].strip():
+                        raise ProviderError('Claude Code 未返回最终回复。')
+                    final_result = obj['result'].strip()
 
-            proc.wait(timeout=5)
-        finally:
-            _terminate_proc_tree(proc)
-            t_out.join(timeout=1)
-            t_err.join(timeout=1)
-            for pipe in (proc.stdout, proc.stderr, proc.stdin):
-                try:
-                    if pipe:
-                        pipe.close()
-                except Exception:
-                    pass
-
-        if error_msg:
-            raise ProviderError(f'Claude Code：{error_msg[:320]}')
-        reply = (''.join(streamed_text).strip() or '\n\n'.join(assistant_texts).strip() or final_result).strip()
-        if not reply:
-            err_tail = ''.join(stderr_chunks).strip()[-320:]
-            if err_tail:
-                raise ProviderError(f'Claude Code 执行失败：{err_tail}')
-            raise ProviderError('Claude Code 未返回回复内容，请确认已在本机完成原厂登录（运行 claude login）。')
-        metering.record_estimated_if_missing(prompt_text, reply, ''.join(streamed_thoughts))
-        return reply
+        # An assistant message can be an intermediate tool step, even on a clean exit.
+        if final_result is None:
+            raise ProviderError('Claude Code 在返回最终回复前中断了。')
+        if stream_cb and not sent_text:
+            stream_cb(final_result)
+        metering.record_estimated_if_missing(prompt_text, final_result, ''.join(streamed_thoughts))
+        return final_result
 
 
 def _dsh_health_ok(api_url: str, timeout: float = 1.5) -> bool:
-    parsed = urlsplit(api_url)
-    host = (parsed.hostname or '').strip()
-    if parsed.scheme != 'http' or host not in ('127.0.0.1', 'localhost'):
+    try:
+        parsed = urlsplit(api_url)
+        port = parsed.port
+    except ValueError:
         return False
-    port = parsed.port or 80
-    conn = http.client.HTTPConnection(host, port, timeout=timeout)
+    host = (parsed.hostname or '').strip()
+    if parsed.scheme != 'http' or host not in ('127.0.0.1', 'localhost') or port == 0:
+        return False
+    conn = http.client.HTTPConnection(host, port or 80, timeout=timeout)
     try:
         conn.request('GET', '/health')
         resp = conn.getresponse()
         resp.read(4096)
         return resp.status == 200
-    except OSError:
+    except (OSError, http.client.HTTPException):
         return False
     finally:
         conn.close()
 
 
-def _dsh_http_task(api_url: str, token: str, prompt_text: str, timeout_s: float = 300.0) -> dict:
+def _dsh_http_task(api_url: str, token: str, prompt_text: str, timeout_s: float = 300.0,
+                   *, cancel_check=None, on_cancel_hook=None) -> dict:
     parsed = urlsplit(api_url)
     host = (parsed.hostname or '').strip()
     if parsed.scheme != 'http' or host not in ('127.0.0.1', 'localhost'):
@@ -1381,58 +1504,163 @@ def _dsh_http_task(api_url: str, token: str, prompt_text: str, timeout_s: float 
         'X-Agent-Secret': token,
     }
     conn = http.client.HTTPConnection(host, port, timeout=timeout_s + 15.0)
-    try:
-        conn.request('POST', path, body, headers)
-        resp = conn.getresponse()
-        raw = resp.read(8_000_000)
-        text = raw.decode('utf-8', errors='replace')
-        if resp.status >= 400:
-            raise ProviderError(f'DeepSeek Harness 本地服务返回 HTTP {resp.status}：{text[:220]}')
+    response = [None]
+
+    def request():
         try:
-            data = json.loads(text)
+            if cancel_check and cancel_check():
+                raise ProviderError('你已主动停止本次任务。')
+            conn.request('POST', path, body, headers)
+            resp = response[0] = conn.getresponse()
+            if not 200 <= resp.status < 300:
+                raise ProviderError(f'DeepSeek Harness 本地服务返回 HTTP {resp.status}。')
+            data = json.loads(resp.read(8_000_000))
+            if not isinstance(data, dict):
+                return {'ok': True, 'reply': str(data)}
+            return data
         except ValueError as exc:
-            raise ProviderError(f'DeepSeek Harness 返回了非 JSON 响应：{text[:220]}') from exc
-        if not isinstance(data, dict):
-            return {'ok': True, 'reply': str(data)}
-        return data
-    except OSError as exc:
-        raise ProviderError(f'无法连接本机 DeepSeek Harness 服务：{exc}') from exc
-    finally:
-        conn.close()
+            raise ProviderError('DeepSeek Harness 本地服务返回了无效的数据。') from exc
+        except (OSError, http.client.HTTPException) as exc:
+            raise ProviderError('无法连接本机 DeepSeek Harness 服务。') from exc
+        finally:
+            conn.close()
+
+    return run_cancellable_call(
+        request, cancel_check=cancel_check, on_cancel_hook=on_cancel_hook,
+        abort_fn=lambda: _abort_http_conn(conn, response),
+    )
+
+
+def _dsh_headless_binary(exe):
+    """Recognize the npm package, not an arbitrary 'dsh' wrapper that forwards one argument."""
+    if _cli_setting('DSH_HEADLESS_CLI'):
+        explicit = _native_cli_binary('DSH_HEADLESS_CLI')
+        if not explicit:
+            raise ProviderError('DSH_HEADLESS_CLI 指向的程序不可用，请检查路径。')
+        return explicit
+    if not exe:
+        return ''
+    path = Path(exe).resolve()
+    # npm symlinks on Unix point into the package. Windows shims sit next to node_modules.
+    if path.name.lower() == 'dsh.cmd':
+        package = path.parent / 'node_modules' / '@deepseek-ai' / 'dsh'
+        try:
+            with path.open('r', encoding='utf-8') as launcher:
+                if '@deepseek-ai/dsh/' not in launcher.read(8192).replace('\\', '/'):
+                    return ''
+        except (OSError, ValueError):
+            return ''
+    else:
+        package = next((p for p in path.parents if p.name == 'dsh' and p.parent.name == '@deepseek-ai'), None)
+        if package is None:
+            return ''
+    try:
+        manifest = json.loads((package / 'package.json').read_text('utf-8'))
+    except (OSError, ValueError):
+        return ''
+    return str(path) if isinstance(manifest, dict) and manifest.get('name') == '@deepseek-ai/dsh' else ''
+
+
+def _dsh_headless(role, prompt, exe, cwd):
+    # Upstream packages/bundle/headless: "never" rejects operations requiring approval.
+    # Neither the old HTTP task endpoint nor single-argument wrappers expose this contract.
+    argv = [exe, '--profile', 'headless', '--json', '--permission-mode', 'read-only',
+            '--approval-policy', 'never', '-']
+    stream = getattr(role, 'stream_reply', None)
+    thought = getattr(role, 'stream_thought', None)
+    progress = getattr(role, 'native_event', None)
+    session_id, final = None, None
+    sent = False
+    steps = []
+    with _cli_output(role, 'DeepSeek Harness', argv, cwd, prompt) as lines:
+        for raw in lines:
+            try:
+                event = json.loads(raw)
+            except ValueError as exc:
+                raise ProviderError('DeepSeek Harness 未返回有效的 headless 事件，请检查 DSH_HEADLESS_CLI。') from exc
+            if not isinstance(event, dict) or final is not None:
+                raise ProviderError('DeepSeek Harness 事件顺序异常。')
+            kind = event.get('type')
+            if kind == 'error':
+                raise _cli_failure('DeepSeek Harness', str(event.get('message') or ''))
+            if session_id is None:
+                session_id = event.get('sessionId')
+                if kind != 'session' or not isinstance(session_id, str) or not session_id:
+                    raise ProviderError('DeepSeek Harness 未建立有效的 headless 会话，请检查 DSH_HEADLESS_CLI。')
+                reported = event.get('cwd')
+                if not isinstance(reported, str) or Path(reported) != Path(cwd):
+                    raise ProviderError('DeepSeek Harness 工作目录与本次任务不一致，已停止。')
+            elif kind == 'session':
+                raise ProviderError('DeepSeek Harness 意外切换了会话，已停止。')
+            elif kind == 'tool_call':
+                _emit_cli_tool(progress, 'DeepSeek Harness', event.get('tool'))
+            elif kind == 'status' and event.get('phase') == 'step_end':
+                steps.append(event.get('usage'))
+            elif kind == 'text' and stream and isinstance(event.get('text'), str) and event['text']:
+                stream(event['text'])
+                sent = True
+            elif kind == 'thinking' and thought and isinstance(event.get('text'), str) and event['text']:
+                thought(event['text'])
+            elif kind == 'final':
+                final = event
+
+    reason = final.get('reason') if final else None
+    if (not isinstance(reason, dict) or reason.get('kind') != 'completed'
+            or final.get('sessionId') != session_id):
+        raise ProviderError('DeepSeek Harness 本轮未正常结束，请检查会话和登录状态。')
+    reply = final.get('text')
+    if not isinstance(reply, str) or not reply.strip():
+        raise ProviderError('DeepSeek Harness 未返回文本回复。')
+    if not sent and stream:
+        stream(reply)
+    metering.reported_model(final.get('model'))
+    # Ignore incomplete step totals rather than reporting partial counts as exact.
+    if steps and all(isinstance(step, dict) for step in steps):
+        counts = {k: sum(step[k] for step in steps)
+                  for k in ('inputTokens', 'outputTokens', 'cacheReadTokens', 'cacheWriteTokens',
+                            'reasoningTokens', 'totalTokens')
+                  if all(type(step.get(k)) is int and step[k] >= 0 for step in steps)}
+        if 'inputTokens' in counts and 'outputTokens' in counts:
+            metering.acp_report(counts)
+    metering.record_estimated_if_missing(prompt, reply)
+    return reply.strip()
+
+
+def _dsh_token_file(home=None):
+    configured = _cli_setting('DSH_AGENT_TOKEN_FILE')
+    return Path(configured) if configured else (home or Path.home()) / '.dsh' / 'agent-token.txt'
 
 
 def deepseek_harness_chat(role, messages):
-    """原生调用本机 DeepSeek Harness（优先直连本机 agent-runner 7880，其次调用 dsh CLI；保留原厂账号与 2 元体验额度）。"""
+    """Use official headless mode for project tasks. Keep legacy transports for plain chat."""
+    _check_stopped(role)
     cancel_check = getattr(role, 'cancel_check', None)
     stream_cb = getattr(role, 'stream_reply', None)
     native_cb = getattr(role, 'native_event', None)
     prompt_text = _compose_cli_prompt(messages)
 
-    api_url = (os.environ.get('DSH_AGENT_API') or 'http://127.0.0.1:7880/task').strip()
-    token_file = Path(os.environ.get('DSH_AGENT_TOKEN_FILE') or (Path.home() / '.dsh' / 'agent-token.txt'))
-
-    # 1) 优先直连已运行的本机 DSH agent-runner（无弹窗、UTF-8 零乱码、支持取消）
     token = ''
-    try:
-        if token_file.is_file():
-            token = token_file.read_text(encoding='utf-8', errors='ignore').strip()
-    except OSError:
-        token = ''
+    if not role.workspace:
+        api_url = (os.environ.get('DSH_AGENT_API') or 'http://127.0.0.1:7880/task').strip()
+        token_file = _dsh_token_file()
+        try:
+            if token_file.is_file():
+                token = token_file.read_text(encoding='utf-8', errors='ignore').strip()
+        except OSError:
+            pass
 
-    if token and _dsh_health_ok(api_url):
-        data = run_cancellable_call(
-            lambda: _dsh_http_task(api_url, token, prompt_text),
-            cancel_check=cancel_check,
-        )
+    if not role.workspace and token and _dsh_health_ok(api_url):
+        data = _dsh_http_task(api_url, token, prompt_text, cancel_check=cancel_check,
+                              on_cancel_hook=getattr(role, 'on_cancel_hook', None))
+        _check_stopped(role)
         if data.get('ok') is False:
             err = str(data.get('error') or data.get('message') or '任务执行失败')
-            raise ProviderError(f'DeepSeek Harness：{err[:300]}')
+            raise _cli_failure('DeepSeek Harness', err)
         tools_used = data.get('tools') or data.get('toolCalls')
-        if isinstance(tools_used, list) and tools_used and native_cb:
-            native_cb('DeepSeek Harness · ' + ', '.join(str(t) for t in tools_used[:4]))
-        mdl = data.get('model') or role.model or 'deepseek-harness'
-        if isinstance(mdl, str) and mdl:
-            metering.reported_model(mdl)
+        if isinstance(tools_used, list) and native_cb:
+            for tool in tools_used[:4]:
+                _emit_cli_tool(native_cb, 'DeepSeek Harness', tool.get('name') if isinstance(tool, dict) else tool)
+        metering.reported_model(data.get('model'))
         usage = data.get('usage') or data.get('tokens')
         if isinstance(usage, dict):
             metering.record(
@@ -1449,59 +1677,30 @@ def deepseek_harness_chat(role, messages):
         metering.record_estimated_if_missing(prompt_text, reply, '')
         return reply
 
-    # 2) 回退到本机 dsh CLI（写入临时 UTF-8 文件传递，避免 Windows 命令行中文乱码）
-    exe = _resolve_cli_binary('DSH_CLI', 'dsh')
-    if not exe:
-        raise ProviderError(
-            '未检测到本机 DeepSeek Harness（dsh）。国内用户最简单零 Key 上手方式：'
-            '安装 `npm install -g @deepseek-ai/dsh` 并登录账号即可领取 2 元新人体验额度，'
-            '或在「设置 → 订阅与模型 → 原生编码引擎」查看一键安装指引。'
-        )
+    exe = _native_cli_binary('DSH_CLI', 'dsh')
+    _check_stopped(role)
+    headless = _dsh_headless_binary(exe)
+    if role.workspace:
+        if not headless:
+            raise ProviderError(
+                '当前 DeepSeek Harness 入口不支持指定工作区。请将 DSH_HEADLESS_CLI 指向支持 headless 的'
+                '官方 CLI，或关闭工作区访问后继续聊天。'
+            )
+        return _dsh_headless(role, prompt_text, headless, role.workspace)
+    if not exe and not headless:
+        raise ProviderError('未检测到本机 DeepSeek Harness，请在「设置 → 订阅与模型 → 本机 CLI」查看安装指引。')
+
     with tempfile.TemporaryDirectory(prefix='starbot-dsh-') as folder:
+        if headless:
+            return _dsh_headless(role, prompt_text, headless, folder)
         prompt_file = Path(folder) / 'prompt.txt'
         prompt_file.write_text(prompt_text, encoding='utf-8')
-        cwd = role.workspace or folder
-        flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0) if os.name == 'nt' else 0
-        env = dict(os.environ)
-        env.setdefault('PYTHONUTF8', '1')
-        try:
-            proc = subprocess.Popen(
-                [exe, str(prompt_file)],
-                cwd=cwd,
-                stdin=subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                text=True,
-                encoding='utf-8',
-                errors='replace',
-                env=env,
-                creationflags=flags,
-            )
-        except OSError as exc:
-            raise ProviderError(f'无法启动 DeepSeek Harness（dsh）：{exc}') from exc
-
-        deadline = time.monotonic() + 300.0
-        try:
-            while proc.poll() is None:
-                if cancel_check and cancel_check():
-                    _terminate_proc_tree(proc)
-                    raise ProviderError('你已主动停止本次任务。')
-                if time.monotonic() > deadline:
-                    _terminate_proc_tree(proc)
-                    raise ProviderError('DeepSeek Harness 执行超时。')
-                time.sleep(0.1)
-            out_txt, err_txt = proc.communicate(timeout=5)
-        finally:
-            _terminate_proc_tree(proc)
-
-        if proc.returncode != 0:
-            detail = (err_txt or out_txt or '').strip()[-320:]
-            raise ProviderError(f'DeepSeek Harness 执行失败（退出码 {proc.returncode}）：{detail or "请确认已启动并登录 DSH"}')
-        reply = (out_txt or '').strip()
+        with _cli_output(role, 'DeepSeek Harness', [exe, str(prompt_file)], folder,
+                         idle_seconds=300, total_seconds=300) as lines:
+            reply = ''.join(lines).strip()
         if not reply:
             raise ProviderError('DeepSeek Harness 未返回文本回复，请确认已登录并有可用额度。')
         if stream_cb:
             stream_cb(reply)
-        metering.reported_model(role.model or 'deepseek-harness')
-        metering.record_estimated_if_missing(prompt_text, reply, '')
+        metering.record_estimated_if_missing(prompt_text, reply)
         return reply

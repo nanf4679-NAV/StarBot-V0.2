@@ -10,14 +10,16 @@ import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
 ROOT_TYPES = {'.py', '.ps1', '.cmd', '.md'}
-ROOT_NAMES = {'roles.json', 'LICENSE', '.gitignore'}
+ROOT_NAMES = {'roles.json', 'LICENSE', '.gitignore', 'Dockerfile.sandbox'}
 INTERNAL_EXCLUDES = {'设计交接.md', 'docs/接口与复验.md'}
 COMPONENT_TYPES = {
     '.antigravity-plugin': {'.json'},
     'android': {'.java', '.js', '.py', '.xml'},
     'assets': {'.ico', '.svg', '.png'},
     'docs': {'.md', '.png'},
-    'qa': {'.py', '.cjs'},
+    'installer': {'.cs', '.manifest'},
+    '.github': {'.yml', '.yaml'},
+    'qa': {'.py', '.cjs', '.cs'},
     'sidecars': {'.mjs', '.json'},
     'tests': {'.py'},
     'tools': {'.py'},
@@ -85,7 +87,9 @@ def files(prefix='agy-workbench/'):
                 include = file.suffix in ROOT_TYPES or name in ROOT_NAMES
             else:
                 top = relative.parts[0]
-                if top == 'docs' and file.suffix.lower() == '.png':
+                if rel_posix == 'docs/sandbox.env.example':
+                    include = True
+                elif top == 'docs' and file.suffix.lower() == '.png':
                     include = len(relative.parts) >= 2 and relative.parts[1] == 'screenshots'
                 else:
                     include = file.suffix in COMPONENT_TYPES[top]

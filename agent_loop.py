@@ -10,6 +10,7 @@ import os
 from pathlib import Path
 import re
 import threading
+import tempfile
 import time
 
 from artifact_types import IMAGE_TYPES, PREVIEW_LIMIT, TEXT_SUFFIXES, VIDEO_PREVIEW_LIMIT, VIDEO_TYPES
@@ -183,9 +184,22 @@ class Artifacts:
         with self.lock:
             self.path.mkdir(parents=True, exist_ok=True)
             target = self.file(name, False)
-            tmp = target.with_suffix(target.suffix + '.tmp')
-            tmp.write_bytes(bytes(data))
-            tmp.replace(target)
+            # Relay uploads and desktop previews can overlap, even across Artifact instances.
+            output = tempfile.NamedTemporaryFile(dir=self.path, suffix='.tmp', delete=False)
+            tmp = Path(output.name)
+            try:
+                with output:
+                    output.write(data)
+                for delay in (0.015, 0.04, 0.1, 0.2, None):
+                    try:
+                        tmp.replace(target)
+                        break
+                    except PermissionError as exc:
+                        if delay is None or getattr(exc, 'winerror', None) not in (5, 32, 33):
+                            raise
+                        time.sleep(delay)
+            finally:
+                tmp.unlink(missing_ok=True)
         return target.name
 
     def verify_evidence(self, evidence):

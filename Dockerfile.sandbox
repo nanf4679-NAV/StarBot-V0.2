@@ -1,0 +1,40 @@
+# StarBot P2P 远端 CLI 完整隔离沙箱镜像（模式 A）
+# 构建命令：docker build -f Dockerfile.sandbox -t starbot-sandbox:latest .
+FROM node:22-bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    PYTHONUTF8=1 \
+    NO_COLOR=1 \
+    FORCE_COLOR=0 \
+    PIP_NO_CACHE_DIR=1
+
+# 预装 Python 3、PPT/图表/多媒体生成常用工具及基础字体（含中文字体避免生成图片/PPT 乱码）
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      python3 \
+      python3-pip \
+      python3-venv \
+      ca-certificates \
+      curl \
+      ffmpeg \
+      fonts-noto-cjk \
+    && rm -rf /var/lib/apt/lists/*
+
+# 安装 python-pptx、Pillow、matplotlib 等文档/图表生成依赖
+RUN pip3 install --break-system-packages \
+      python-pptx \
+      pillow \
+      matplotlib \
+      openpyxl \
+      reportlab
+
+# 预装官方 Gemini CLI（如需同时开放 Claude Code / Codex，可按需取消注释）
+RUN npm install -g @google/gemini-cli && npm cache clean --force
+
+# 创建非 root 沙箱用户与隔离产出目录（仅 /workspace/out 映射宿主机临时任务目录）
+RUN useradd -m -s /bin/bash sandbox \
+    && mkdir -p /workspace/out /home/sandbox/.gemini \
+    && chown -R sandbox:sandbox /workspace /home/sandbox
+
+USER sandbox
+WORKDIR /workspace/out
+ENV HOME=/home/sandbox

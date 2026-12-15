@@ -742,7 +742,8 @@ class RelayState:
         for row in rows:
             meta = json.loads(row['deferred_payload']) if row['deferred_payload'] else {}
             reason = pc_only_reason(
-                row['prompt'], row['mode'], bool(meta.get('allow_edits')), bool(meta.get('allow_cloud_tools') or row['cloud_tools'])
+                row['prompt'], row['mode'], bool(meta.get('allow_edits')),
+                bool(meta.get('allow_cloud_tools') or row['cloud_tools']), bool(meta.get('computer_use'))
             )
             roles = json.loads(row['roles'])
             if reason:
@@ -1140,7 +1141,7 @@ def create_relay_server(data_dir: Path, *, host='0.0.0.0', port=17935, roles_pat
         for rid, r in read_roles(roles_file).items()
     }
     store = Store(data_dir / 'relay.sqlite3')
-    store.recover()
+    store.recover('server', base_roles)
     model_cfg = ServerModelConfig(data_dir, allow_loopback=allow_loopback_api)
     relay = RelayState(data_dir, store, base_roles, model_cfg, lease_ttl=lease_ttl)
     server = RelayHTTPServer((host, port), RelayHandler)

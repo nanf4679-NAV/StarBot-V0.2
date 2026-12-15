@@ -17,17 +17,27 @@ from connectors import (
     OFFICIAL_API_PRESETS,
     OFFICIAL_API_PRESET_MAP,
     PROVIDERS,
+    _dsh_token_file,
+    _native_cli_binary,
     api_base,
+    codex_binary,
     fetch_remote_models,
+    https_endpoint,
     match_api_preset,
 )
 from engine import RequestError, parse_roles
 from machine import atomic_write
+from providers import ProviderError, acp_command, cli_setting, resolve_cli_command
 
 
 if os.name == 'nt':
     class Blob(ctypes.Structure):
         _fields_ = [('size', wintypes.DWORD), ('data', ctypes.POINTER(ctypes.c_ubyte))]
+
+
+def _endpoint_id(endpoint):
+    # Model-list requests and the vault ignore trailing slashes. Keep paths case-sensitive.
+    return endpoint.strip().rstrip('/') if isinstance(endpoint, str) else ''
 
 
 def protect(data, *, decrypt=False):
@@ -108,8 +118,9 @@ class ConnectionSettings:
         role = app.roles.get(role_id)
         if not role:
             raise RequestError('请选择一个成员。')
-        return {'id':role.id, 'provider':role.provider, 'model':role.model, 'thinking':role.thinking,
-                'choices':self.catalog.choices(role,app.roles)}
+        visible = role.public()
+        return {'id': role.id, 'provider': role.provider, 'model': visible['model'], 'thinking': visible['thinking'],
+                'choices': self.catalog.choices(role, app.roles)}
 
     def tune(self, app, payload):
         if not isinstance(payload,dict) or not isinstance(payload.get('id'),str):
@@ -121,9 +132,14 @@ class ConnectionSettings:
             raise RequestError('所选模型或思考强度不在当前列表内。')
         with app.config_lock:
             old = app.roles[payload['id']]
+            visible = old.public()
             if (old.provider != options['provider'] or old.provider != payload.get('provider')
-                    or old.model != payload.get('previous_model') or old.thinking != payload.get('previous_thinking')):
+                    or visible['model'] != payload.get('previous_model')
+                    or visible['thinking'] != payload.get('previous_thinking')):
                 raise RequestError('该成员的配置刚刚变更，请重新选择。')
+            if old.provider == 'deepseek_harness':
+                # The only choice follows the native client. Do not rewrite legacy preferences.
+                return {'id': old.id, 'model': model, 'thinking': level, 'provider': old.provider}
             entries = json.loads(self.path.read_text('utf-8-sig'))
             for row in entries:
                 if row['id']==old.id:
@@ -154,6 +170,35 @@ class ConnectionSettings:
         path = self.key_path_for(provider, endpoint)
         return protect(path.read_bytes(), decrypt=True).decode('utf-8') if path.is_file() else None
 
+    def _model_list_key(self, app, provider, endpoint, preset, role_id):
+        if provider not in ('openai', 'grok', 'opencode'):
+            return ''
+        base = _endpoint_id(endpoint)
+        if provider in ('grok', 'opencode'):
+            # Both the vault and the provider environment variable refer to a fixed destination.
+            official = match_api_preset(provider, None)['endpoint']
+            if base and base != official:
+                return ''
+            base = official
+        if not base:
+            return ''
+        try:
+            saved = self.read_key_for(provider, base)
+        except OSError:
+            saved = None
+        if saved:
+            return saved
+        if (preset and preset['provider'] == provider and _endpoint_id(preset['endpoint']) == base
+                and preset.get('key_env')):
+            value = os.environ.get(preset['key_env'])
+            if value:
+                return value
+        role = app.roles.get(role_id) if role_id else None
+        if role and role.provider == provider and role.api_key_env and _endpoint_id(api_base(role)) == base:
+            return os.environ.get(role.api_key_env, '')
+        default_env = PROVIDERS[provider].get('key_env')
+        return os.environ.get(default_env, '') if default_env else ''
+
     def fetch_provider_models(self, app, payload):
         if not isinstance(payload, dict):
             raise RequestError('获取模型列表的请求格式无效。')
@@ -172,21 +217,8 @@ class ConnectionSettings:
         if explicit_key and (len(explicit_key) > 4000 or any(ord(c) < 33 or ord(c) > 126 for c in explicit_key)):
             raise RequestError('API Key 格式无效。')
 
-        effective_key = explicit_key
-        if not effective_key and provider in ('openai', 'grok', 'opencode'):
-            try:
-                effective_key = self.read_key_for(provider, endpoint) or ''
-            except OSError:
-                effective_key = ''
-        if not effective_key and preset and preset.get('key_env'):
-            effective_key = os.environ.get(preset['key_env'], '')
-        if not effective_key:
-            role_id = str(payload.get('role_id') or '').strip()
-            role = app.roles.get(role_id) if role_id else None
-            if role and role.api_key_env:
-                effective_key = os.environ.get(role.api_key_env, '')
-            elif PROVIDERS[provider].get('key_env'):
-                effective_key = os.environ.get(PROVIDERS[provider]['key_env'], '')
+        effective_key = explicit_key or self._model_list_key(
+            app, provider, endpoint, preset, str(payload.get('role_id') or '').strip())
 
         allow_loopback = bool(payload.get('allow_loopback'))
         models = fetch_remote_models(endpoint, effective_key, provider=provider, allow_loopback=allow_loopback)
@@ -205,37 +237,30 @@ class ConnectionSettings:
         env_name = role.api_key_env or PROVIDERS[role.provider].get('key_env', '')
         return bool(os.environ.get(env_name)) or self.key_path(role).is_file()
 
-    def _cli_exists(self, *names):
-        for name in names:
-            if shutil.which(name):
-                return True
-        if os.name == 'nt':
-            local_app = os.environ.get('LOCALAPPDATA', '')
-            roaming_app = os.environ.get('APPDATA', '')
-            extra_dirs = [
-                Path(local_app) / 'Programs' / 'Antigravity' / 'bin',
-                Path(local_app) / 'Programs' / 'antigravity' / 'bin',
-                Path(roaming_app) / 'npm',
-            ]
-            for d in extra_dirs:
-                for name in names:
-                    for ext in ('.exe', '.cmd', '.bat', ''):
-                        if (d / f'{name}{ext}').is_file():
-                            return True
-        return False
-
     def _role_is_usable(self, role):
+        """Keep configured assistants during onboarding without launching clients or probing services."""
         prov = (role.provider or '').strip().lower()
         if prov in ('openai', 'grok', 'opencode'):
             return bool(self.configured(role))
         if prov == 'acp':
-            return self._cli_exists('antigravity', 'agy')
+            return bool(resolve_cli_command(acp_command()))
         if prov == 'codex':
-            return self._cli_exists('codex')
+            try:
+                return bool(codex_binary())
+            except ProviderError:
+                return False
         if prov == 'claude_code':
-            return self._cli_exists('claude')
+            return bool(_native_cli_binary('CLAUDE_CLI', 'claude'))
         if prov == 'deepseek_harness':
-            return self._cli_exists('dsh') or (Path.home() / '.dsh' / 'agent-token.txt').is_file()
+            token = _dsh_token_file()
+            try:
+                if token.is_file() and token.stat().st_size > 0:
+                    return True
+            except OSError:
+                pass
+            if cli_setting('DSH_HEADLESS_CLI'):
+                return bool(_native_cli_binary('DSH_HEADLESS_CLI'))
+            return bool(_native_cli_binary('DSH_CLI', 'dsh'))
         if prov in ('ollama', 'lmstudio', 'llamacpp', 'opencode_serve', 'bundled'):
             return True
         return False
@@ -299,6 +324,12 @@ class ConnectionSettings:
         else:
             apply_scope = 'single'
         apply_to_all = apply_scope == 'all'
+        # In the key-import dialog there is no explicitly selected assistant.
+        only_unconfigured = payload.get('only_unconfigured', False)
+        if type(only_unconfigured) is not bool or (only_unconfigured and apply_scope != 'unconfigured'):
+            raise RequestError('请选择有效的应用范围。')
+        if only_unconfigured and payload.get('provider') == 'openai':
+            https_endpoint(payload.get('endpoint'))
 
         with app.config_lock:
             if create and role_id in app.roles:
@@ -314,18 +345,21 @@ class ConnectionSettings:
                 row = asdict(role)
                 for transient in (
                     'session_id', 'workspace', 'output_dir', 'native_event', 'stream_reply',
-                    'stream_thought', 'permission_handler', 'cancel_check', 'allow_computer_use', 'mcp_servers',
+                    'stream_thought', 'permission_handler', 'cancel_check', 'on_cancel_hook', 'allow_computer_use', 'mcp_servers',
                 ):
                     row.pop(transient, None)
-                if role.id == role_id:
+                if role.id == role_id and not only_unconfigured:
                     row.update({field: payload[field] for field in fields if field in payload})
                     applied_roles.append(role.id)
-                elif apply_scope == 'all':
+                elif apply_to_all or (apply_scope == 'unconfigured' and not self._role_is_usable(role)):
                     row.update({field: payload[field] for field in conn_fields if field in payload})
                     applied_roles.append(role.id)
-                elif apply_scope == 'unconfigured' and not self._role_is_usable(role):
-                    row.update({field: payload[field] for field in conn_fields if field in payload})
-                    applied_roles.append(role.id)
+                if role.provider == row['provider'] == 'deepseek_harness':
+                    # The UI round-trips the effective default, not the previous on-disk model.
+                    row.update(model=role.model, thinking=role.thinking)
+                if 'api_key_env' not in payload and (role.provider != row['provider']
+                        or _endpoint_id(role.endpoint) != _endpoint_id(row['endpoint'])):
+                    row['api_key_env'] = None
                 entries.append(row)
             if create:
                 if not {'name', 'description', 'system', 'provider'}.issubset(payload):
@@ -335,9 +369,13 @@ class ConnectionSettings:
             updated = parse_roles(entries)
             role = updated[role_id]
             if key:
-                self._save_vault_key(role.provider, role.endpoint or '', key)
-            atomic_write(self.path, json.dumps(entries, ensure_ascii=False, indent=2) + '\n', True)
-            app.roles = updated
+                if only_unconfigured:
+                    self._save_vault_key(payload.get('provider'), payload.get('endpoint') or '', key)
+                else:
+                    self._save_vault_key(role.provider, role.endpoint or '', key)
+            if applied_roles:
+                atomic_write(self.path, json.dumps(entries, ensure_ascii=False, indent=2) + '\n', True)
+                app.roles = updated
             return {
                 'roles': self.public_roles(app),
                 'api_presets': self.public_api_presets(),
