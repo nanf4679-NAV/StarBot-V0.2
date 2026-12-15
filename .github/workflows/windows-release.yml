@@ -1,19 +1,24 @@
-name: Release StarBot v0.2.5.1 for Windows
+name: Release StarBot v0.2.6-preview.1 for Windows
 
 on:
   push:
-    tags: ['v0.2.5.1']
+    branches: ['release/v0.2.6-preview.1']
 
 permissions:
   contents: read
 
 jobs:
   build:
+    env:
+      AGY_DISABLE_P2P: '1'
+      STARBOT_ISOLATE_CLOUD_PC: '1'
+      PYTHONUTF8: '1'
     runs-on: windows-2025
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
+          ref: c3ad2ebb526d999a4765bfb615afab5439c9b105
           persist-credentials: false
       - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
         with:
@@ -22,28 +27,35 @@ jobs:
         with:
           dotnet-version: '8.0.x'
       - name: Install build dependencies
-        run: python -m pip install --only-binary=":all:" pyinstaller cryptography
+        run: python -m pip install --only-binary=":all:" pyinstaller cryptography iroh==1.2.0
+      - name: Verify release inputs
+        shell: pwsh
+        run: |
+          if ((git rev-parse HEAD) -ne 'c3ad2ebb526d999a4765bfb615afab5439c9b105') { throw 'Unexpected source revision' }
+          python -B tools/pack_source.py "$env:RUNNER_TEMP/source-check.zip" --prefix StarBot
       - name: Test conversation and streaming behavior
         run: python -B -m unittest discover -s tests -p test_desktop_performance.py -v
       - name: Test group chats
         run: python -B -m unittest discover -s tests -p test_rooms.py -v
       - name: Test search and streaming
         run: python -B -m unittest discover -s tests -p test_streaming_and_search.py -v
+      - name: Test group recovery and pending tasks
+        run: python -B -m unittest discover -s tests -p test_task_continuity.py -v
+      - name: Test attachment preservation
+        run: python -B -m unittest discover -s tests -p test_attachment_integrity.py -v
       - name: Build the standalone application
         shell: pwsh
         run: |
           '{"sdk":{"version":"8.0.100","rollForward":"latestFeature"}}' | Set-Content global.json -Encoding utf8
-          ./build-desktop.ps1 -PythonExe (Get-Command python.exe).Source -NoShortcut
+          ./build-desktop.ps1 -Version 0.2.6-preview.1 -PythonExe (Get-Command python.exe).Source -NoShortcut
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          $file = Get-Item -LiteralPath 'dist/StarBot-v0.2.5.1-win-x64-standalone.exe'
+          $file = Get-Item -LiteralPath 'dist/StarBot-v0.2.6-preview.1-win-x64-standalone.exe'
           if ($file.Length -lt 50MB) { throw 'The self-contained executable is unexpectedly small.' }
-          if ($file.VersionInfo.FileVersion -ne '0.2.5.1') { throw 'Version mismatch.' }
+          if (($file.VersionInfo.ProductVersion -split '\+')[0] -cne '0.2.6-preview.1' -or $file.VersionInfo.FileVersion -notin @('0.2.6','0.2.6.0')) { throw 'Version mismatch.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: starbot-windows
-          path: |
-            dist/StarBot-v0.2.5.1-win-x64-standalone.exe
-            docs/releases/v0.2.5.1.md
+          path: dist/StarBot-v0.2.6-preview.1-win-x64-standalone.exe
           if-no-files-found: error
           retention-days: 3
 
@@ -60,11 +72,44 @@ jobs:
       - name: Publish the tagged release
         env:
           GH_TOKEN: ${{ github.token }}
-        working-directory: dist
+        shell: bash
         run: |
-          file=StarBot-v0.2.5.1-win-x64-standalone.exe
+          set -euo pipefail
+          cat > notes.md <<'STAR_RELEASE_END'
+          **[下载 Windows x64 独立版](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.6-preview.1/StarBot-v0.2.6-preview.1-win-x64-standalone.exe)**　·　[SHA-256 校验文件](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/download/v0.2.6-preview.1/SHA256SUMS.txt)
+
+          这次预览版主要改了群聊。比如调研员已经答完，撰稿员却掉线了，点撰稿员下面的「只重试这位」，就能保留其他人的回答，单独补上缺的那条。涉及文件改动时，重试前请先核对已经完成的操作。
+
+          ### 群聊和任务
+
+          - 在主窗口按 `Ctrl+J` 打开「任务进度」。从「需处理」查看中断的任务和还没答完的群聊。
+          - 新增「P2P 加密群」，可以和朋友互发消息、图片和文件。首次加入需要匹配码、3 分钟内有效的六位 PIN 和房主确认。建议分开传递匹配码和 PIN。
+          - P2P 聊天无需 Docker。共享本机 CLI 默认关闭。开启后，对方的任务可能使用你的账号额度，容器也可能读写对应工具的登录目录。请只向可信成员开放。[查看配对和共享说明](https://github.com/nanf4679-NAV/StarBot-V0.2/blob/v0.2.6-preview.1/docs/P2P_CHAT.md)
+
+          ### 日常使用
+
+          - 长对话先显示最近 10 轮，往上翻再加载历史。回复过程中减少重复传输，切换对话时不再自动查询 Antigravity 模型列表。
+          - 在「订阅与模型」管理 Codex、Claude Code、Antigravity 和 DeepSeek Harness。`Ctrl+,` 打开设置，`Ctrl+F` 搜入口。批量处理的小窗口也能直接编辑处理要求。
+          - 修复 JSON 附件原文可能被覆盖的问题。旧版已丢失的原文需要重新上传。按住说话时切换窗口，会丢弃这段尚未发送的录音。
+
+          ### 试用前请留意
+
+          - 这是未签名的 Windows 预览版，Android 本次未更新。独立版已包含 Python 引擎和 .NET 运行时，使用的模型、账号或官方 CLI 仍需自行配置。
+          - 直接运行会沿用原版数据。请先处理待发消息，备份数据，再从托盘退出旧版。草稿和待发队列不会跨重启保留。
+          - 快速切换会话时，测试中出现过一次停在原会话的情况。发送前请确认顶部的助手名称。
+
+          想单独试用，可在下载目录打开 PowerShell，运行下列命令。它会分开保存聊天和设置，官方 CLI 登录、全局快捷键和开机启动仍与原版共用。
+
+          ```powershell
+          $env:STARBOT_ISOLATE_CLOUD_PC = '1'
+          & ".\StarBot-v0.2.6-preview.1-win-x64-standalone.exe" --data-dir "$env:LOCALAPPDATA\StarBotPreview\0.2.6-preview.1"
+          ```
+
+          [查看完整改动](https://github.com/nanf4679-NAV/StarBot-V0.2/compare/v0.2.5.1...v0.2.6-preview.1)
+          STAR_RELEASE_END
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/tags/v0.2.6-preview.1" --jq .object.sha)" = 'c3ad2ebb526d999a4765bfb615afab5439c9b105'
+          file=StarBot-v0.2.6-preview.1-win-x64-standalone.exe
           sha256sum "$file" > SHA256SUMS.txt
-          gh release create v0.2.5.1 "$file" SHA256SUMS.txt \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --latest \
-            --title '星穹小伴 StarBot v0.2.5.1 · 设置、搜索与群聊点名' \
-            --notes-file ../docs/releases/v0.2.5.1.md
+          gh release create v0.2.6-preview.1 "$file" SHA256SUMS.txt \
+            --repo "$GITHUB_REPOSITORY" --verify-tag --prerelease --latest=false \
+            --title 'StarBot v0.2.6-preview.1' --notes-file notes.md
