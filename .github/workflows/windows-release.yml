@@ -33,6 +33,16 @@ jobs:
         run: |
           if ((git rev-parse HEAD) -ne '8dfe5277f52315114ed2bd5c0940119194027a2f') { throw 'Unexpected source revision' }
           python -B tools/pack_source.py "$env:RUNNER_TEMP/source-check.zip" --prefix StarBot
+      - name: Test CLI routing with offline adapters
+        shell: pwsh
+        run: |
+          # Resolve the Windows short profile name before comparing workspace paths.
+          $env:TEMP = $env:TMP = (python -c "import os,pathlib; print(pathlib.Path(os.environ['RUNNER_TEMP']).resolve())")
+          python -B -m unittest discover -s tests -p test_cli_context.py -v 2>&1 | ForEach-Object {
+            Write-Output $_
+            if ("$_" -match '^(FAIL|ERROR): (test_[a-zA-Z0-9_]+)') { Write-Output "::error::Offline CLI test $($Matches[2]) failed" }
+          }
+          exit $LASTEXITCODE
       - name: Test conversation and streaming behavior
         run: python -B -m unittest discover -s tests -p test_desktop_performance.py -v
       - name: Test group chats
@@ -45,8 +55,6 @@ jobs:
         run: python -B -m unittest discover -s tests -p test_attachment_integrity.py -v
       - name: Verify Windows version alignment
         run: python -B -m unittest discover -s tests -p test_v02_audit_fixes.py -k test_10_version_alignment -v
-      - name: Test CLI routing with offline adapters
-        run: python -B -m unittest discover -s tests -p test_cli_context.py -v
       - name: Build the standalone application
         shell: pwsh
         run: |
