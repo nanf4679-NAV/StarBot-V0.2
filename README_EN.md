@@ -2,11 +2,13 @@
 
 [简体中文](README.md) | **English**
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-7c3aed.svg)](LICENSE)
+[![License: Source available](https://img.shields.io/badge/License-Source%20available-7c3aed.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-.NET%208%20WPF%20Native-3b82f6.svg)](windows_native/)
 [![Backend](https://img.shields.io/badge/Engine-Python%203.11+%20Stdlib-10b981.svg)](app.py)
 [![Android](https://img.shields.io/badge/Android-100%25%20Native%20Java%20Views-f59e0b.svg)](android/)
 [![Latest release](https://img.shields.io/github/v/release/nanf4679-NAV/StarBot-V0.2)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest)
+
+> The [custom license](LICENSE) allows free use, modification, redistribution and commercial use. It excludes Anthropic, its direct and indirect subsidiaries and their current employees, even in a personal capacity. Do not act on their behalf or integrate this project into those companies’ products or services. Other users may work with Claude, Claude Code and APIs. Retain the full license and copyright notice. Earlier grants and separately licensed materials are unaffected.
 
 Give your AI assistant a task on Windows, keep a compact window beside your work, and check progress from a paired Android device. Choose your own local model or API provider.
 
@@ -295,5 +297,5 @@ flowchart TD
 
 ## License & Disclaimer
 
-- Released under the **[MIT License](LICENSE)**. Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
-- **Independence Notice**: StarBot is an independent open-source project and is not affiliated with, endorsed by, or officially connected to Google, Antigravity, OpenAI, DeepSeek, xAI, Alibaba Cloud, or any other third-party model provider.
+- The [project license](LICENSE) governs this version. Contributions are welcome — see [CONTRIBUTING.md](CONTRIBUTING.md).
+- **Independence Notice**: StarBot is an independent source-available project and is not affiliated with, endorsed by, or officially connected to Google, Antigravity, OpenAI, DeepSeek, xAI, Alibaba Cloud, or any other third-party model provider.

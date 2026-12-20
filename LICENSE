@@ -1,16 +1,50 @@
-MIT License
+Source-Available License with Anthropic Exclusion, v1.0
 
 Copyright (c) 2026 StarBot (星穹小伴) Contributors
 
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the "Software"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
+1. Scope and permissions
 
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
+This license covers the project code and documentation made available under
+these terms by the rights holders (the "Software"). It does not replace
+separate terms for third-party components, models, artwork, music or other
+separately licensed material. It does not revoke or narrow rights already
+granted under earlier licenses, including the MIT License, or limit rights
+that apply independently of this license.
+
+Subject to the conditions below, anyone other than an Excluded Party may,
+free of charge, use, run, copy, modify, merge, publish, distribute, sublicense
+and sell copies of the Software, including for commercial purposes.
+
+2. Excluded parties and products
+
+"Excluded Party" means Anthropic, PBC (also known as Anthropic PBC), any
+entity it directly or indirectly controls as a subsidiary, and any current
+employee of any of those entities, including when acting personally.
+
+No rights are granted to any Excluded Party. You may not exercise rights
+under this license on behalf of an Excluded Party or incorporate or integrate
+the Software, in whole or in part, into any product or service offered by
+Anthropic or any of those subsidiaries.
+
+3. Ordinary use of tools
+
+An eligible user may use Claude, Claude Code, other AI models and their APIs
+or tools to work on or with the Software. This includes connecting a service
+to the Software as a user or developer and letting a tool process the
+Software at that user's direction. That processing is permitted solely to
+fulfill the user's request. It is not integration of the Software into the
+provider's product. This exception grants no independent rights to an
+Excluded Party, including use for its own training or product development.
+It does not override different terms for separately licensed material.
+
+4. Redistribution
+
+Include this entire license and the copyright notice in every copy or
+substantial portion of the Software. These conditions also apply to the
+covered material in modified, merged or embedded form. No redistribution or
+sublicense may grant rights to that material beyond those granted here.
+
+5. Disclaimer
 
 THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
 IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,

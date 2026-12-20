@@ -18,7 +18,7 @@
     <SelfContained>false</SelfContained>
   </PropertyGroup>
 
-  <!-- 开源源码构建自动通过 NuGet 还原 Microsoft.Web.WebView2；若本地离线目录存在 lib\ 则优先复用 -->
+  <!-- 源码构建自动通过 NuGet 还原 Microsoft.Web.WebView2；若本地离线目录存在 lib\ 则优先复用 -->
   <ItemGroup Condition="Exists('lib\Microsoft.Web.WebView2.Core.dll')">
     <Reference Include="Microsoft.Web.WebView2.Core">
       <HintPath>lib\Microsoft.Web.WebView2.Core.dll</HintPath>

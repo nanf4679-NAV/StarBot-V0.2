@@ -352,7 +352,7 @@ namespace StarBotSetup
                     {
                         key.SetValue("DisplayName", Program.AppDisplayName);
                         key.SetValue("DisplayVersion", Program.AppVersion);
-                        key.SetValue("Publisher", "StarBot Open Source");
+                        key.SetValue("Publisher", "StarBot Contributors");
                         key.SetValue("InstallLocation", targetDir);
                         key.SetValue("DisplayIcon", mainExe);
                         key.SetValue("UninstallString", "\"" + helper + "\"");

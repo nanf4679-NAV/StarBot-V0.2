@@ -1,4 +1,4 @@
-"""Package sanitized open-source codebase and documentation. Run from any directory."""
+"""Package sanitized project source and documentation. Run from any directory."""
 
 import argparse
 import os
@@ -98,7 +98,7 @@ def files(prefix='agy-workbench/'):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='打包脱敏后的开源工程源码、文档与示例截图')
+    parser = argparse.ArgumentParser(description='打包脱敏后的项目源码、文档与示例截图')
     parser.add_argument('output', type=Path)
     parser.add_argument(
         '--prefix',
