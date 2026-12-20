@@ -2,13 +2,15 @@
 
 **简体中文** | [English](README_EN.md)
 
-[![License: Source available](https://img.shields.io/badge/License-Source%20available-7c3aed.svg)](LICENSE)
+[![License: MITNC-1.0 NAV](https://img.shields.io/badge/License-MITNC--1.0%20NAV-7c3aed.svg)](LICENSE)
 [![Windows](https://img.shields.io/badge/Windows-.NET%208%20WPF%20Native-3b82f6.svg)](windows_native/)
 [![Backend](https://img.shields.io/badge/Engine-Python%203.11+%20Stdlib-10b981.svg)](app.py)
 [![Android](https://img.shields.io/badge/Android-100%25%20Native%20Java%20Views-f59e0b.svg)](android/)
 [![Latest release](https://img.shields.io/github/v/release/nanf4679-NAV/StarBot-V0.2)](https://github.com/nanf4679-NAV/StarBot-V0.2/releases/latest)
 
-> 本项目自有代码采用[自定义许可](LICENSE)，允许免费使用、修改、分发和商用。Anthropic、其直接或间接控制的子公司及这些公司的在职员工（含个人身份）不获授权。任何人不得代表上述主体使用本项目，也不得把本项目集成到上述公司的产品或服务中。其他用户可以使用 Claude、Claude Code 和 API 等工具。再分发须保留完整许可及版权声明。既有授权和单独许可的材料不受影响。
+> 本项目自有代码采用 [MITNC-1.0 NAV 修订版](LICENSE)，允许符合条件的用户免费使用、修改、分发和商用。Anthropic、许可定义的关联方、其直接或间接子公司，以及 Anthropic 和这些子公司的在职员工（含个人身份）均不获授权。
+>
+> 不得代被排除方使用、向其转授，或将代码集成到 Anthropic 及其子公司的产品或服务中。独立用户可为自身目的使用 Claude、Claude Code 或 API。再分发须保留版权声明及完整许可，衍生作品须遵守第 2 条。既有授权及单独许可的材料不受影响。
 
 在 Windows 上把任务交给小伴，切成置顶小窗继续工作，随后用已配对的 Android 手机或平板查看进度。模型可以接自己的 API，也可以在本机运行。
 
@@ -331,5 +333,5 @@ flowchart TD
 
 ## 许可与独立声明
 
-- 本版本采用[自定义许可](LICENSE)，请在许可范围内使用、二次开发和贡献（请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)）。
+- 本版本采用[MITNC-1.0 NAV 修订版](LICENSE)，请在许可范围内使用、二次开发和贡献（请参阅 [CONTRIBUTING.md](CONTRIBUTING.md)）。
 - **独立项目声明**：本项目为独立的源码公开客户端与编排工具，与 Google、Antigravity、OpenAI、DeepSeek、xAI、阿里云百炼或任何第三方模型厂商均无官方隶属或背书关系。各第三方服务与 CLI 工具的使用均受其各自服务条款约束。
